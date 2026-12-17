@@ -12,9 +12,18 @@ export function normalizeListingText(text) {
 /**
  * The sentences of already normalized text, each a list of words:
  * { word, start, end, breakAfter }. `start`/`end` are offsets into the text, and `breakAfter`
- * is true when a comma, colon, bracket or dash separates the word from the next one.
- * A dot inside a number ("$1.2M") does not end a sentence.
+ * is true when a comma, colon, bracket or dash separates the word from the next one, and
+ * `colonAfter` when a colon does ("Lawsuits: none"). A dot inside a number ("$1.2M") or after a
+ * common abbreviation ("vs.", "Inc.") does not end a sentence.
  */
+// Written with a dot, and almost never the end of a sentence in a listing.
+const abbreviations = new Set([
+  'vs', 'approx', 'incl', 'est', 'inc', 'co', 'corp', 'ltd', 'llc', 'etc', 'e.g', 'i.e', 'u.s', 'u.s.a',
+  'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'ft', 'sq', 'yr', 'yrs', 'mo', 'mos', 'hr', 'hrs', 'avg',
+  'ave', 'blvd', 'dept', 'ext', 'ste', 'apt', 'mt', 'a.m', 'p.m', 'jan', 'feb', 'apr', 'jun', 'jul',
+  'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+]);
+
 export function sentencesOf(text) {
   const sentences = [];
   let words = [];
@@ -26,19 +35,22 @@ export function sentencesOf(text) {
       words = [];
       continue;
     }
-    // "declined.The" is two sentences; "$1.2m" and "15.5%" are one word.
+    // "declined.The" is two sentences; "$1.2m", "15.5%" and "u.s." are one word.
     let offset = match.index;
-    for (const piece of raw.split(/(?<=\.)(?!\d)/)) {
+    for (const piece of raw.split(/(?<=\.)(?!\d|[a-z]\.)/)) {
       const start = offset;
       offset += piece.length;
       const word = piece.replace(/^[^a-z0-9$]+|[^a-z0-9%]+$/g, '').replace(/'s$/, '');
       if (word === '') {
         if (words.length > 0 && /[-,:()]/.test(piece)) words[words.length - 1].breakAfter = true;
+        if (words.length > 0 && piece.includes(':')) words[words.length - 1].colonAfter = true;
       } else {
         if (/^[([]/.test(piece) && words.length > 0) words[words.length - 1].breakAfter = true;
-        words.push({ word, start, end: start + piece.length, breakAfter: /[,:)\]-][.'"]*$/.test(piece) });
+        words.push({ word, start, end: start + piece.length, breakAfter: /[,:)\]-][.'"]*$/.test(piece),
+          colonAfter: /:[.'"]*$/.test(piece) });
       }
-      if (/\.[)'"\]]*$/.test(piece)) {
+      // "Revenue vs. last year" and "Acme Inc. has" go on.
+      if (/\.[)'"\]]*$/.test(piece) && !abbreviations.has(word)) {
         if (words.length > 0) sentences.push(words);
         words = [];
       }
@@ -65,6 +77,25 @@ const modifiers = new Set([
   'threatened', 'prior', 'past', 'recent', 'significant', 'major', 'material', 'meaningful', 'real',
   'notable', 'annual', 'legal', 'signs', 'sign', 'history', 'evidence', 'record', 'of', 'longer', 'noticeable',
   'single', 'overall', 'sustained', 'large',
+]);
+// Words that may sit between "not" or "never" and what it denies: "has not been party to any
+// lawsuit", "never filed for bankruptcy", "does not rely on one customer". Any other word ("has
+// not settled a lawsuit", "not just one lawsuit") leaves the denial unclear.
+const notGaps = new Set([
+  'a', 'an', 'any', 'be', 'been', 'being', 'is', 'are', 'was', 'were', 'has', 'have', 'had', 'currently',
+  'presently', 'ever', 'aware', 'of', 'party', 'parties', 'to', 'subject', 'involved', 'in', 'named',
+  'facing', 'faced', 'under', 'threatened', 'with', 'filed', 'for', 'declared', 'experienced', 'seen',
+  'saw', 'shown', 'suffered', 'reported', 'recorded', 'noticed', 'gone', 'through', 'into', 'entered',
+  'rely', 'relies', 'depend', 'depends', 'dependent', 'reliant', 'on', 'upon',
+]);
+// Problems a denied list may name: "free of liens, lawsuits and debt".
+const listNouns = new Set([
+  'debt', 'debts', 'lien', 'liens', 'judgment', 'judgments', 'judgement', 'judgements', 'lawsuit',
+  'lawsuits', 'litigation', 'claim', 'claims', 'dispute', 'disputes', 'violation', 'violations',
+  'encumbrance', 'encumbrances', 'bankruptcy', 'bankruptcies', 'default', 'defaults', 'liability',
+  'liabilities', 'complaint', 'complaints', 'citation', 'citations', 'tax', 'taxes', 'environmental',
+  'issue', 'issues', 'problem', 'problems', 'legal', 'pending', 'outstanding', 'known', 'open', 'any',
+  'seasonality', 'concentration', 'customer', 'deferred', 'maintenance',
 ]);
 // "Not worried about a lawsuit" does not say there is no lawsuit, and neither does "not involved
 // in the lawsuit".
@@ -93,7 +124,8 @@ function endsList(words, end) {
  * - 'unclear': a denial is near but may be about something else;
  * - 'definite': denied only for someone ("not involved in the lawsuit"), so it exists;
  * - '': nothing denies it. A comma or "and" ends a denial: in "no debt, lawsuit pending" there
- *   is a lawsuit. Only a list joined by "or" carries one across commas, and that is unclear.
+ *   is a lawsuit. A list of problems carries one across commas ("free of liens, lawsuits and
+ *   debt"); another list joined by "or" carries it as unclear.
  */
 export function denialOf(words, start, end = start) {
   const between = [];
@@ -108,15 +140,18 @@ export function denialOf(words, start, end = start) {
       alternative = true;
     } else if (notWords.has(word) || noWords.has(word) || ofPhrase) {
       if (word === 'not' && between.at(-1) === 'only') return '';
+      const listed = listNouns.has(words[end].word) && endsList(words, end)
+        && between.every((item) => listNouns.has(item) || modifiers.has(item) || /^(?:and|or|nor)$/.test(item));
       if (broken) {
+        if (listed) return 'denied';
         const following = words.slice(end + 1, end + 6).some((item) => item.word === 'or' || item.word === 'nor');
         return (alternative || following) && endsList(words, end) ? 'unclear' : '';
       }
       if (between.some((item) => doubtWords.has(item))) return 'unclear';
       if (between.some((item) => definiteWords.has(item))) return 'definite';
-      if (alternative || between.includes('any')) return 'denied';
-      const close = notWords.has(word) ? between.length <= 3 : between.every((item) => modifiers.has(item));
-      if (close) return 'denied';
+      const gaps = notWords.has(word) ? notGaps : modifiers;
+      const close = between.every((item) => gaps.has(item) || modifiers.has(item));
+      if (close || (alternative && listed)) return 'denied';
       return between.length <= 6 ? 'unclear' : '';
     }
     between.push(word);

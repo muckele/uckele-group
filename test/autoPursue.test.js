@@ -466,6 +466,10 @@ test('a criteria group is stale when facts changed after scoring or current fact
     'Washington County, New York');
   assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Toronto, ON' }), true,
     'location no longer a target');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'CA', location: 'Toronto, ON' }), true,
+    'a foreign location outranks the older state');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'CA', location: 'Tijuana, Baja California, Mexico' }), true,
+    'Baja California is not California');
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '  ' }), false, 'blank profit is unknown');
   // Without a current source observation the score's own name and state never block.
   assert.equal(autoPursueCriteriaStale({ ...base, name: 'Criteria auto' }), false, 'no industry observation');

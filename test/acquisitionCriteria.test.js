@@ -229,7 +229,7 @@ test('a stated problem blocks a high fit', () => {
 });
 
 test('wording that may mean a problem goes to the owner, never to automatic outreach', () => {
-  for (const text of ['No debt, lawsuits, or liens.', 'The business has declined since 2022.', 'Reduced revenue.']) {
+  for (const text of ['The company is a party to a civil suit.', 'The business has declined since 2022.', 'Reduced revenue.']) {
     const result = judge(withText(text));
     assert.equal(result.highFit, true, text);
     assert.equal(result.group, 'review', text);
@@ -238,7 +238,7 @@ test('wording that may mean a problem goes to the owner, never to automatic outr
 });
 
 test('language that only sounds like a red flag is not one', () => {
-  for (const text of ['No lawsuits or pending litigation.', 'Known for fast turnaround times.', 'Revenue has never declined.',
+  for (const text of ['No lawsuits or pending litigation.', 'No debt, lawsuits, or liens.', 'Known for fast turnaround times.', 'Revenue has never declined.',
     'Cost of sales decreased.', 'Sales price with 10% down payment.']) {
     assert.equal(judge(withText(text)).group, 'auto', text);
   }

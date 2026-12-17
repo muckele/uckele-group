@@ -3,21 +3,23 @@
 //
 // Two answers, because text can only be read so far:
 // - `blocking`: the listing plainly says it. The scorer keeps the deal out of high fit.
-// - `unclear`: the words are there but may mean something else. The deal keeps its score, but the
-//   owner decides on it; it is never contacted automatically.
-// When adding a word, prefer `unclear` if it has an innocent meaning in listings.
+// - `unclear`: the words are there but may mean something else. The deal is capped just below
+//   automatic outreach, so the owner decides on it.
+// When adding a word, prefer `unclear` if it has an innocent meaning in listings: a clean deal held
+// for the owner costs a minute, a hidden good deal or a missed problem costs more.
 
 import { denialOf, isNegator, normalizeListingText, sentencesOf } from './listingSentences.js';
 
 const set = (words) => new Set(words.split(/\s+/).filter(Boolean));
 
 const moneyWords = set(`revenue revenues sales profit profits profitability earnings sde ebitda income
-  billings margin margins cashflow topline bottomline`);
+  billings margin margins cashflow topline bottomline receipts`);
 // The business itself: "volume has declined" probably means revenue, "the company declined" may not.
 const businessWords = set('business company volume volumes demand performance orders bookings growth results trend trends');
 // Things that may fall without it being bad news.
 const otherWords = set(`cost costs cogs expense expenses overhead debt debts payroll rent tax taxes price prices
-  pricing payment payments churn turnover concentration seasonality inventory receivables health involvement
+  pricing payment payments churn turnover concentration seasonality inventory receivable receivables payables
+  dso health involvement
   hours rate rates complaints emissions energy consumption usage competition crime downtime risk risks
   liability attrition errors unemployment interest owner owners seller sellers buyer buyers partner
   accidents injuries waste temperature temperatures pressure team teams manager managers staff rep reps person
@@ -25,10 +27,23 @@ const otherWords = set(`cost costs cogs expense expenses overhead debt debts pay
 
 const fallingWords = set(`decline declines declined declining decrease decreases decreased decreasing dropped
   dropping fell fallen falling shrank shrunk shrink shrinks shrinking slipped slipping slump slumped slumping
-  dip dips dipped dipping downturn downward plummeted tumbled plunged eroded eroding erosion deteriorated
+  dip dips dipped dipping downturn downward plummeted tumbled plunged eroded eroding deteriorated
   deteriorating worsened worsening halved softened softening`);
 const fallingNouns = set('decline declines decrease decreases drop drops dip dips downturn slump erosion reduction loss');
-const maybeFallingWords = set('slowed slowing slowdown lower less reduced weaker weakened weak lost losing struggling struggled stagnant');
+const maybeFallingWords = set(`slowed slowing slowdown slower lower less reduced weaker weakened weak lost losing
+  struggling struggled stagnant soft softer softness slid slide sliding tapered tapering peaked suffered
+  suffering hurt hurting`);
+// Between a subject and the noun that falls: "revenue saw a 12% decline".
+const nounLead = set(`has have had saw seen experienced shown showed suffered posted recorded a an slight small
+  modest significant sharp steep notable noticeable marked`);
+// Between "not", "never" or "no" and the word it denies: "revenue has not really declined".
+const fallGaps = set(`has have had is are was were been be being did does do it they really significantly
+  materially meaningfully substantially much ever yet seen experienced shown saw any a an single`);
+// Whose revenue it is: "competitors saw their sales fall" is not about this business.
+const rivalWords = set('competitor competitors competition peers rivals industry');
+// A seasonal dip is normal: "only a small dip each January".
+const seasonWords = set(`seasonal seasonally winter winters summer summers holiday holidays january february
+  march december season seasons`);
 const betweenWords = set(`has have had been is are was were be being it they which that also then both all did does do
   still now only just recently steadily slowly slightly gradually sharply significantly modestly consistently
   somewhat in over the last past year years by this since each every quarter month months trended trending
@@ -40,7 +55,8 @@ const beWords = set('is are was were been trending trended went gone going being
 const serviceWords = set(`support consulting consultant consultants services service funding attorney attorneys
   lawyer lawyers law firm firms practice department team cleanout cleanouts cleaning cleanup work maintenance
   property properties home homes house houses preservation rehab clients client court`);
-const clientWords = set('client clients customer customers helps help handles handle resolves resolve assists assist');
+const clientWords = set(`client clients customer customers helps help handles handle resolves resolve assists assist
+  attorney attorneys lawyer lawyers insurers adjusters`);
 
 const cut = (words, from, to) => words.slice(from, to + 1).map((item) => item.word).join(' ').slice(0, 80);
 
@@ -63,27 +79,68 @@ function fallingKind(words, index) {
   const { word, breakAfter } = words[index];
   const previous = index > 0 && !words[index - 1].breakAfter ? words[index - 1].word : '';
   const next = breakAfter ? '' : words[index + 1]?.word || '';
+  // Water softening, soft washing and sliding doors are services.
+  if (/^soft/.test(word) && (previous === 'water'
+    || /^(?:water|wash|washing|washes|skills|close|launch|goods|drinks|serve|tissue|systems?|salt|equipment|units?)$/.test(next))) return '';
+  if (/^slid/.test(word) && /^(?:doors?|scales?|gates?|glass|windows?|panels?)$/.test(next)) return '';
+  // "Revenue erosion" is a fall; "erosion control" is a service.
+  if (word === 'erosion') {
+    return moneyWords.has(previous) || ((next === 'of' || next === 'in') && moneyWords.has(words[index + 2]?.word || ''))
+      ? 'falling' : '';
+  }
+  // "Steady in a downturn" is a strength.
+  if (/^downturns?$/.test(word) && [previous, words[index - 2]?.word, words[index - 3]?.word].some((item) => (
+    /^(?:in|during|through|despite|weathered|survived|withstood|withstand|any|economic|recession|recessions|every|resistant|proof)$/.test(item || '')))) return '';
+  // "Demand holds up in a weak economy" is a strength.
+  if (/^(?:weak|weaker|soft|softer|slow|slower|slowing|slowdown)$/.test(word) && /^(?:economy|economies|markets?|housing|times)$/.test(next)) return '';
   if (fallingWords.has(word)) return 'falling';
   const percentNext = /^\d+(?:\.\d+)?%$/.test(next)
     || (/^\d+(?:\.\d+)?$/.test(next) && words[index + 2]?.word === 'percent');
+  if (/^peaks?$/.test(word)) {
+    return /^(?:its|their|from|below|off|since)$/.test(previous)
+      && !/^(?:season|seasons|seasonal|hours|times|demand|months|periods|summer|winter|performance|of)$/.test(next) ? 'maybe' : '';
+  }
   if (word === 'down') {
     // "10% down" and "down payment" are financing terms.
     if (/%$/.test(previous) || previous === 'percent' || next === 'payment') return '';
     return beWords.has(previous) || percentNext || moneyWords.has(previous)
       || /^(?:from|compared|versus|vs|since|yoy|year-over-year|slightly)$/.test(next) ? 'falling' : '';
   }
-  if (word === 'off') return beWords.has(previous) && percentNext ? 'falling' : '';
+  // "Sales were off 20%", "business is off from prior years", "revenue off roughly $300,000".
+  if (word === 'off') {
+    if (!beWords.has(previous) && !moneyWords.has(previous)) return '';
+    return percentNext || amountOf(next) !== null
+      || /^(?:from|compared|versus|vs|roughly|about|approximately|nearly|almost|over|by|slightly|significantly|sharply|considerably|substantially)$/.test(next)
+      ? 'falling' : '';
+  }
   // "Fall" is also a season and "drop" a verb with other uses.
   if (/^(?:drops?|falls?)$/.test(word)) {
-    if (next === 'in' && previous !== 'in' && previous !== 'the') return 'falling';
+    // "A drop in revenue", "sales fall in 2024"; not "when limbs drop in a storm".
+    if (next === 'in' && (moneyWords.has(previous) || businessWords.has(previous)
+      || /^(?:a|sharp|steep|significant|big|large|slight|small|modest|notable|\d+(?:\.\d+)?%)$/.test(previous))) return 'falling';
     return moneyWords.has(previous) || previous === 'to' ? 'maybe' : '';
   }
   if (word === 'reduction' || word === 'loss') return next === 'in' || next === 'of' ? 'falling' : '';
   if (word === 'cut') return next === 'in' && words[index + 2]?.word === 'half' ? 'falling' : '';
   // "Contracted revenue" is revenue under contract; "sales contracted in 2024" is a fall.
   if (word === 'contracted') return moneyWords.has(previous) && /^(?:in|by|last|during)$/.test(next) ? 'maybe' : '';
-  if ((word === 'lower' || word === 'less' || word === 'weaker') && next === 'than') return 'falling';
+  if ((word === 'lower' || word === 'less' || word === 'weaker') && next === 'than') return comparedTo(words, index + 2);
   return maybeFallingWords.has(word) ? 'maybe' : '';
+}
+
+/**
+ * What "lower than" compares with: a past year is a fall ("lower than last year"), a number or a
+ * norm is not ("less than 8% of revenue", "less than three times earnings", "lower than average").
+ */
+function comparedTo(words, at) {
+  const after = words[at]?.word || '';
+  const then = words[at + 1]?.word || '';
+  const pastYear = (word) => /^(?:19|20)\d{2}$/.test(word) || /^(?:last|prior|previous)$/.test(word);
+  if (pastYear(after) || /^(?:before|pre-covid|pre-pandemic|peak|it|they|in|during|its|their)$/.test(after)
+    || (after === 'the' && /^(?:prior|previous|last|year|peak|same)$/.test(then))) return 'falling';
+  if (/^\$/.test(after) && words.slice(at + 1, at + 4).some((item) => pastYear(item.word))) return 'falling';
+  if (/^(?:\$?\d|one|two|three|four|five|six|seven|eight|nine|ten|half|a|an|the|average|industry|normal|typical|most|many|other|others|competitors|market|comparable|similar|usual|national|local)/.test(after)) return '';
+  return 'maybe';
 }
 
 /** The subject after the word: "declining annual revenue", "a drop in sales". */
@@ -117,31 +174,54 @@ function clauseStart(words, from, index) {
   return from + 1;
 }
 
+/** True when "not", "never" or "no" governs the falling word itself: "revenue has not declined". */
+function negatedFall(words, from, index) {
+  for (let at = index - 1; at >= from; at -= 1) {
+    const { word } = words[at];
+    if (isNegator(word)) return words[at + 1]?.word !== 'only';
+    if (!fallGaps.has(word)) return false;
+  }
+  return false;
+}
+
+/** True when the subject belongs to someone else: "competitors saw their sales fall". */
+function rivalSubject(words, at) {
+  const near = (count) => words[at - count]?.word || '';
+  return rivalWords.has(near(1)) || rivalWords.has(near(2))
+    || (near(1) === 'their' && [near(2), near(3), near(4)].some((item) => rivalWords.has(item)));
+}
+
 function fallingMoney(words, report) {
   for (let index = 0; index < words.length; index += 1) {
     const falling = fallingKind(words, index);
     if (!falling) continue;
+    const fallWord = words[index].word;
+    if (/^(?:dip|dips|dipped|dipping|slowdown|slows|slower)$/.test(fallWord)
+      && words.slice(Math.max(0, index - 3), index + 5).some((item) => seasonWords.has(item.word))) continue;
     const after = subjectAfter(words, index);
     if (after) {
-      if (after.kind === 'other') continue;
+      if (after.kind === 'other' || rivalSubject(words, after.at)) continue;
       report(words, index, after.at, falling === 'falling' && after.kind === 'money', denialOf(words, index, after.at));
       continue;
     }
     const before = subjectBefore(words, index);
-    if (!before || before.kind === 'other') continue;
+    if (!before || before.kind === 'other' || rivalSubject(words, before.at)) continue;
     // The subject carries across a comma or "but" ("revenue grew until 2022 but has declined
     // since"), unless something else is named in between.
     const start = clauseStart(words, before.at, index);
     const clause = words.slice(start, index).map((item) => item.word);
     const carried = start === before.at + 1
       || clause.every((word) => betweenWords.has(word) || isNegator(word) || /^[\d$%.,-]+[km]?$/.test(word));
-    const noun = fallingNouns.has(words[index].word);
+    const noun = fallingNouns.has(fallWord);
     const named = noun && /^(?:the|this|that|its|recent)$/.test(clause.at(-1) || '');
     let denial = '';
-    if (!named && clause.some((word, at) => isNegator(word) && clause[at + 1] !== 'only')) denial = 'denied';
+    if (!named && negatedFall(words, start, index)) denial = 'denied';
     // "No revenue decline": the denial sits before the subject.
     if (!denial && noun && before.at === index - 1) denial = denialOf(words, before.at, index);
-    report(words, before.at, index, falling === 'falling' && before.kind === 'money' && carried, denial);
+    // A falling noun far from its subject may be about something else.
+    const direct = !noun || words.slice(before.at + 1, index)
+      .every((item) => nounLead.has(item.word) || /^\d+(?:\.\d+)?%$/.test(item.word));
+    report(words, before.at, index, falling === 'falling' && before.kind === 'money' && carried && direct, denial);
   }
 }
 
@@ -149,6 +229,92 @@ function amountOf(word = '') {
   const match = /^\$?(\d[\d,]*(?:\.\d+)?)(k|m|mm)?$/.exec(word);
   if (!match) return null;
   return Number(match[1].replaceAll(',', '')) * (match[2] === 'k' ? 1e3 : match[2] ? 1e6 : 1);
+}
+
+/** A money amount at words[index] ("$2.1M", "$2.1 million", "2,100,000"), or null below $10,000. */
+function amountAt(words, index) {
+  const value = amountOf(words[index]?.word);
+  if (value === null || /^(?:19|20)\d{2}$/.test(words[index].word)) return null;
+  const unit = words[index].breakAfter ? '' : words[index + 1]?.word || '';
+  const scaled = /^(?:million|mil|mm)$/.test(unit) ? value * 1e6 : /^(?:thousand|k)$/.test(unit) ? value * 1e3 : value;
+  return scaled >= 10_000 ? scaled : null;
+}
+
+const revenueFamily = set('revenue revenues sales receipts billings topline gross');
+/** 'revenue' or 'profit' for a money subject at words[at], or ''. */
+function familyAt(words, at) {
+  if (subjectKind(words, at) !== 'money') return '';
+  return revenueFamily.has(words[at].word) ? 'revenue' : 'profit';
+}
+
+// Amounts that are not a full year's actual results.
+const notActual = set(`ytd year-to-date through thru projected projection projections forecast forecasted
+  expected budget budgeted estimated est proforma pro-forma annualized target goal run-rate partial
+  q1 q2 q3 q4 h1 h2 month months quarter quarters asking price priced listed valuation`);
+
+/** "Gross sales came in at $2.1M in 2023 versus $2.6M the year before." */
+function comparedAmounts(words, report) {
+  for (let index = 1; index < words.length - 1; index += 1) {
+    const { word } = words[index];
+    if (!/^(?:versus|vs|compared|against)$/.test(word)) continue;
+    if (word === 'compared' && !/^(?:to|with)$/.test(words[index + 1].word)) continue;
+    let firstAt = -1;
+    for (let at = index - 1; at >= Math.max(0, index - 6) && firstAt === -1; at -= 1) if (amountAt(words, at) !== null) firstAt = at;
+    let secondAt = -1;
+    for (let at = index + 1; at <= Math.min(words.length - 1, index + 5) && secondAt === -1; at += 1) if (amountAt(words, at) !== null) secondAt = at;
+    if (firstAt === -1 || secondAt === -1 || amountAt(words, firstAt) >= amountAt(words, secondAt) * 0.97) continue;
+    if (words.some((item) => notActual.has(item.word))) continue;
+    const subject = subjectBefore(words, firstAt + 1);
+    if (subject?.kind !== 'money') continue;
+    const family = familyAt(words, subject.at);
+    // "SDE of $500K versus revenue of $2.1M" compares two different things.
+    if (words.slice(firstAt + 1, secondAt).some((item, at) => familyAt(words, firstAt + 1 + at) && familyAt(words, firstAt + 1 + at) !== family)) continue;
+    report(words, subject.at, secondAt, false, '');
+  }
+}
+
+/** Yearly amounts the text states: { family, year, amount, phrase }. */
+function yearlyAmounts(words) {
+  const points = [];
+  for (let index = 0; index < words.length; index += 1) {
+    const amount = amountAt(words, index);
+    if (amount === null) continue;
+    let year = null;
+    // "$2.1M in 2023" first, then a year next to the amount ("2023: $2.1M").
+    const tail = /^(?:million|mil|mm|thousand|k)$/.test(words[index + 1]?.word || '') ? index + 1 : index;
+    const stated = /^(?:in|for|during)$/.test(words[tail + 1]?.word || '') ? [tail + 2] : [];
+    for (const at of [...stated, index - 1, index + 1, index - 2, index + 2, index - 3, index + 3]) {
+      if (!words[at] || year !== null) continue;
+      const [low, high] = [Math.min(at, index), Math.max(at, index)];
+      if (words.slice(low, high).some((item) => item.breakAfter && !item.colonAfter)) continue;
+      const match = /^(?:fy)?((?:19|20)\d{2})$/.exec(words[at].word);
+      if (match) year = Number(match[1]);
+    }
+    if (year === null || words.slice(Math.max(0, index - 4), index + 5).some((item) => notActual.has(item.word))) continue;
+    let family = '';
+    for (let at = index - 1; at >= 0 && !family; at -= 1) family = familyAt(words, at);
+    for (let at = index + 1; at < Math.min(words.length, index + 4) && !family; at += 1) family = familyAt(words, at);
+    if (family) points.push({ family, year, amount, phrase: `${words[index].word} in ${year}` });
+  }
+  return points;
+}
+
+/** "Annual sales were $2.9M in 2021, $2.5M in 2022 and $2.1M in 2023": the latest year is lower. */
+function fallingSeries(points, found) {
+  for (const family of ['revenue', 'profit']) {
+    const byYear = new Map();
+    let mixed = false;
+    for (const point of points.filter((item) => item.family === family)) {
+      const known = byYear.get(point.year);
+      if (known && Math.abs(known.amount - point.amount) > known.amount * 0.03) mixed = true;
+      if (!known) byYear.set(point.year, point);
+    }
+    if (mixed || byYear.size < 2) continue;
+    const [latest, previous] = [...byYear.keys()].sort((a, b) => b - a);
+    if (byYear.get(latest).amount < byYear.get(previous).amount * 0.97) {
+      found.unclear.add(`${family} ${byYear.get(previous).phrase}, ${byYear.get(latest).phrase}`);
+    }
+  }
 }
 
 /** "Revenue went from $3.1M in 2022 to $2.4M in 2023". */
@@ -186,9 +352,13 @@ function troubleAt(words, index) {
   if (/^lawsuits?$/.test(word) || word === 'sued' || word === 'suing') return { blocking: true };
   if (word === 'litigation') {
     if (serviceWords.has(next)) return null;
-    const own = /^(?:with|against|pending|over|is|was|by|regarding|involving|filed|ongoing)$/.test(next)
-      || near.slice(0, 2).some((item) => /^(?:in|to|pending|ongoing|active|current|open|unresolved|facing|under|existing|threatened)$/.test(item));
-    return { blocking: own && !forClients() };
+    if (/^(?:against|filed)$/.test(next)) return { blocking: true };
+    // "Reports used by attorneys in construction litigation" is the firm's work.
+    if (forClients()) return null;
+    const own = /^(?:with|pending|over|is|was|by|regarding|involving|ongoing)$/.test(next)
+      || /^(?:in|to|pending|ongoing|active|current|open|unresolved|facing|under|existing|threatened)$/.test(previous)
+      || (/^(?:in|to|facing|under)$/.test(back(2)) && /^(?:pending|ongoing|active|current|open|unresolved|existing|threatened|the|a|any|some)$/.test(previous));
+    return { blocking: own };
   }
   if (word === 'legal' && /^(?:actions?|disputes?|matters?|issues?|proceedings?|claims?|battles?|trouble|troubles|problems?)$/.test(next)) {
     const own = near.slice(0, 2).some((item) => /^(?:pending|ongoing|active|current|unresolved|facing|in|under|existing)$/.test(item))
@@ -229,7 +399,113 @@ function troubleAt(words, index) {
   if (word === 'money' && /^(?:losing|loses|lost)$/.test(previous)) return { blocking: true, from: index - 1 };
   if (moneyWords.has(word) && previous === 'negative') return { blocking: true, from: index - 1 };
   if (/^(?:underperforming|struggling|liquidation|restructuring|bailout)$/.test(word)) return { blocking: false };
+  return possibleTrouble(words, index, { back, ahead, previous, next });
+}
+
+const unclear = (from, to) => ({ blocking: false, from, to });
+
+/**
+ * Wording that may mean legal, money or sales trouble, or may not: "a civil suit" or "would suit
+ * an owner-operator", "taken to court" or "tennis court resurfacing". The owner decides.
+ */
+function possibleTrouble(words, index, { back, ahead, previous, next }) {
+  const word = words[index].word;
+  const following = (count) => words.slice(index + 1, index + 1 + count).map((item) => item.word);
+
+  if (/^suits?$/.test(word)) {
+    const legal = /^(?:civil|filed|file|filing|pending|legal|defect|injury|negligence|class|action|wrongful|malpractice|discrimination|harassment|two|three|several|multiple|open|active|ongoing|the|a|construction|personal)$/.test(previous)
+      || /^(?:against|over|filed|brought|pending|alleging|seeking|involving)$/.test(next);
+    const verb = /^(?:the|a|an|any|buyers?|owners?|operators?|investors?|someone|anyone|you|your|those|many|most|all|this|that|them|his|her|their|our|every|people|families|everyone|individuals?|entrepreneurs?)$/.test(next);
+    return legal && !verb ? unclear() : null;
+  }
+  if (word === 'court' || word === 'courts' || /^court-/.test(word)) {
+    if (/^(?:tennis|basketball|pickleball|volleyball|racquetball|squash|sports?|food|badminton|handball|bocce|paddle|padel)$/.test(previous)
+      || /^(?:reporting|reporters?|resurfacing|surfacing|surfaces?|construction|builders?|yards?|lighting|striping|repairs?|installation|equipment|interpreting|interpreters?|transcription|services?)$/.test(next)) return null;
+    return /^court-/.test(word) || /^(?:in|to|into|through|before|by|out)$/.test(previous)
+      || /^(?:case|cases|date|order|orders|ordered|proceeding|proceedings|hearings?|approval|judge?ments?|ruling|action|battle|fight|appointed|supervised|trustee|costs|fees)$/.test(next)
+      ? unclear() : null;
+  }
+  if (/^judge?ments?$/.test(word)) {
+    if (/^(?:good|sound|business|best|your|own|better|professional|clinical|independent|careful|poor|bad|editorial|personal|critical|seasoned|excellent)$/.test(previous)) return null;
+    return /^(?:against|lien|liens|creditor|creditors|debtor|entered|was|of|on)$/.test(next)
+      || /^(?:outstanding|unpaid|pending|legal|court|civil|money|default|open|unsatisfied|a|an|recorded|existing|prior)$/.test(previous)
+      ? unclear() : null;
+  }
+  if (/^arbitrations?$/.test(word)) return /^(?:services?|firms?|clauses?|provisions?|agreements?)$/.test(next) ? null : unclear();
+  if (/^claims?$/.test(word)) {
+    if (/^(?:insurance|warranty|warranties|medical|billing|health|property|homeowner|homeowners|storm|water|fire|damage|filing|processing)$/.test(previous)) return null;
+    return /^(?:wage|wages|discrimination|harassment|legal|pending|filed|negligence|liability|breach|malpractice|wrongful|employment|labor|open|outstanding|unpaid|overtime|lien|tax|contract)$/.test(previous)
+      || /^(?:against|filed|pending|brought|alleging|over)$/.test(next) ? unclear() : null;
+  }
+  if (/^(?:creditors?|forbearance|reorganization|reorganizing|reorganize|reorganized|delinquent|delinquency|arrears|fixer-upper|troubled)$/.test(word)) return unclear();
+  if (word === 'fixer' && /^uppers?$/.test(next)) return unclear(index, index + 1);
+  if (/^trustees?$/.test(word)) return /^(?:school|board|church|college|university|village|township)$/.test(previous) ? null : unclear();
+  if (/^liens?$/.test(word)) {
+    return serviceWords.has(next) || /^(?:releases?|waivers?|filing|filings|search|searches|rights)$/.test(next) ? null : unclear();
+  }
+  if (/^default(?:s|ed)?$/.test(word)) {
+    if (previous === 'by' || /^(?:settings?|options?|values?)$/.test(next)) return null;
+    return word === 'defaulted' || /^(?:on|in)$/.test(next) || /^(?:loan|payment|technical|in|into)$/.test(previous) ? unclear() : null;
+  }
+  if (word === 'overdue' || (word === 'due' && previous === 'past')) {
+    const owed = [back(2), back(3), ahead(1), ahead(2), ahead(3)]
+      .some((item) => /^(?:taxes|tax|rent|payments?|loans?|bills|payroll|mortgage|lease|notes?|debts?|is|are|was|were)$/.test(item));
+    return owed ? unclear(word === 'due' ? index - 1 : index) : null;
+  }
+  if (word === 'behind' && /^(?:on|in)$/.test(next)) {
+    const owed = following(5).some((item) => /^(?:taxes|tax|payroll|rent|payments?|loans?|bills|vendors|suppliers|mortgage|lease|debts?|obligations)$/.test(item));
+    return owed ? unclear() : null;
+  }
+  // "Running 20% behind last year", "trailing the prior year by double digits".
+  if (/^(?:behind|trailing|below|under)$/.test(word) && /^(?:last|prior|previous|the|its|year-ago|pre-covid)$/.test(next)
+    && following(4).some((item) => /^(?:year|years|pace|period|quarter|levels?|peak)$/.test(item))) return unclear();
+  if (/^(?:debts?|liens?)$/.test(word) && previous === 'tax') return unclear(index - 1);
+  if (word === 'taxes' && /^(?:back|unpaid|owed|delinquent|outstanding)$/.test(previous)) return unclear(index - 1);
+  if (word === 'unpaid' && /^(?:taxes|bills|invoices|vendors|wages|rent|payroll|loans?|debts?)$/.test(next)) return unclear(index, index + 1);
+  // "Can no longer cover its loan payments", "unable to make payroll".
+  if (/^(?:cover|afford|pay|make|meet|service|keep)$/.test(word)
+    && following(4).some((item) => /^(?:payments?|loans?|debts?|payroll|bills|rent|obligations|expenses|costs|overhead|notes?|mortgage|lease|ends)$/.test(item))) {
+    // The "no" of "no longer" is the trouble itself, not a denial of it.
+    if (back(1) === 'longer' && back(2) === 'no') return unclear(index - 2);
+    if (/^(?:cannot|can't|unable|struggles|struggling|struggled)$/.test(back(1))) return unclear(index - 1);
+    if (/^(?:cannot|can't|unable|struggles|struggling|struggled)$/.test(back(2))) return unclear(index - 2);
+  }
+  if (word === 'sale' && /^(?:fire|fast|quick|urgent|forced|emergency|distress|rushed|short)$/.test(previous)) return unclear(index - 1);
+  if (word === 'sell' && (previous === 'must' || /^(?:quickly|fast|asap|immediately|urgently)$/.test(next))) return unclear();
+  if (word === 'track' && previous === 'on' && back(2) === 'back') return unclear(index - 2);
+  if (word === 'around' && back(1) === 'it' && /^(?:turn|turning|turned)$/.test(back(2))) return unclear(index - 2);
+  if (/^(?:revive|reviving|revitalize|revitalizing|resurrect|resuscitate)$/.test(word)) return unclear();
+  if (/^rebuild(?:ing)?$/.test(word) && following(3).some((item) => /^(?:business|company|revenue|customer|clients|brand|reputation)$/.test(item))) return unclear();
+  // Sales trouble without a number: "2024 was a down year", "the last two years have been tough",
+  // "profitability took a hit", "earnings are about half of what they were".
+  if (word === 'down' && /^(?:years?|quarters?|trend|cycle)$/.test(next)) return unclear(index, index + 1);
+  if (/^(?:tough|challenging|difficult|rough|lean|bad|hard|weak)$/.test(word)) {
+    if (/^(?:years?|stretch|period|periods|quarters?|times)$/.test(next)) return unclear(index, index + 1);
+    if (/^(?:been|was|were|is|are)$/.test(previous)
+      && words.slice(Math.max(0, index - 8), index).some((item) => /^(?:years?|quarters?)$/.test(item.word))) return unclear();
+    return null;
+  }
+  if (word === 'hit' && ((previous === 'a' && /^(?:took|taken|take|takes|taking|suffered)$/.test(back(2)))
+    || next === 'hard' || /^(?:been|was|were|got)$/.test(previous))) return unclear();
+  if (word === 'half' && next === 'of' && ahead(2) === 'what') return unclear(index, index + 2);
+  if (word === 'what' && previous === 'not' && following(4).some((item) => /^(?:once|used|was|were)$/.test(item))) return unclear(index - 1);
+  if (word === 'fewer' && /^(?:jobs|customers|clients|contracts|accounts|orders|calls|projects|deals|units|members|patients|students|leads|installs|installations|sales|visits|routes|stops|homes)$/.test(next)) {
+    return unclear(index, index + 1);
+  }
   return null;
+}
+
+/** 'no' for "Lawsuits: none", 'yes' for "Pending lawsuit: Yes", '' otherwise. */
+function keyValueAnswer(words, to) {
+  for (let at = to; at <= to + 2 && at < words.length; at += 1) {
+    if (words[at].colonAfter) {
+      const value = words[at + 1]?.word || '';
+      if (/^(?:none|no|n|na|nil|0|zero|never|nope)$/.test(value)) return 'no';
+      return /^(?:yes|y|true|pending|ongoing|active|open|1)$/.test(value) ? 'yes' : '';
+    }
+    if (words[at].breakAfter) return '';
+  }
+  return '';
 }
 
 /** "Not profitable", "isn't currently profitable", "no longer profitable". */
@@ -261,17 +537,23 @@ export function findRedFlags(fullText) {
     else if (blocking && denial !== 'unclear') found.blocking.add(phrase);
     else found.unclear.add(phrase);
   };
+  const points = [];
   for (const words of sentencesOf(text)) {
     fallingMoney(words, report);
     fallingAmounts(words, report);
+    comparedAmounts(words, report);
     notProfitable(words, report);
+    points.push(...yearlyAmounts(words));
     for (let index = 0; index < words.length; index += 1) {
       const trouble = troubleAt(words, index);
       if (!trouble) continue;
       const from = trouble.from ?? index;
       const to = trouble.to ?? index;
-      report(words, from, to, trouble.blocking, denialOf(words, from, to));
+      const answer = keyValueAnswer(words, to);
+      report(words, from, to, trouble.blocking || answer === 'yes',
+        answer === 'no' ? 'denied' : answer === 'yes' ? '' : denialOf(words, from, to));
     }
   }
+  fallingSeries(points, found);
   return { blocking: [...found.blocking], unclear: [...found.unclear], denied: [...found.denied] };
 }

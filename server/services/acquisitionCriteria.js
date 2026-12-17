@@ -17,7 +17,8 @@ export const acquisitionLimits = Object.freeze({
 
 // Trades that say on their own what the business does.
 const specificTradeTerms = Object.freeze([
-  'hvac', 'plumbing', 'plumber', 'electrical', 'electrician', 'landscape', 'landscaping',
+  'hvac', 'heating', 'air conditioning', 'refrigeration', 'plumbing', 'plumber', 'electrical',
+  'electrician', 'landscape', 'landscaping',
   'landscaper', 'lawn care', 'lawn service', 'tree service', 'tree care', 'pest control',
   'pest management', 'exterminator', 'exterminating', 'termite', 'cleaning', 'cleaner',
   'janitorial', 'janitor', 'custodial', 'housekeeping', 'maid service', 'maintenance', 'repair',
@@ -77,6 +78,25 @@ export function namesSpecificTrade(deal = {}) {
   return namesTerm(businessIdentityText(deal), specificTradeTerms);
 }
 
+/**
+ * True when every mention of `term` in the name or industry is followed, within three words, by a
+ * specific trade: "Restaurant Hood Cleaning" and "Dental Office Cleaning" name who they serve.
+ */
+export function namesCustomerOfTrade(identityText, term) {
+  const target = term.toLowerCase().split(/\s+/);
+  let found = false;
+  for (const words of sentencesOf(normalizeListingText(identityText))) {
+    const list = words.map((item) => item.word);
+    for (let at = 0; at + target.length <= list.length; at += 1) {
+      if (!target.every((part, offset) => list[at + offset].startsWith(part))) continue;
+      const rest = list.slice(at + target.length, at + target.length + 4).join(' ');
+      if (!namesTerm(rest, specificTradeTerms)) return false;
+      found = true;
+    }
+  }
+  return found;
+}
+
 const relationWords = new Set([
   'client', 'clients', 'customer', 'customers', 'account', 'accounts', 'serve', 'serves', 'served',
   'serving', 'servicing', 'for', 'use', 'uses', 'used', 'using', 'utilizes', 'utilizing', 'via',
@@ -132,6 +152,38 @@ const countryPattern = /^(?:USA?|U\.S\.(?:A\.)?|UNITED STATES(?: OF AMERICA)?|\d
 const sharedPlaceNames = new Set(['WASHINGTON', 'DELAWARE', 'WYOMING']);
 
 const otherStateCode = (text) => (otherStateCodes.has(text) ? text : otherStateNames[text] || '');
+
+const canadianProvinces = Object.freeze({
+  AB: 'ALBERTA', BC: 'BRITISH COLUMBIA', MB: 'MANITOBA', NB: 'NEW BRUNSWICK', NL: 'NEWFOUNDLAND AND LABRADOR',
+  NS: 'NOVA SCOTIA', NT: 'NORTHWEST TERRITORIES', NU: 'NUNAVUT', ON: 'ONTARIO', PE: 'PRINCE EDWARD ISLAND',
+  QC: 'QUEBEC', SK: 'SASKATCHEWAN', YT: 'YUKON',
+});
+const provinceNames = new Set([...Object.values(canadianProvinces), 'NEWFOUNDLAND']);
+const foreignCountries = new Set([
+  'CANADA', 'MEXICO', 'UK', 'UNITED KINGDOM', 'ENGLAND', 'SCOTLAND', 'WALES', 'IRELAND', 'AUSTRALIA',
+  'NEW ZEALAND', 'GERMANY', 'FRANCE', 'SPAIN', 'ITALY', 'NETHERLANDS', 'INDIA', 'PHILIPPINES',
+  'PUERTO RICO', 'COSTA RICA', 'DOMINICAN REPUBLIC', 'BAHAMAS', 'JAMAICA', 'BAJA CALIFORNIA', 'BAJA CALIFORNIA SUR',
+]);
+const usStateWords = (text) => Boolean(otherStateCode(text) || stateNameCodes[text] || trustedTargetStates.includes(text));
+
+/**
+ * The place outside the United States a deal names, or ''. The country field decides when it
+ * names a country that is not the US (a state code there, such as "CA", is read as a state). A
+ * province code counts after a comma ("Toronto, ON"); a province or country name counts as the
+ * last part of the location ("Tijuana, Baja California, Mexico"), since Ontario, CA is a city.
+ */
+export function foreignPlaceIn({ state, location, country } = {}) {
+  const countryText = String(country || '').trim().toUpperCase().replace(/\.$/, '');
+  if (countryText && !countryPattern.test(countryText) && !usStateWords(countryText)) return countryText;
+  const stateText = String(state || '').trim().toUpperCase();
+  if (canadianProvinces[stateText] || provinceNames.has(stateText) || foreignCountries.has(stateText)) return stateText;
+  const parts = String(location || '').split(/[,|/;()]/)
+    .map((part) => part.trim().replace(/\s+\d{5}(?:-\d{4})?$/, '').toUpperCase())
+    .filter(Boolean);
+  const last = parts.at(-1) || '';
+  if (foreignCountries.has(last) || provinceNames.has(last)) return last;
+  return parts.slice(1).find((part) => canadianProvinces[part]) || '';
+}
 
 /** The target state a state field names exactly, as a code, or ''. */
 export function targetStateCode(state) {

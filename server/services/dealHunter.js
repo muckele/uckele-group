@@ -7,6 +7,7 @@ import {
   businessIdentityText,
   governingMultiple,
   isSouthernCalifornia,
+  namesCustomerOfTrade,
   namesSpecificTrade,
   namesTargetIndustry,
   onlyNamesCustomersOrTools,
@@ -256,6 +257,8 @@ const profile = {
     'software',
     'app',
     'digital marketing',
+    'marketing agency',
+    'advertising agency',
     'seo',
     'web design',
     'staffing',
@@ -301,6 +304,38 @@ const profile = {
     'med spa',
     'medspa',
     'veterinary practice',
+  ],
+  // Practices and shops that are excluded businesses, but common customers of a trade: a cleaning
+  // company serving medical offices is a cleaning company. They count in the description only
+  // when the name and industry do not name a specific trade.
+  practiceAndShopKeywords: [
+    'law firm',
+    'law practice',
+    'law office',
+    'veterinary clinic',
+    'veterinary hospital',
+    'veterinarian',
+    'animal hospital',
+    'animal clinic',
+    'vet clinic',
+    'dental office',
+    'dental clinic',
+    'dental group',
+    'orthodont',
+    'endodont',
+    'periodont',
+    'oral surgery',
+    'medical clinic',
+    'medical office',
+    'walk-in clinic',
+    'health clinic',
+    'family practice',
+    'optometrist',
+    'pet store',
+    'pet shop',
+    'pet supplies',
+    'liquor store',
+    'convenience store',
   ],
   recessionProofKeywords: [
     'essential',
@@ -443,6 +478,36 @@ function normalizeText(value = '', maxLength = 5000) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLength);
+}
+
+// Listing text keeps its line breaks, so a bullet list stays a list of separate statements.
+// HTML from listing pages becomes plain text: block tags end a line, other tags are dropped.
+function normalizeMultilineText(value = '', maxLength = 5000) {
+  if (Array.isArray(value) || (value && typeof value === 'object')) return normalizeText(value, maxLength);
+  return String(value || '')
+    .replace(/<\/?(?:br|p|li|div|tr|h[1-6]|ul|ol|table)\b[^<>]{0,200}>/gi, '\n')
+    .replace(/<\/?[a-z][a-z0-9]*(?:\s[^<>]{0,200})?\/?>/gi, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ ?\n[\s]*/g, '\n')
+    .trim()
+    .slice(0, maxLength);
+}
+
+/** Years in business as a source wrote it: "21", "Founded 01/15/1999" (a year), "18 months". */
+function parseYearsEstablished(value, thisYear = new Date().getFullYear()) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const text = normalizeText(value, 100).toLowerCase().replace(/,/g, '');
+  const year = /(?:^|[^\d])(1[7-9]\d{2}|20\d{2})(?!\d)/.exec(text);
+  if (year && Number(year[1]) <= thisYear) return Number(year[1]);
+  const months = /(\d+(?:\.\d+)?)\s*(?:months?|mos?)\b/.exec(text);
+  if (months && !/\b(?:years?|yrs?)\b/.test(text)) return Number(months[1]) / 12;
+  const number = /-?\d+(?:\.\d+)?/.exec(text);
+  return number ? Number(number[0]) : null;
 }
 
 function normalizeEmail(value = '') {
@@ -742,13 +807,13 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const state = normalizeText(getField(rawRow, ['State', 'Province']), 40).toUpperCase();
   const country = normalizeText(getField(rawRow, ['Country']), 40);
   const industry = normalizeText(getField(rawRow, ['Industry', 'Industries', 'Category', 'Business Type', 'Sector']), 500);
-  const description = normalizeText(getField(rawRow, ['Description', 'Summary', 'Listing Description', 'Business Description', 'Notes']), 5000);
+  const description = normalizeMultilineText(getField(rawRow, ['Description', 'Summary', 'Listing Description', 'Business Description', 'Notes']), 20000);
   const annualProfit = parseNumber(getField(rawRow, ['Annual Profit', 'Cash Flow', 'SDE', 'EBITDA', 'TTM EBITDA', 'Earnings', 'Profit']));
   const annualRevenue = parseNumber(getField(rawRow, ['Annual Revenue', 'Revenue', 'TTM Revenue', 'Sales', 'Gross Revenue']));
   const askingPrice = parseNumber(getField(rawRow, ['Asking Price', 'Price', 'Purchase Price', 'List Price']));
   const profitMultiple = parseNumber(getField(rawRow, ['Profit Multiple', 'SDE Multiple', 'EBITDA Multiple', 'Multiple']));
   const netMargin = parseNumber(getField(rawRow, ['Net Margin', 'Profit Margin', 'EBITDA Margin', 'SDE Margin', 'Margin %', 'Margin']));
-  const yearsEstablished = parseNumber(getField(rawRow, ['Years Established', 'Years In Business', 'Business Age', 'Age']));
+  const yearsEstablished = parseYearsEstablished(getField(rawRow, ['Years Established', 'Years In Business', 'Business Age', 'Age']));
   const remoteFlag = normalizeText(getField(rawRow, ['Remote/Relocatable/Absentee-Run', 'Remote', 'Relocatable', 'Absentee', 'Absentee Run']), 100);
   const franchiseFlag = normalizeText(getField(rawRow, ['Franchise', 'Is Franchise', 'Include Franchises']), 100);
   const fiveYearsFlag = normalizeText(getField(rawRow, ['5+ Years In Business', '5+ Years', 'Five Years In Business']), 100);
@@ -777,7 +842,9 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const preferredBrokerContact = brokerContacts[0] || null;
   const brokerEmail = sourceBrokerEmail || preferredBrokerContact?.email || '';
   const brokerName = sourceBrokerName || preferredBrokerContact?.name || '';
-  const fullText = normalizeText([name, industry, description, city, county, state, remoteFlag, franchiseFlag].join(' '), 9000);
+  // One field per line: a name such as "Owner Not Involved" never runs into the description.
+  const fullText = normalizeMultilineText([name, industry, description, city, county, state, remoteFlag, franchiseFlag]
+    .filter(Boolean).join('\n'), 24000);
 
   return {
     id,
@@ -824,8 +891,9 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   };
 }
 
+// "Yes", and also "Yes - resale" or "Y (resale)".
 function isYes(value = '') {
-  return /^(yes|true|y|1)$/i.test(normalizeText(value, 40));
+  return /^(?:yes|true|y|1)\b/i.test(normalizeText(value, 40));
 }
 
 function isNo(value = '') {
@@ -890,14 +958,47 @@ function applyScoreCaps(score, caps, concerns) {
 // is an HVAC company. Other listings ("Healthcare Services") are excluded by a word anywhere in
 // their text, unless each mention reads as a customer or a tool. Listings let through this way
 // are held back from automatic outreach.
+// A place name is not a category: "Diamond Bar" is a city, not a bar.
+function categoryText(deal) {
+  let text = String(deal.fullText || '');
+  for (const place of [deal.city, deal.county]) {
+    const value = normalizeText(place, 120);
+    if (value) text = text.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' ');
+  }
+  return text;
+}
+
+const franchiseWord = /(^|[^a-z])franchis(?:e|ed|ee|ees|es|ing|or)([^a-z]|$)/i;
+const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise|never (?:been )?a franchise|independent(?:ly)? (?:owned|operated))([^a-z]|$)/i;
+
+/** 'named' when the flag or the name and industry say franchise, 'mentioned' for the text. */
+function franchiseEvidence(deal) {
+  if (isYes(deal.franchiseFlag) || franchiseWord.test(businessIdentityText(deal))) return 'named';
+  const text = categoryText(deal);
+  return franchiseWord.test(text) && !notFranchise.test(text) ? 'mentioned' : '';
+}
+
+// A store or boutique in the name or industry is retail.
+const retailIdentityPattern = /(^|[^a-z])(store|stores|storefront|boutique)([^a-z]|$)/i;
+
 function excludedCategoryMatches(deal) {
-  const everywhere = containsAny(deal.fullText, profile.excludedKeywords);
+  const identity = businessIdentityText(deal);
+  const retail = retailIdentityPattern.exec(identity)?.[2]?.toLowerCase();
+  const trade = namesSpecificTrade(deal);
+  const named = [...containsAny(identity, [...profile.excludedKeywords, ...profile.practiceAndShopKeywords]),
+    ...(retail ? [retail] : [])];
+  const everywhere = [...new Set([
+    ...containsAny(categoryText(deal), trade ? profile.excludedKeywords : [...profile.excludedKeywords, ...profile.practiceAndShopKeywords]),
+    ...named,
+  ])];
+  // "Restaurant Hood Cleaning" names who a cleaning business serves.
+  const servedByTrade = trade && named.every((term) => namesCustomerOfTrade(identity, term));
   if (everywhere.length === 0
-    || containsAny(businessIdentityText(deal), profile.excludedKeywords).length > 0
+    || (named.length > 0 && !servedByTrade)
     || containsAny(deal.fullText, ownershipConditionTerms).length > 0) {
     return { excluded: everywhere, mentioned: [] };
   }
-  const aboutOthers = namesSpecificTrade(deal) || (namesTargetIndustry(businessIdentityText(deal))
+  const aboutOthers = trade || (namesTargetIndustry(identity)
     && everywhere.every((term) => onlyNamesCustomersOrTools(deal.description, term)));
   return aboutOthers ? { excluded: [], mentioned: everywhere } : { excluded: everywhere, mentioned: [] };
 }
@@ -973,7 +1074,14 @@ export function scoreDeal(deal, ledger = null) {
     addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'red-flag-mention.present');
   }
 
-  if (isYes(deal.franchiseFlag)) {
+  const franchise = franchiseEvidence(deal);
+  if (franchise === 'mentioned') {
+    const reason = 'Mentions a franchise; confirm the business is not one.';
+    record?.absent('franchise-mention.present', { field: 'fullText' });
+    addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'franchise-mention.present');
+  }
+
+  if (franchise === 'named') {
     removeReasons.push('Franchise listing, which is outside the current acquisition strategy.');
     record?.gate('gate.franchise', 'Franchise listing, which is outside the current acquisition strategy.', { field: 'franchiseFlag', value: deal.franchiseFlag });
   }
@@ -1366,7 +1474,7 @@ function* parseCsvRowsSteps(csvText = '') {
       throw new Error(`CSV line ${rowLines[recordIndex + 1]} has more populated fields than the header. Check delimiters and export again.`);
     }
     records.push(headers.reduce((record, header, index) => {
-      record[header] = normalizeText(values[index] || '', 5000);
+      record[header] = normalizeMultilineText(values[index] || '', 20000);
       return record;
     }, Object.create(null)));
     yield;
@@ -1579,7 +1687,7 @@ function* extractWorksheetListingUrlsSteps(worksheetXml = '', relationshipsXml =
     if (dataIndex === undefined) continue;
     const rawRow = rowCells.reduce((record, cell) => {
       const headerName = headersByColumn.get(worksheetColumn(cell.ref));
-      if (headerName) record[headerName] = normalizeText(cell.value, 5000);
+      if (headerName) record[headerName] = normalizeMultilineText(cell.value, 20000);
       return record;
     }, Object.create(null));
     const name = normalizeComparableText(getField(rawRow, ['Name', 'Business Name', 'Company', 'Title', 'Listing Title']));
@@ -1942,7 +2050,7 @@ function extractDealOsWorksheetRows(worksheetXml = '', relationshipsXml = '', sh
       if (!header) return record;
       const formulaUrl = normalizeUrl(extractHyperlinkFormulaTarget(cell.formula));
       const relationshipUrl = relationshipHyperlinks.get(cell.ref) || '';
-      record[header] = normalizeText(relationshipUrl || formulaUrl || cell.value, 5000);
+      record[header] = normalizeMultilineText(relationshipUrl || formulaUrl || cell.value, 20000);
       return record;
     }, Object.create(null)))
     .filter((row) => Object.values(row).some((value) => normalizeText(value) !== ''));

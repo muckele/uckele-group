@@ -1,6 +1,6 @@
 import { getConfig } from '../config.js';
 import {
-  acquisitionLimits, businessAgeYears, governingMultiple, namesTargetIndustry, otherUsStateIn,
+  acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, otherUsStateIn,
   targetIndustryTerms,
 } from './acquisitionCriteria.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
@@ -103,6 +103,9 @@ function evaluateGeography(deal, profile) {
   const targetStates = [...profile.targetStates];
   if (fields.length === 0) return { id: 'geography', outcome: 'unknown', observed: null, targetStates };
   const observed = boundedObserved(fields.join(' | '));
+  // Outside the United States is out, even where a part reads like a target state ("Toronto, ON,
+  // CA" or "Baja California").
+  if (foreignPlaceIn(deal)) return { id: 'geography', outcome: 'fail', observed, targetStates };
   // A strong deal in another US state is acceptable, but the owner decides on each one. "Nevada,
   // MO" names a target state too, so another state is looked for first.
   if (otherUsStateIn(deal)) {
