@@ -218,12 +218,17 @@ function comparativeAfter(words, index) {
  * year", "which is normal for HVAC"; not "every crew lost hours" or "as they usually do not"),
  * `lasting` when it says the dip stayed ("have not recovered", "still down").
  */
-const timeOfYear = /^(?:jan|january|feb|february|apr|april|june?|july?|aug|august|sept?|september|oct|october|nov|november|dec|spring|fall|autumn|q[1-4]|quarter|quarters|quarterly|month|months|monthly|year-end|christmas|thanksgiving)\.?$/;
+// A named time of year: a month, a season, a holiday, Q1-Q4 or "the first quarter". Not "last
+// quarter" or "the past few months", which say when, not that it recurs.
+const timeOfYear = /^(?:jan|january|feb|february|apr|april|june?|july?|aug|august|sept?|september|oct|october|nov|november|dec|spring|fall|autumn|q[1-4]|year-end|christmas|thanksgiving|off-season|offseason|off-peak|peak-season|slow-season)\.?$/;
+const namesTimeOfYear = (words) => words.some((item, at) => seasonWords.has(item.word) || timeOfYear.test(item.word)
+  || (/^quarters?$/.test(item.word) && /^(?:first|second|third|fourth)$/.test(words[at - 1]?.word || ''))
+  || (item.word === 'may' && /^(?:in|during|each|every|through|until|since|early|late|mid)$/.test(words[at - 1]?.word || '')));
 
 function seasonOf(words) {
   // "Which is normal" excuses a dip only when the sentence names a time of year: "dipped in
   // January, which is normal", not "dipped 12% in 2024, which is normal for a business between owners".
-  const timed = words.some((item) => seasonWords.has(item.word) || timeOfYear.test(item.word));
+  const timed = namesTimeOfYear(words);
   const normal = words.some((item, at) => {
     const next = words[at + 1]?.word || '';
     const ends = item.breakAfter || at + 1 >= words.length;

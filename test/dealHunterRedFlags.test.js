@@ -519,12 +519,19 @@ test('the fifth round re-review cases read as the owner wants', () => {
   cases.blocking.push('Gross revenue for the last three fiscal years\tDeclined 12% overall',
     'Sales dipped 20% in 2024, which was normal for our market after the rebate program ended.',
     // "Which is normal" without a time of year does not excuse a dip.
-    'Revenue dipped 12% in 2024, which is normal for a business between owners.');
+    'Revenue dipped 12% in 2024, which is normal for a business between owners.',
+    // "Last quarter" and "the past few months" say when, not that it recurs.
+    'Sales dipped over the past few months, as is typical for a business being sold.',
+    'Revenue dipped 10% last quarter, which is normal for a business between owners.',
+    'Revenue dipped in the months after the founder stepped back, which is normal.');
   // A partial range labels only its own amount.
   cases.unclear.push('Revenue: $2.6M in 2023, $2.1M in 2024, Jan-Jun 2025 $1.0M.');
   cases.none.push('Sales dipped in Q1 2024 after a mild winter, which is typical for HVAC.',
     'Revenue dipped in the first quarter because of the holidays, as is normal.',
-    'Revenue: $2.6M in 2024, $1.3M (Jan-Jun 2025).');
+    'Revenue: $2.6M in 2024, $1.3M (Jan-Jun 2025).',
+    'Revenue dipped in May, as is typical for HVAC.',
+    'Revenue dips in the off-season, which is normal.',
+    'Revenue dipped in the first quarter, as is typical for HVAC.');
   for (const [want, list] of Object.entries(cases)) {
     for (const text of list) {
       const found = findRedFlags(text);
