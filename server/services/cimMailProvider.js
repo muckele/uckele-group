@@ -1,6 +1,7 @@
 // The mail provider seam for Pursue CIM campaigns (spec §4.3). Two implementations exist:
 // gmailCimProvider.js (Gmail REST) and fakeCimProvider.js (tests). Callers depend only on
 // the shape documented here.
+import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 
 /**
  * @typedef {'accepted'|'definitive-failure'|'ambiguous'|'quota'|'not-attempted'} CimSendOutcome
@@ -52,14 +53,18 @@
  *     When the checkpoint is missing or expired, `checkpointExpired` is true and `messages` holds
  *     every message of the requested threads; process idempotently by message id.
  *     Throws a code-only error on failure, so the caller never advances its checkpoint.
- *   listMessagesFrom({ senders: [{ address, after }], recordedIds?, withBodyPrefix? })
- *     -> { messages: Array<CimThreadMessage & { listMail: boolean }> }
- *     Every message whose From is exactly one of `senders`, received at or after that sender's
- *     `after` instant, in any thread or folder. Asks the mailbox for those senders only and never
- *     for its own address. `recordedIds(ids)` names the messages already handled, which are not
- *     read. `listMail` marks a mailing-list message (List-Id or List-Unsubscribe); its body is
- *     never read, so `bodyPrefix` is null. Throws a code-only error when the answer would be
- *     incomplete, so "nothing new" is never a guess.
+ *   listMessagesFrom({ senders: [{ address, after, variants? }], recordedIds?, withBodyPrefix? })
+ *     -> { messages: Array<CimThreadMessage & { listMail: boolean }>, failed: string[] }
+ *     Every message from one of `senders`, received at or after that sender's `after` instant, in
+ *     any thread or folder. A sender is one broker: its From matches when it is the same address
+ *     as `address` under normalizeBrokerAddress (case and a +tag aside); `variants` are the exact
+ *     forms to ask for besides `address`. Searches the mailbox for each sender on its own, from
+ *     its own `after`, never for anyone else and never for its own address. `recordedIds(ids)`
+ *     names the messages already handled, which are not read. `listMail` marks a mailing-list
+ *     message (List-Id or List-Unsubscribe); its body is never read, so `bodyPrefix` is null.
+ *     `failed` lists the senders (as normalized addresses) whose mail could not be searched or
+ *     read completely, so "nothing new" is never a guess for them; the others are complete.
+ *     Throws a code-only error only when the mailbox cannot be reached at all (the connection).
  *   readMessageId({ messageId }) -> string (optional) the Message-ID header the provider gave
  *     an accepted message, which may differ from ours; throws a code-only error when unread.
  *   readSignature() -> { ok: true, sendAsEmail, html } | { ok: false, code } (optional) the
@@ -106,31 +111,48 @@ export function senderDomain(senderAddress) {
 }
 
 // No space, quote, bracket, colon or comma, and no leading "-": nothing that could widen or
-// change a mailbox search. Real broker addresses have none of these. If one ever does, the check
-// fails and nothing is sent, rather than that broker going unchecked.
+// change a mailbox search. Real broker addresses have none of these. The app never emails an
+// address it cannot search for (enrollment and the sender refuse it), because a broker whose mail
+// it cannot check could not stop it.
 const SEARCHABLE_ADDRESS = /^[^\s"(){}[\]<>:;,\\@-][^\s"(){}[\]<>:;,\\@]*@[^\s"(){}[\]<>:;,\\@]+$/;
 
+/** True when `value`, trimmed and lowercased, can be asked for in a Gmail search. */
+export function cimSearchableAddress(value) {
+  const address = String(value ?? '').trim().toLowerCase();
+  return address.length <= 320 && SEARCHABLE_ADDRESS.test(address);
+}
+
 /**
- * The senders of listMessagesFrom: address -> the earliest instant (ms) that counts, earliest
- * first, without the mailbox's own address. Throws `gmail_broker_check_failed` for an address
- * that is unsafe in a search or has no date bound.
+ * The searches of listMessagesFrom, one per broker: `{ searches, failed }`. `searches` maps the
+ * broker's address (normalizeBrokerAddress) to `{ after, terms }`: the earliest instant (ms) that
+ * counts and the addresses to ask for (the broker's address and every exact form the app wrote to,
+ * such as a +tag), earliest first. The mailbox's own address is left out. A broker with an address
+ * unsafe in a search, or without a date bound, is never asked for: it is in `failed`.
  */
 export function cimMessageSenders(senders, ownAddress) {
-  const own = String(ownAddress ?? '').trim().toLowerCase();
-  const earliest = new Map();
+  const own = normalizeBrokerAddress(ownAddress);
+  const searches = new Map();
+  const failed = new Set();
   for (const sender of Array.isArray(senders) ? senders : []) {
-    const address = String(sender?.address ?? '').trim().toLowerCase();
-    if (address && address === own) continue;
+    const address = normalizeBrokerAddress(sender?.address);
+    if (!address || address === own) continue;
+    const terms = [...new Set([address, ...(Array.isArray(sender?.variants) ? sender.variants : [])
+      .map((variant) => String(variant ?? '').trim().toLowerCase())])].filter(Boolean);
     const after = Date.parse(sender?.after ?? '');
-    if (address.length > 320 || !SEARCHABLE_ADDRESS.test(address) || !Number.isFinite(after)) {
-      const error = new Error('gmail_broker_check_failed');
-      error.code = 'gmail_broker_check_failed';
-      throw error;
+    if (!terms.every(cimSearchableAddress) || !Number.isFinite(after)) {
+      failed.add(address);
+      continue;
     }
-    earliest.set(address, Math.min(after, earliest.get(address) ?? Infinity));
+    const known = searches.get(address);
+    searches.set(address, { after: Math.min(after, known?.after ?? Infinity),
+      terms: [...new Set([...(known?.terms ?? []), ...terms])] });
   }
-  return new Map([...earliest].sort(([leftAddress, left], [rightAddress, right]) =>
-    left - right || leftAddress.localeCompare(rightAddress)));
+  for (const address of failed) searches.delete(address);
+  return {
+    searches: new Map([...searches].sort(([leftAddress, left], [rightAddress, right]) =>
+      left.after - right.after || (leftAddress < rightAddress ? -1 : 1))),
+    failed: [...failed].sort(),
+  };
 }
 
 /** `<{transmissionId}@{sender domain}>`, or null when either part is unsafe in a header. */

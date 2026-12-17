@@ -301,6 +301,43 @@ for (const [name, breakCheck] of [
   });
 }
 
+test('a broker whose mail cannot be searched is held alone; the other brokers are still checked', async (t) => {
+  const w = await twoListingsSent(t);
+  w.writes('Not interested.', { from: OTHER });
+  w.mailProvider.failSenderCheckFor(BROKER);
+  const summary = await w.poll();
+  assert.deepEqual([summary.brokersUnchecked, summary.stoppedElsewhere], [1, 1], JSON.stringify(summary));
+  assert.deepEqual(w.ended('c'), ['stopped', 'broker_replied_elsewhere']);
+  assert.equal(w.campaign('a').state, 'active-follow-up');
+});
+
+test('when one broker\'s mail cannot be checked, only that broker\'s email waits', async (t) => {
+  // Wednesday: a's follow-up (BROKER) and c's follow-up (OTHER) are both due.
+  const w = await twoListingsSent(t);
+  w.clock.set(WEDNESDAY_0805);
+  w.mailProvider.failSenderCheckFor(BROKER);
+  const run = await w.run();
+  assert.equal(run.stoppedFor, undefined, JSON.stringify(run));
+  assert.equal(run.sentFollowUps, 1, JSON.stringify(run));
+  assert.ok(run.skipped.broker_mail_unchecked >= 1, JSON.stringify(run));
+  assert.equal(w.sentTo().at(-1), OTHER);
+  // Checked again in the next run, the broker gets their email.
+  w.clock.set('2030-10-30T15:20:00.000Z');
+  const next = await w.run();
+  assert.equal(next.sentFollowUps, 1, JSON.stringify(next));
+  assert.equal(w.sentTo().at(-1), BROKER);
+});
+
+test('an address the mailbox search cannot take is never emailed, and holds no one else', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800, '-jordan@example.test'), listing('c', MONDAY_0800, OTHER)]);
+  const run = await w.run();
+  assert.equal(run.stoppedFor, undefined, JSON.stringify(run));
+  assert.equal(run.sentInitial, 1, JSON.stringify(run));
+  assert.equal(run.skipped.broker_address_unsearchable, 1, JSON.stringify(run));
+  assert.deepEqual(w.sentTo(), [OTHER]);
+  assert.equal(w.touchStates('a')[0][1], 'scheduled');
+});
+
 test('an answer recorded after an email was prepared is caught right before authorization', async (t) => {
   const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800)]);
   assert.equal((await w.run()).sentInitial, 1);

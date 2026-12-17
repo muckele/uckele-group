@@ -15,7 +15,7 @@ const claimStaleMs = 30 * 60 * 1000;
 const checkIntervalMs = 60_000;
 const CODE = /^[a-z][a-z0-9_]{0,79}$/;
 const COUNTS = ['processed', 'responded', 'ownerReplied', 'bounced', 'autoReplies', 'stopped',
-  'stoppedElsewhere', 'pending', 'failed'];
+  'stoppedElsewhere', 'pending', 'failed', 'brokersUnchecked'];
 
 function count(value) {
   return Math.max(0, Math.trunc(Number(value) || 0));
@@ -110,7 +110,7 @@ export function startPursueCimReplyPollerScheduler({
           + ` stoppedElsewhere=${metadata.stoppedElsewhere}`
           + ` ownerReplied=${metadata.ownerReplied} bounced=${metadata.bounced}`
           + ` autoReplies=${metadata.autoReplies} pending=${metadata.pending}`
-          + ` failed=${metadata.failed}`);
+          + ` failed=${metadata.failed} brokersUnchecked=${metadata.brokersUnchecked}`);
       }
     } catch (cause) {
       logger.error(`[pursue-cim-reply-poller] run not recorded slot=${slot} code=${errorCode(cause)}`);

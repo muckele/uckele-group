@@ -107,6 +107,11 @@ export function pursueNextActionPresentation({ brokerMaterials = {}, cimRelease 
     return { kind: 'Next action', title: 'This broker has already emailed you',
       detail: "The app won't email them, so no campaign was started for this listing. Write to them yourself." };
   }
+  if (cimRelease?.enrollment?.state === 'action-required'
+    && cimRelease.enrollment.reasonCode === 'broker_address_unsearchable') {
+    return { kind: 'Next action', title: "The app can't check this broker's mail",
+      detail: "Their address can't be searched in your inbox, so the app couldn't tell when they answer and won't email them. Write to them yourself." };
+  }
   if (!cimRelease && pursueCimReleaseAvailable) {
     return { kind: 'Waiting reason', title: 'Wait for durable CIM status',
       detail: 'Durable release state is still loading; no campaign ownership claim is made.' };

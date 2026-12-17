@@ -675,7 +675,7 @@ const fullReads = (google) => google.gmailCalls().filter((call) => call.url.sear
   .map((call) => call.url.pathname.split('/').at(-1));
 const millis = (iso) => String(Date.parse(iso));
 
-test('listMessagesFrom asks Gmail only for the given senders and reads nothing else', async (t) => {
+test('listMessagesFrom asks Gmail only for the given senders, each from its own start, and reads nothing else', async (t) => {
   const storage = openStorage(t);
   const config = makeConfig();
   await connect(storage, config);
@@ -692,17 +692,19 @@ test('listMessagesFrom asks Gmail only for the given senders and reads nothing e
   });
   const gmail = provider({ storage, config, google });
   const asked = [];
-  const { messages } = await gmail.listMessagesFrom({ withBodyPrefix: true,
+  const { messages, failed } = await gmail.listMessagesFrom({ withBodyPrefix: true,
     senders: [{ address: ' Bob@Brokerage.com ', after }, { address: 'ann@other.com', after: '2026-11-03T14:30:00.000Z' }],
     recordedIds: async (ids) => { asked.push(ids); return new Set(['m-recorded']); } });
 
-  const [list] = google.gmailCalls();
-  assert.equal(list.url.pathname, '/gmail/v1/users/me/messages');
-  assert.equal(list.url.searchParams.get('q'),
-    `from:(bob@brokerage.com OR ann@other.com) after:${Date.parse(after) / 1000 - 1}`);
+  // One search per broker, bounded by that broker's own start.
+  const lists = google.gmailCalls().filter((call) => call.url.pathname === '/gmail/v1/users/me/messages');
+  assert.deepEqual(lists.map((call) => call.url.searchParams.get('q')), [
+    `from:(bob@brokerage.com) after:${Date.parse(after) / 1000 - 1}`,
+    `from:(ann@other.com) after:${Date.parse('2026-11-03T14:30:00.000Z') / 1000 - 1}`]);
   // Archived, filtered and deleted mail counts too: the broker did write.
-  assert.equal(list.url.searchParams.get('includeSpamTrash'), 'true');
+  assert.deepEqual(lists.map((call) => call.url.searchParams.get('includeSpamTrash')), ['true', 'true']);
   assert.deepEqual(asked, [['m-new', 'm-near', 'm-early', 'm-draft', 'm-recorded', 'm-list']]);
+  assert.deepEqual(failed, []);
   assert.deepEqual(messages.map((message) => [message.id, message.listMail, message.bodyPrefix]),
     [['m-new', false, 'It is under LOI.'], ['m-list', true, null]]);
   assert.equal(messages[0].headers.from, 'Bob <Bob@Brokerage.com>');
@@ -715,72 +717,71 @@ test('listMessagesFrom asks Gmail only for the given senders and reads nothing e
   assertNoSecrets(messages);
 });
 
-test('listMessagesFrom never asks for the owner\'s own mail, and asks nothing for no senders', async (t) => {
+test('listMessagesFrom never asks for the owner\'s own mail, nor for an address it cannot search safely', async (t) => {
   const storage = openStorage(t);
   const config = makeConfig();
   await connect(storage, config);
-  const google = mailboxOf({});
+  const google = mailboxOf({ 'm-1': { headers: { From: 'bob@brokerage.com' }, internalDate: millis(at) } });
   const gmail = provider({ storage, config, google });
-  assert.deepEqual(await gmail.listMessagesFrom({ senders: [] }), { messages: [] });
+  assert.deepEqual(await gmail.listMessagesFrom({ senders: [] }), { messages: [], failed: [] });
   assert.deepEqual(await gmail.listMessagesFrom({ senders: [{ address: 'Owner@domain.com', after: at }] }),
-    { messages: [] });
+    { messages: [], failed: [] });
   assert.equal(google.calls.length, 0);
-  // An address that could change the search, or no date bound, is refused rather than guessed at.
-  for (const sender of [{ address: 'a@b.com) OR (subject:x', after: at }, { address: '{x@b.com', after: at },
-    { address: 'bob@brokerage.com', after: null }]) {
-    await assert.rejects(gmail.listMessagesFrom({ senders: [sender] }), { code: 'gmail_broker_check_failed' });
-  }
-  assert.equal(google.calls.length, 0);
+  // An address that could change the search, or no date bound, is never guessed at: that broker
+  // alone is reported unchecked, and the others are still searched.
+  const result = await gmail.listMessagesFrom({ senders: [{ address: 'a@b.com) OR (subject:x', after: at },
+    { address: '{x@b.com', after: at }, { address: '-x@b.com', after: at }, { address: 'ann@b.com', after: null },
+    { address: 'bob@brokerage.com', after: at }] });
+  assert.deepEqual(result.failed, ['-x@b.com', 'a@b.com) or (subject:x', 'ann@b.com', '{x@b.com']);
+  assert.deepEqual(result.messages.map((message) => message.id), ['m-1']);
+  assert.deepEqual(google.gmailCalls().filter((call) => call.url.searchParams.get('q'))
+    .map((call) => call.url.searchParams.get('q')), [`from:(bob@brokerage.com) after:${Date.parse(at) / 1000 - 1}`]);
 });
 
-test('listMessagesFrom splits senders into chunks, follows pages, and refuses an endless list', async (t) => {
+test('listMessagesFrom follows pages, and a broker whose list does not end is reported unchecked alone', async (t) => {
   const storage = openStorage(t);
   const config = makeConfig();
   await connect(storage, config);
-  const senders = Array.from({ length: 45 }, (_, index) => ({ address: `b${index}@x.com`,
+  const senders = Array.from({ length: 3 }, (_, index) => ({ address: `b${index}@x.com`,
     after: new Date(Date.parse(at) - index * 60_000).toISOString() }));
   const paged = mailboxOf({ 'm-1': { headers: { From: 'b0@x.com' }, internalDate: millis(at) },
     'm-2': { headers: { From: 'b1@x.com' }, internalDate: millis(at) } }, [['m-1'], ['m-2', 'm-1']]);
   const { messages } = await provider({ storage, config, google: paged }).listMessagesFrom({ senders });
-  // Each chunk returned both messages here; a message is returned once.
+  // Each search returned both messages here; a message is returned once.
   assert.deepEqual(messages.map((message) => message.id), ['m-1', 'm-2']);
-  const queries = new Set(paged.gmailCalls().map((call) => call.url.searchParams.get('q')).filter(Boolean));
-  assert.deepEqual([...queries].map((q) => q.split(' OR ').length), [20, 20, 5]);
 
-  const endless = fakeGoogle(() => json(200, { messages: [], nextPageToken: 'more' }));
-  await assert.rejects(provider({ storage, config, google: endless })
-    .listMessagesFrom({ senders: senders.slice(0, 1) }), { code: 'gmail_broker_check_failed' });
-  assert.equal(endless.gmailCalls().length, 10);
-
-  // Too many results for several senders together: each is searched on its own instead.
-  const busy = fakeGoogle((call) => (call.url.searchParams.get('q')?.includes(' OR ')
-    ? json(200, { messages: [{ id: 'm-1' }], nextPageToken: 'more' })
-    : call.url.pathname.endsWith('/messages') ? json(200, { messages: [{ id: 'm-1' }] })
-      : json(200, gmailMessage('m-1', 'thread-1', { From: 'b0@x.com' }, { internalDate: millis(at) }))));
-  const split = await provider({ storage, config, google: busy }).listMessagesFrom({ senders: senders.slice(0, 3) });
-  assert.deepEqual(split.messages.map((message) => message.id), ['m-1']);
-  assert.deepEqual([...new Set(busy.gmailCalls().map((call) => call.url.searchParams.get('q')).filter(Boolean))]
-    .map((q) => q.split(' OR ').length), [3, 2, 1, 1, 1]);
+  const endless = fakeGoogle((call) => {
+    if (!call.url.pathname.endsWith('/messages')) {
+      return json(200, gmailMessage('m-1', 'thread-1', { From: 'b1@x.com' }, { internalDate: millis(at) }));
+    }
+    return call.url.searchParams.get('q').startsWith('from:(b0@x.com)')
+      ? json(200, { messages: [], nextPageToken: 'more' }) : json(200, { messages: [{ id: 'm-1' }] });
+  });
+  const result = await provider({ storage, config, google: endless }).listMessagesFrom({ senders });
+  assert.deepEqual([result.failed, result.messages.map((message) => message.id)], [['b0@x.com'], ['m-1']]);
+  assert.equal(endless.gmailCalls().filter((call) => call.url.searchParams.get('q')?.startsWith('from:(b0@x.com)'))
+    .length, 10);
 });
 
-test('listMessagesFrom throws a code only when Gmail cannot be searched or read', async (t) => {
+test('listMessagesFrom reports a broker unchecked when Gmail cannot search or read their mail, and throws only for the connection', async (t) => {
   const storage = openStorage(t);
   const config = makeConfig();
   await connect(storage, config);
   const senders = [{ address: 'bob@brokerage.com', after: '2026-11-03T14:00:00.000Z' }];
-  for (const [route, refresh, code] of [
-    [() => json(503, { error: { code: 503 } }), 'ok', 'gmail_broker_check_failed'],
-    [() => { throw new TypeError('fetch failed'); }, 'ok', 'gmail_broker_check_failed'],
-    [() => json(200, { messages: [{ id: '../x' }] }), 'ok', 'gmail_broker_check_failed'],
-    [(call) => (call.url.pathname.endsWith('/messages') ? json(200, { messages: [{ id: 'm-1' }] })
-      : json(500, {})), 'ok', 'gmail_broker_check_failed'],
-    [() => undefined, 'invalid_grant', 'gmail_token_invalid'],
+  for (const route of [
+    () => json(503, { error: { code: 503 } }),
+    () => { throw new TypeError('fetch failed'); },
+    () => json(200, { messages: [{ id: '../x' }] }),
+    (call) => (call.url.pathname.endsWith('/messages') ? json(200, { messages: [{ id: 'm-1' }] })
+      : json(500, {})),
   ]) {
-    const gmail = provider({ storage, config, google: fakeGoogle(route, { refresh }) });
-    await assert.rejects(gmail.listMessagesFrom({ senders }), (error) => {
-      assert.equal(error.code, code);
-      assertNoSecrets(error.message);
-      return true;
-    });
+    const gmail = provider({ storage, config, google: fakeGoogle(route) });
+    assert.deepEqual(await gmail.listMessagesFrom({ senders }), { messages: [], failed: ['bob@brokerage.com'] });
   }
+  const revoked = provider({ storage, config, google: fakeGoogle(() => undefined, { refresh: 'invalid_grant' }) });
+  await assert.rejects(revoked.listMessagesFrom({ senders }), (error) => {
+    assert.equal(error.code, 'gmail_token_invalid');
+    assertNoSecrets(error.message);
+    return true;
+  });
 });

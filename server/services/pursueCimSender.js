@@ -8,7 +8,10 @@
 //      conversation reopened by step 3 stops before its next follow-up;
 //   3c. when something is due, a full reply poll of its own (pursueCimReplyPoller.js): new mail
 //      from any broker we have emailed stops everything to that broker before anything is sent.
-//      If it fails, nothing is sent in this run, initial emails included;
+//      If it fails, nothing is sent in this run, initial emails included. A broker whose own mail
+//      alone could not be searched gets nothing in this run (broker_mail_unchecked), and an
+//      address the search cannot take is never emailed at all (broker_address_unsearchable).
+//      With nothing due, the run ends here;
 //   4. initial emails inside their campaign's weekday 08:00-17:00 local window;
 //   5. due follow-ups, only while reply checking is on and has completed a run in the last
 //      30 minutes (otherwise each is held with reply_poller_off or reply_poller_stale).
@@ -25,11 +28,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { cimProviderUsesGmail, getConfig } from '../config.js';
 import { sha256, stableCanonicalJson } from '../utils/security.js';
+import { cimSearchableAddress } from './cimMailProvider.js';
 import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { ownerBusinessDate } from './dealHunterFreshInboxPolicy.js';
 import { createGmailCimProvider } from './gmailCimProvider.js';
 import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
-import { readBrokerSendHold } from './pursueBrokerContact.js';
+import { BROKER_ADDRESS_UNSEARCHABLE, readBrokerSendHold } from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
 import { authorizePreparedCimTransmission } from './pursueCimFinalGate.js';
 import { buildPursueFollowUpPayload, loadPursueFollowUpAuthority } from './pursueCimFollowUpHooks.js';
@@ -66,6 +70,8 @@ const RUN_STOPPING_GATE_REFUSALS = new Set(['provider_readiness_unavailable', 'c
 const CODE = /^[a-z][a-z0-9_]{0,79}$/;
 // Why a run sent nothing: it could not check the owner's mailbox for new broker mail first.
 export const BROKER_MAIL_CHECK_FAILED = 'broker_mail_check_failed';
+// Why one broker's email waits: their new mail could not be searched in this run.
+export const BROKER_MAIL_UNCHECKED = 'broker_mail_unchecked';
 // The release reason when prepared emails are re-prepared because the wording changed.
 export const PURSUE_WORDING_CHANGED_RELEASE = 'pursue_wording_changed';
 
@@ -379,6 +385,8 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   // before anything is sent. A conversation whose reply still cannot be applied gets nothing
   // this run; if the pending replies cannot be read at all, nothing is sent.
   let replyHeldConversationIds;
+  // Brokers whose new mail this run could not search: nothing goes to them in this run.
+  const uncheckedBrokers = new Set();
   try {
     replyHeldConversationIds = (await applyPendingPursueCimReplies({ storage, now: instant }))
       .pendingConversationIds;
@@ -447,11 +455,14 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   if (waited) return waited;
   return summary;
 
-  /** True when every new broker message was read and recorded. */
+  /**
+   * True when every new broker message was read and recorded, except from the brokers whose mail
+   * could not be searched: those are held in this run (uncheckedBrokers).
+   */
   async function brokerMailChecked() {
     try {
       const poll = await runPursueCimReplyPoll({ storage, mailProvider: provider, now: instant,
-        config: resolvedConfig });
+        config: resolvedConfig, uncheckedBrokers });
       if (poll.stoppedFor || poll.failed > 0) return false;
       for (const conversationId of await storage.listGmailPendingReplyConversationIds()) {
         replyHeldConversationIds.add(conversationId);
@@ -512,9 +523,14 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
       : pursueFollowUpSendable(at, timezone, dueLocal);
   }
 
-  /** Skips this email when its broker may not be emailed now. Reads the durable records. */
+  /**
+   * Skips this email when its broker may not be emailed now: an address the mailbox search
+   * cannot take, a broker whose mail this run could not check, or the durable records.
+   */
   async function brokerHeld({ address, timezone }) {
-    const hold = await readBrokerSendHold({ storage, address, at: instant(), timezone });
+    const hold = !cimSearchableAddress(address) ? BROKER_ADDRESS_UNSEARCHABLE
+      : uncheckedBrokers.has(normalizeBrokerAddress(address)) ? BROKER_MAIL_UNCHECKED
+        : await readBrokerSendHold({ storage, address, at: instant(), timezone });
     if (hold) skip(hold);
     return Boolean(hold);
   }

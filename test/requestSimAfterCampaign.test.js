@@ -125,3 +125,14 @@ test('a click that creates the campaign is not told one was already running', ()
   assert.equal(requestSimNotice({ result: { applied: true, replay: false },
     campaign: { state: 'stopped', reasonCode: 'watch-selected' }, priorCampaign: null }).code, 'campaign_finished');
 });
+
+test('Request SIM says plainly why it started nothing for a broker the app will not email', () => {
+  for (const [reasonCode, words] of [['broker_already_replied', /already emailed you/],
+    ['broker_address_unsearchable', /can't check your inbox for mail from this broker's address/]]) {
+    const notice = requestSimNotice({ result: { applied: true, replay: false }, campaign: null,
+      priorCampaign: null, enrollment: { state: 'action-required', reason_code: reasonCode } });
+    assert.equal(notice?.code, reasonCode);
+    assert.match(notice.message, words);
+    assert.match(notice.message, /Write to them yourself\.$/);
+  }
+});

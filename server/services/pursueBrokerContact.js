@@ -17,6 +17,11 @@ export const BROKER_ALREADY_REPLIED_MESSAGE = 'This broker has already emailed y
   + "won't email them. Write to them yourself.";
 // Why a campaign stopped when its broker answered about another listing, or in a new email.
 export const BROKER_REPLIED_ELSEWHERE = 'broker_replied_elsewhere';
+// An address the mailbox search cannot take (cimSearchableAddress): the app could never see that
+// broker's answer, so it never emails them. The enrollment reason and the sender's skip code.
+export const BROKER_ADDRESS_UNSEARCHABLE = 'broker_address_unsearchable';
+export const BROKER_ADDRESS_UNSEARCHABLE_MESSAGE = "The app can't check your inbox for mail from "
+  + "this broker's address, so it won't email them. Write to them yourself.";
 
 /** YYYY-MM-DD of an instant in an IANA timezone. */
 function localDate(at, timezone) {

@@ -9,6 +9,7 @@ import {
   cimRfcMessageId,
   cimSendResult,
 } from './cimMailProvider.js';
+import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 import { replyFromAddress } from './pursueCimReplyClassifier.js';
 import { RFC_MESSAGE_ID, buildRfc5322Message, formatMailboxHeader } from './rfc5322.js';
 
@@ -37,7 +38,7 @@ function invalidMessage() {
  * @returns provider & { sent[], attempts[], injectReply(threadId, message), failNext(outcome, opts?),
  *   quotaNext(), expireCheckpointNext(), setReadinessReasons(reasons), rewriteMessageIds(),
  *   failReadMessageIdNext(), setSignature(html), failSignatureNext(code), signatureReads,
- *   injectNewThread(message), failSenderCheckNext(code), senderChecks }
+ *   injectNewThread(message), failSenderCheckNext(code), failSenderCheckFor(address), senderChecks }
  */
 export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com', name = 'fake' } = {}) {
   const clock = typeof now === 'function' ? now : () => (now === undefined ? new Date() : new Date(now));
@@ -57,6 +58,7 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
   const signatureFailures = [];
   const signatureReads = [];
   const senderCheckFailures = [];
+  const brokerCheckFailures = new Set();
   // The addresses each listMessagesFrom asked the mailbox for.
   const senderChecks = [];
 
@@ -200,24 +202,29 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
 
     /** New messages from the given senders only, in any thread, like the Gmail provider. */
     async listMessagesFrom({ senders = [], recordedIds = async () => [], withBodyPrefix = false } = {}) {
-      const wanted = cimMessageSenders(senders, senderAddress);
-      senderChecks.push([...wanted.keys()]);
+      const { searches, failed: refused } = cimMessageSenders(senders, senderAddress);
+      senderChecks.push([...searches.keys()]);
       const code = senderCheckFailures.shift();
       if (code) {
         const error = new Error(code);
         error.code = code;
         throw error;
       }
+      const failed = new Set(refused);
+      for (const address of searches.keys()) {
+        if (brokerCheckFailures.delete(address)) failed.add(address);
+      }
       const found = mailbox.filter((stored) => {
-        const after = wanted.get(replyFromAddress(stored.headers.from));
-        return after !== undefined && Date.parse(stored.internalDate) >= after
-          && !stored.labelIds.includes('DRAFT');
+        const search = searches.get(normalizeBrokerAddress(replyFromAddress(stored.headers.from)));
+        return search !== undefined && Date.parse(stored.internalDate) >= search.after
+          && !stored.labelIds.includes('DRAFT')
+          && !failed.has(normalizeBrokerAddress(replyFromAddress(stored.headers.from)));
       });
       const recorded = new Set(found.length > 0 ? await recordedIds(found.map(({ id }) => id)) : []);
       return { messages: found.filter(({ id }) => !recorded.has(id)).map((stored) => ({
         ...copyMessage(stored, withBodyPrefix),
         ...(withBodyPrefix && stored.listMail ? { bodyPrefix: null } : {}),
-        listMail: stored.listMail })) };
+        listMail: stored.listMail })), failed: [...failed].sort() };
     },
 
     injectReply,
@@ -227,9 +234,14 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
       return injectReply(`fake-new-thread-${sequence + 1}`, message);
     },
 
-    /** The next listMessagesFrom fails with `code`. */
+    /** The next listMessagesFrom fails as a whole with `code` (the mailbox cannot be reached). */
     failSenderCheckNext(code = 'gmail_broker_check_failed') {
       senderCheckFailures.push(code);
+    },
+
+    /** The next listMessagesFrom that asks for `address` cannot search that broker's mail. */
+    failSenderCheckFor(address) {
+      brokerCheckFailures.add(normalizeBrokerAddress(address));
     },
 
     /** The next send returns `outcome`; `delivered: true` (ambiguous only) still reaches the mailbox. */

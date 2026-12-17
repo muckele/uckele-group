@@ -1015,8 +1015,8 @@ test('PostgreSQL reply poller: gmail-thread evidence, ours, owner, bounce, auto-
 
   const first = await poll();
   assert.deepEqual(first, { processed: 5, responded: 1, ownerReplied: 1, bounced: 1,
-    autoReplies: 1, stopped: 0, stoppedElsewhere: 1, pending: 0, failed: 0, checkpointExpired: false,
-    checkpointAdvanced: true });
+    autoReplies: 1, stopped: 0, stoppedElsewhere: 1, pending: 0, failed: 0, brokersUnchecked: 0,
+    checkpointExpired: false, checkpointAdvanced: true });
   const campaign = (ids) => scalar(`select state || ':' || coalesce(reason_code, '-')
     from public.deal_hunter_cim_campaigns where id = '${ids.campaignId}';`);
   const touch = (ids) => scalar(`select state || ':' || coalesce(terminal_reason, '-')

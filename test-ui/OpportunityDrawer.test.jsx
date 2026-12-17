@@ -457,15 +457,19 @@ describe('Opportunity drawer', () => {
     expect(within(screen.getByRole('region', { name: 'Pursue next action' })).getByText(title)).toBeVisible();
   });
 
-  test('says why no campaign was started for a broker who has already emailed the owner', () => {
+  test.each([
+    ['who has already emailed the owner', 'broker_already_replied', 'This broker has already emailed you'],
+    ['whose address the inbox check cannot search', 'broker_address_unsearchable',
+      "The app can't check this broker's mail"],
+  ])('says why no campaign was started for a broker %s', (_name, reasonCode, title) => {
     render(<OpportunityDrawer cimRelease={cimReleaseFixture({
-      status: { code: 'action_required', reason: 'broker_already_replied', actionRequired: true },
-      enrollment: { state: 'action-required', reasonCode: 'broker_already_replied', createdAt: '2026-10-01T15:00:00.000Z' },
+      status: { code: 'action_required', reason: reasonCode, actionRequired: true },
+      enrollment: { state: 'action-required', reasonCode, createdAt: '2026-10-01T15:00:00.000Z' },
       campaign: null, initialTouch: null, transmission: null, actions: { canStop: false },
     })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
 
     const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
-    expect(region.getByText('This broker has already emailed you')).toBeVisible();
+    expect(region.getByText(title)).toBeVisible();
     expect(region.getByText(/Write to them yourself/)).toBeVisible();
   });
 

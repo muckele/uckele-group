@@ -145,4 +145,13 @@ test('fake provider lists messages from given senders only, as Gmail does, and c
   fake.failSenderCheckNext();
   await assert.rejects(fake.listMessagesFrom({ senders }), { code: 'gmail_broker_check_failed' });
   assert.equal((await fake.listMessagesFrom({ senders })).messages.length, 3);
+
+  // One broker's search can fail alone; an address unsafe in a search is never asked for.
+  const ann = fake.injectNewThread({ headers: { from: 'ann@other.com' } });
+  const both = [...senders, { address: 'ann@other.com', after: at }, { address: '-x@b.com', after: at }];
+  fake.failSenderCheckFor('Bob@brokerage.com');
+  const partial = await fake.listMessagesFrom({ senders: both });
+  assert.deepEqual([partial.failed, partial.messages.map((item) => item.id)], [['-x@b.com', 'bob@brokerage.com'], [ann.id]]);
+  assert.deepEqual(fake.senderChecks.at(-1), ['ann@other.com', 'bob@brokerage.com']);
+  assert.deepEqual((await fake.listMessagesFrom({ senders: both })).failed, ['-x@b.com']);
 });

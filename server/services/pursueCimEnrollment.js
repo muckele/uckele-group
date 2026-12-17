@@ -1,6 +1,7 @@
 import { sha256, stableCanonicalJson } from '../utils/security.js';
 import { readCimCurrentAuthority } from './cimCampaignSafety.js';
 import { isGenericMailbox } from './cimAutomation.js';
+import { cimSearchableAddress } from './cimMailProvider.js';
 import { calculateNextCimSlot, CIM_CAMPAIGN_POLICY_VERSION } from './cimCampaignPolicy.js';
 import {
   loadBrokerMaterialsAuthority,
@@ -9,7 +10,9 @@ import {
 import { ensureDealHunterSubmissionForCim } from './dealHunter.js';
 import { validateIanaTimezone } from './opportunityTimezone.js';
 import { appendDerivedOpportunityTimezoneRevision } from './opportunityTimezoneRevision.js';
-import { BROKER_ALREADY_REPLIED, brokerAnswered, readBrokerContact } from './pursueBrokerContact.js';
+import {
+  BROKER_ADDRESS_UNSEARCHABLE, BROKER_ALREADY_REPLIED, brokerAnswered, readBrokerContact,
+} from './pursueBrokerContact.js';
 import { CONTACT_POLICY_VERSION, contactPolicyDigest } from './pursueCimContactPolicy.js';
 import { TERMINAL_CAMPAIGN_STATES } from './pursueCimCampaignSummary.js';
 
@@ -207,6 +210,8 @@ export async function orchestratePursuitEnrollment({ storage, opportunityId, enr
           const recipient = choice.selected;
           const suppression = await storage.getActiveEmailSuppression(recipient.email);
           if (suppression) reason = 'recipient_suppressed';
+          // The app must be able to see this broker's answer, or it never emails them.
+          else if (!cimSearchableAddress(recipient.email)) reason = BROKER_ADDRESS_UNSEARCHABLE;
           // Once a broker has emailed the owner, no listing of theirs gets automated email.
           else if (brokerAnswered(await readBrokerContact(storage, recipient.email))) {
             reason = BROKER_ALREADY_REPLIED;

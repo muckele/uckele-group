@@ -42,7 +42,12 @@ import {
   resolveBrokerMaterialsRecipientContactRef,
 } from './dealHunterBrokerMaterials.js';
 import { financialFactFields, parseFinancialFact } from '../../shared/opportunityFinancialFacts.js';
-import { BROKER_ALREADY_REPLIED, BROKER_ALREADY_REPLIED_MESSAGE } from './pursueBrokerContact.js';
+import {
+  BROKER_ADDRESS_UNSEARCHABLE,
+  BROKER_ADDRESS_UNSEARCHABLE_MESSAGE,
+  BROKER_ALREADY_REPLIED,
+  BROKER_ALREADY_REPLIED_MESSAGE,
+} from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
 
 export const triageViews = Object.freeze([
@@ -1372,10 +1377,17 @@ async function latestCampaignSummary(storage, opportunityId) {
   }
 }
 
+// Enrollment refusals that mean the app will never email this broker, with what the owner is told.
+const REFUSED_BROKER_MESSAGES = Object.freeze({
+  [BROKER_ALREADY_REPLIED]: BROKER_ALREADY_REPLIED_MESSAGE,
+  [BROKER_ADDRESS_UNSEARCHABLE]: BROKER_ADDRESS_UNSEARCHABLE_MESSAGE,
+});
+
 /**
- * Why a Request SIM click started nothing. A broker who has emailed the owner gets no automated
- * email about any listing (pursueBrokerContact.js). A finished campaign is never restarted by a
- * Pursue click (spec 7.2.4), and a repeat Pursue while one runs returns the existing campaign (9.4).
+ * Why a Request SIM click started nothing. A broker who has emailed the owner, or whose address
+ * the mailbox search cannot take, gets no automated email (pursueBrokerContact.js). A finished
+ * campaign is never restarted by a Pursue click (spec 7.2.4), and a repeat Pursue while one runs
+ * returns the existing campaign (9.4).
  */
 export function requestSimNotice({ result, campaign, priorCampaign, enrollment = null }) {
   if (campaignFinished(campaign)) {
@@ -1388,8 +1400,8 @@ export function requestSimNotice({ result, campaign, priorCampaign, enrollment =
       message: 'An email campaign is already running for this listing, so nothing new was started.' };
   }
   if (!campaign && enrollment?.state === 'action-required'
-    && enrollment.reason_code === BROKER_ALREADY_REPLIED) {
-    return { code: BROKER_ALREADY_REPLIED, message: BROKER_ALREADY_REPLIED_MESSAGE };
+    && Object.hasOwn(REFUSED_BROKER_MESSAGES, enrollment.reason_code ?? '')) {
+    return { code: enrollment.reason_code, message: REFUSED_BROKER_MESSAGES[enrollment.reason_code] };
   }
   return null;
 }

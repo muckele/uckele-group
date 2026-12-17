@@ -100,8 +100,8 @@ test('reply stops the campaign and cancels scheduled follow-ups', async (t) => {
   const reply = world.inject({ from: `Assistant <${COLLEAGUE}>` });
   const summary = await world.poll();
   assert.deepEqual(summary, { processed: 2, responded: 1, ownerReplied: 0, bounced: 0,
-    autoReplies: 0, stopped: 0, stoppedElsewhere: 0, pending: 0, failed: 0, checkpointExpired: false,
-    checkpointAdvanced: true });
+    autoReplies: 0, stopped: 0, stoppedElsewhere: 0, pending: 0, failed: 0, brokersUnchecked: 0,
+    checkpointExpired: false, checkpointAdvanced: true });
   assert.equal(world.conversation().state, 'responded');
   const campaign = world.campaign();
   assert.equal(campaign.state, 'responded');

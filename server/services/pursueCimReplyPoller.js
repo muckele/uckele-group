@@ -243,19 +243,22 @@ export async function applyPendingPursueCimReplies({ storage, now } = {}) {
 /**
  * One reply poll. `now` is an instant or a clock function. Returns counts only:
  * `{ processed, responded, ownerReplied, bounced, autoReplies, stopped, stoppedElsewhere,
- *    pending, failed, checkpointExpired, checkpointAdvanced }`, plus
+ *    pending, failed, brokersUnchecked, checkpointExpired, checkpointAdvanced }`, plus
  * `stoppedFor: 'gmail_not_connected'` when there is no active connection. `responded`,
  * `stopped`, `ownerReplied` and `bounced` count effects applied in this poll (new or previously
  * pending); `pending` counts recorded replies still waiting to apply; `stoppedElsewhere` counts
  * campaigns stopped because their broker answered about another listing or in a new email;
- * `failed` counts new messages that could not be recorded, which holds the checkpoint. Throws
- * when the poll could not read everything it had to; what it did read is applied.
+ * `failed` counts new messages that could not be recorded, which holds the checkpoint;
+ * `brokersUnchecked` counts brokers whose new mail could not be searched, whose normalized
+ * addresses are added to `uncheckedBrokers` when the caller passes a Set. Throws when the poll
+ * could not read everything else it had to; what it did read is applied.
  */
-export async function runPursueCimReplyPoll({ storage, mailProvider, now, config } = {}) {
+export async function runPursueCimReplyPoll({ storage, mailProvider, now, config,
+  uncheckedBrokers = new Set() } = {}) {
   if (!storage) throw new Error('Pursue reply poller storage is unavailable');
   const summary = { processed: 0, responded: 0, ownerReplied: 0, bounced: 0, autoReplies: 0,
-    stopped: 0, stoppedElsewhere: 0, pending: 0, failed: 0, checkpointExpired: false,
-    checkpointAdvanced: false };
+    stopped: 0, stoppedElsewhere: 0, pending: 0, failed: 0, brokersUnchecked: 0,
+    checkpointExpired: false, checkpointAdvanced: false };
   const count = (classification) => {
     if (COUNTER[classification]) summary[COUNTER[classification]] += 1;
   };
@@ -324,6 +327,10 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
     if (senders.length === 0) return;
     const found = await provider.listMessagesFrom({ senders, withBodyPrefix: true,
       recordedIds: (ids) => recordedIds(storage, ids) });
+    // A broker whose mail could not be searched or read completely is not called checked: the
+    // sender holds that broker's email; everyone else's answer is complete.
+    for (const address of Array.isArray(found?.failed) ? found.failed : []) uncheckedBrokers.add(address);
+    summary.brokersUnchecked = uncheckedBrokers.size;
     const ofThread = new Map(contacts.flatMap((contact) => contact.conversations)
       .filter((conversation) => conversation.gmailThreadId)
       .map((conversation) => [conversation.gmailThreadId, conversation.conversationId]));
