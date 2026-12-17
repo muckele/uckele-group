@@ -34,7 +34,7 @@ export function normalizeListingText(text) {
 // A tab after one of these is inside a sentence, not after a label.
 const tabJoinWords = new Set([
   'and', 'or', 'nor', 'of', 'to', 'the', 'a', 'an', 'was', 'were', 'is', 'are', 'be', 'been', 'being',
-  'has', 'have', 'had', 'with', 'from', 'by', 'in', 'for', 'at', 'than', 'but', 'never', 'not',
+  'has', 'have', 'had', 'with', 'from', 'by', 'in', 'for', 'at', 'than', 'but', 'never', 'not', 'any', 'no',
 ]);
 
 /**
@@ -47,10 +47,14 @@ function splitTabs(line) {
     if (index === cells.length - 1) return cell.trimStart();
     // The label is what follows the last full stop: "… in place. Pending Litigation\tNone".
     const words = cell.split(/[.!?;][^\S\n]+/).at(-1).trim().split(/\s+/).filter(Boolean);
-    // "No debt,\tlawsuits or liens": a tab after punctuation is inside a sentence.
-    const label = words.length > 0 && words.length <= 4 && !tabJoinWords.has(words.at(-1).toLowerCase())
-      && !/[,;:-]$/.test(words.at(-1));
-    return `${index === 0 ? cell.trimEnd() : cell.trim()}${label ? ': ' : ' '}`;
+    const last = words.at(-1) || '';
+    // "No debt,\tlawsuits or liens" and "never been\tparty to": inside a sentence.
+    const inside = tabJoinWords.has(last.toLowerCase()) || /[,;:\-.!?]$/.test(last);
+    const text = index === 0 ? cell.trimEnd() : cell.trim();
+    if (words.length > 0 && words.length <= 4 && !inside) return `${text}: `;
+    // "The company has no debt\tLawsuit pending": a capital after a full sentence starts another.
+    if (words.length > 0 && !inside && /^[^\S\n]*[A-Z]/.test(cells[index + 1])) return `${text}. `;
+    return `${text} `;
   }).join('');
 }
 
@@ -207,12 +211,14 @@ export function denialOf(words, start, end = start) {
   // is "pending lawsuit", a statement rather than a listed problem.
   let item = null;
   let joinedByAnd = false;
+  let andAt = -1;
   for (let index = start - 1; index >= 0 && between.length <= 8; index -= 1) {
     const { word, breakAfter } = words[index];
     if ((breakAfter || word === 'and') && !broken) {
       broken = true;
       item = [...between];
       joinedByAnd = word === 'and' && !breakAfter;
+      andAt = index;
     }
     if (turningWords.has(word)) return '';
     const ofPhrase = index > 0 && ofPhrases.has(`${words[index - 1].word} ${word}`);
@@ -227,12 +233,14 @@ export function denialOf(words, start, end = start) {
       alternative = true;
     } else if (notWords.has(word) || noWords.has(word) || ofPhrase) {
       if (word === 'not' && between.at(-1) === 'only') return '';
-      // "Liens, judgments and pending litigation" is one more item of the list; after a comma,
-      // "pending lawsuit" is a statement.
+      // "Liens, judgments and pending litigation" closes a list, so its last item is listed; "no
+      // debt and an open lawsuit" and, after a comma, "pending lawsuit" are statements.
       // "No debt, lawsuits or liens" lists them all.
       const alternatives = item?.some((entry) => /^(?:or|nor)$/.test(entry));
+      const closesList = joinedByAnd && !item.some((entry) => /^(?:a|an|single|one)$/.test(entry))
+        && words.slice(index + 1, andAt).some((entry) => entry.commaAfter);
       const itemListed = !item || item.length === 0
-        || ((joinedByAnd || alternatives)
+        || ((closesList || alternatives)
           && item.every((entry) => modifiers.has(entry) || /^(?:or|nor)$/.test(entry) || (alternatives && listNouns.has(entry))));
       const listed = listNouns.has(words[end].word) && endsList(words, end) && itemListed
         && between.every((entry) => listNouns.has(entry) || modifiers.has(entry) || /^(?:and|or|nor)$/.test(entry));

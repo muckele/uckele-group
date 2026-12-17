@@ -226,8 +226,10 @@ function seasonOf(words) {
     if (/^(?:seasonal|seasonally|annually|predictable|predictably)$/.test(item.word)) return true;
     // "As is typical for HVAC", "which is normal", "as usual"; not "our usual rebate program" or
     // "below normal".
+    // Not "double what is normal" or "far more than is typical": those compare with the norm.
     if (/^(?:typical|usual|normal)$/.test(item.word)) {
-      return (ends || next === 'for') && /^(?:as|is|was|which|that)$/.test(words[at - 1]?.word || '');
+      return (ends || next === 'for') && /^(?:as|is|was|which|that)$/.test(words[at - 1]?.word || '')
+        && !words.slice(Math.max(0, at - 4), at).some((entry) => /^(?:what|than|double|twice|triple|more|less|deeper|steeper|sharper|bigger|larger|worse|below|above|beyond|outside|exceeds?|exceeded)$/.test(entry.word));
     }
     // "As it typically does"; not "normally 15% of sales".
     if (/^(?:typically|usually|normally|always)$/.test(item.word)) {
@@ -264,8 +266,11 @@ function fallingMoney(words, report) {
     if (!before || before.kind === 'other' || rivalSubject(words, before.at)) continue;
     // "Revenue grew 9% while the industry declined": the industry is what declined. "Revenue
     // tracked the industry decline" is still about revenue.
-    if (rivalSubject(words, index)
-      && words.slice(Math.max(0, index - 5), index).some((item) => /^(?:while|whereas|though|although|but|even)$/.test(item.word))) continue;
+    // "But the industry declined" names a rival; "but followed the industry downturn" does not.
+    if (rivalSubject(words, index) && !fallingNouns.has(fallWord)
+      && (words.slice(Math.max(0, index - 5), index).some((item, at, list) => /^(?:while|whereas|though|although)$/.test(item.word)
+          || (item.word === 'as' && list[at - 1]?.word === 'even'))
+        || words.slice(Math.max(0, index - 3), index).some((item) => item.word === 'but'))) continue;
     // The subject carries across a comma or "but" ("revenue grew until 2022 but has declined
     // since"), unless something else is named in between.
     const start = clauseStart(words, before.at, index);
@@ -312,6 +317,9 @@ function familyAt(words, at) {
 const notActual = set(`ytd year-to-date through thru projected projection projections forecast forecasted
   expected budget budgeted estimated est proforma pro-forma annualized target goal run-rate partial
   q1 q2 q3 q4 h1 h2 month months quarter quarters asking price priced listed valuation`);
+
+// "Jan-Jun", "January–June": part of a year.
+const monthRange = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?$/;
 
 /** "Gross sales came in at $2.1M in 2023 versus $2.6M the year before." */
 function comparedAmounts(words, report) {
@@ -390,7 +398,8 @@ function yearlyAmounts(words, heading = '') {
     const amount = amountAt(words, index);
     if (amount === null) continue;
     const year = yearOf(words, index);
-    if (year === null || words.slice(Math.max(0, index - 4), index + 5).some((item) => notActual.has(item.word))) continue;
+    if (year === null || words.slice(Math.max(0, index - 4), index + 5)
+      .some((item) => notActual.has(item.word) || monthRange.test(item.word))) continue;
     let family = '';
     for (let at = index - 1; at >= Math.max(0, index - 12) && !family; at -= 1) family = familyAt(words, at);
     for (let at = index + 1; at < Math.min(words.length, index + 4) && !family; at += 1) family = familyAt(words, at);
@@ -702,6 +711,8 @@ function answerAt(words, at) {
   const then = words[at + 1]?.word || '';
   if (/^(?:none|no|n|na|nil|0|zero|never|nope)$/.test(value)) return 'no';
   if (/^(?:not|unaware)$/.test(value) && /^(?:aware|known|applicable|any|of)$/.test(then)) return 'no';
+  // "Not that the seller is aware of", "Not that we know of".
+  if (value === 'not' && then === 'that' && /^(?:i|we|the|seller|sellers|owner|owners|management|anyone)$/.test(words[at + 2]?.word || '')) return 'no';
   return /^(?:yes|y|true|pending|ongoing|active|open|1)$/.test(value) ? 'yes' : '';
 }
 

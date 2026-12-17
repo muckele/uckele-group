@@ -475,3 +475,46 @@ test('a dash answer may say how it is known', () => {
   assert.deepEqual(matchDealNarrative('Owner operated - none known.', profile).matches.ownerDependency, []);
   assert.deepEqual(matchDealNarrative('Owner operated - no managers in place.', profile).matches.ownerDependency, ['owner operated']);
 });
+
+// Re-review of the fifth round, 2026-12-16: holes the fifth round's fixes opened, and answers every
+// version had missed.
+test('the fifth round re-review cases read as the owner wants', () => {
+  const cases = {
+    blocking: [
+      'Sales dipped 20% in 2024, about double what is normal.',
+      'Revenue dipped 15% in 2024, far more than is typical for the season.',
+      'Revenue dipped 14% in 2024 - deeper than what is usual for HVAC.',
+      'Sales dipped 18% in 2024, well below what is typical for the trade.',
+      'The company has no debt and an open lawsuit.',
+      'No debt and a single pending lawsuit.',
+      'The business carries no liens and an active lawsuit.',
+      'The business is free of liens and a pending lawsuit.',
+      'The company has no debt\tLawsuit pending with a former employee',
+      'The business has no liens or debt\tLitigation pending with landlord',
+    ],
+    unclear: [
+      'Revenue was flat in 2023 but followed the industry downturn in 2024.',
+      'Sales held up until 2023, but then tracked the industry slump.',
+      'Revenue grew through 2022, but has tracked the industry decline since.',
+      'But revenue followed the industry decline in 2024.',
+    ],
+    none: [
+      'Revenue grew 9% even as the industry declined.',
+      'Revenue grew 6% in 2024 although the industry declined.',
+      'Revenue rose 5%, but the industry declined.',
+      'No debt, liens and pending litigation.',
+      'No debt, liens and any pending litigation.',
+      'Any lawsuits? Not that the seller is aware of.',
+      'Annual Revenue\n2024: $2.6M\n2025 (Jan-Jun): $1.3M',
+      'Pending Litigation\tNone\tLiens\tNone',
+      'Not party to any\tlawsuit.',
+    ],
+  };
+  for (const [want, list] of Object.entries(cases)) {
+    for (const text of list) {
+      const found = findRedFlags(text);
+      const got = found.blocking.length > 0 ? 'blocking' : found.unclear.length > 0 ? 'unclear' : 'none';
+      assert.equal(got, want, `${text} -> ${JSON.stringify(found)}`);
+    }
+  }
+});
