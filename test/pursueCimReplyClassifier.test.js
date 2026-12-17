@@ -100,7 +100,6 @@ test('out-of-office replies and read receipts are never a broker\'s reply', () =
     { xAutoreply: 'yes' },
     { xAutorespond: 'Out of office' },
     { precedence: 'auto_reply' },
-    { xMsExchangeAutoResponse: 'true' },
     { contentType: 'multipart/report; report-type=disposition-notification; boundary="b"' },
     // An out-of-office or read-receipt subject, with an automatic marker.
     { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' },
@@ -113,6 +112,7 @@ test('out-of-office replies and read receipts are never a broker\'s reply', () =
     { subject: 'Out of the office', precedence: 'list' },
     { subject: 'OOO until 11/4', autoSubmitted: 'auto-notified' },
     { subject: 'Read: Acme Plumbing', autoSubmitted: 'auto-generated' },
+    { subject: 'Away: Acme Plumbing', xMsExchangeAutoResponse: 'true' },
   ];
   for (const headers of outOfOffice) {
     for (const fromBroker of [true, false]) {
@@ -131,6 +131,8 @@ test('a subject or an Outlook header alone never hides a reply a person may have
     // Outlook's and Exchange's automatic markers, without an out-of-office subject.
     { subject: 'Re: Acme Plumbing', xAutoResponseSuppress: 'All' },
     { subject: 'NDA attached', xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    // Exchange's AutoResponse* family includes AutoResponseSuppress, which a typed reply may carry.
+    { subject: 'Re: Acme Plumbing', xMsExchangeAutoResponse: 'All' },
   ]) {
     for (const fromBroker of [true, false]) {
       assert.equal(classify(message({ headers }), { fromBroker }), 'reply', JSON.stringify({ headers, fromBroker }));
