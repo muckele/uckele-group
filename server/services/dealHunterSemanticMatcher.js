@@ -181,7 +181,7 @@ function answeredNo(text, { end }) {
   // "Customer concentration: none, largest client under 5%." A dash answers only when the answer
   // ends the line: "top customer - no written contract" is not an answer.
   return /^[^\S\n]*(?:\([^()\n]{0,40}\))?[^\S\n]*[:=][^\S\n]*(?:none|no|n\/a|nil|0|zero|not aware of any|unaware of any|not applicable)(?![a-z0-9])/.test(after)
-    || /^[^\S\n]+-[^\S\n]*(?:none|no|n\/a|nil|0|zero)[^\S\n]*(?:[.;]|\n|$)/.test(after);
+    || /^[^\S\n]+-[^\S\n]*(?:none|no|n\/a|nil|0|zero)(?:[^\S\n]+(?:known|reported|disclosed|to [a-z' ]{0,24}knowledge|that [a-z' ]{0,30}(?:know of|aware of)))?[^\S\n]*(?:[.;]|\n|$)/.test(after);
 }
 
 // Reasons are checked most-specific first, so the recorded explanation is the

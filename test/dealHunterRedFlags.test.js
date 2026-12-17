@@ -422,3 +422,56 @@ test('a dash answers a label only when the answer ends the line', () => {
   assert.deepEqual(matchDealNarrative('Owner operated - no managers or lead techs in place.', profile).matches.ownerDependency, ['owner operated']);
   assert.deepEqual(matchDealNarrative('Owner operated - no.', profile).matches.ownerDependency, []);
 });
+
+// Fifth scoring review, 2026-12-16: narrow fixes for wording the fourth round's changes misread.
+test('the fifth review cases read as the owner wants', () => {
+  const cases = {
+    blocking: [
+      'Sales dipped 12% in 2024 as our usual rebate program ended.',
+      'Revenue dipped 10% in 2024, and margins were below normal.',
+      'Revenue dipped 12% in 2024 when our largest client, normally 15% of sales, left.',
+      'Free and clear of:\n- Liens\n- Judgments\nPending Litigation\n- A wage claim filed in 2024',
+    ],
+    unclear: [
+      'Revenue tracked the industry decline in 2024.',
+      'Revenue (2023): $2,500,000\nRevenue (2024): $2,100,000',
+      'SDE (2023): $610,000\nSDE (2024): $470,000',
+      '2024 SDE: $395,000 (2023: $560,000).',
+      'Revenue by year\n2022: $2.6M\n2023: $2.4M\n2024: $2.1M',
+      'Revenue Trend\n2022 $2.6M\n2023 $2.4M\n2024 $2.1M',
+      'Sales history:\n• 2022 – $2.6M\n• 2023 – $2.4M\n• 2024 – $2.1M',
+      'A contract dispute with a supplier is expected to be resolved by closing.',
+      'A wage dispute with a former employee should be settled soon.',
+    ],
+    none: [
+      'The company has never been\tparty to any lawsuit.',
+      'Commercial HVAC company. General manager in place. Pending Litigation\tNone',
+      'No debt,\tlawsuits or liens.',
+      'No debt, lawsuits or liens.',
+      'Free and clear of liens, judgments and pending litigation.',
+      'Any pending litigation? None that the seller is aware of.',
+      'Any pending litigation? None that the seller is aware of\nOwner retiring - 90-day transition',
+      'Pending lawsuits - none known.',
+      'Litigation - none to our knowledge.',
+      'Free and clear of\n- Liens\n- Lawsuits',
+      'Revenue dips every\nJanuary and February and rebounds by March.',
+      'Revenue\n2021: $2.0M\n2022: $2.1M\n2023: $2.3M\n2024 (YTD Sept): $1.9M',
+      'SDE is higher than in 2023 and lower than only one prior year, 2021.',
+      'Residential customers lost power during the 2023 storms.',
+      'Union grievance procedures are documented in the CBA.',
+    ],
+  };
+  for (const [want, list] of Object.entries(cases)) {
+    for (const text of list) {
+      const found = findRedFlags(text);
+      const got = found.blocking.length > 0 ? 'blocking' : found.unclear.length > 0 ? 'unclear' : 'none';
+      assert.equal(got, want, `${text} -> ${JSON.stringify(found)}`);
+    }
+  }
+});
+
+test('a dash answer may say how it is known', () => {
+  const profile = { ownerDependencyRiskKeywords: ['owner operated'] };
+  assert.deepEqual(matchDealNarrative('Owner operated - none known.', profile).matches.ownerDependency, []);
+  assert.deepEqual(matchDealNarrative('Owner operated - no managers in place.', profile).matches.ownerDependency, ['owner operated']);
+});

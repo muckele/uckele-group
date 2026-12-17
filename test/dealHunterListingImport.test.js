@@ -167,3 +167,12 @@ test('a very large cell imports quickly', () => {
   imported({ Description: `${strong} ${'Serves commercial accounts under contract. '.repeat(5_000)}` });
   assert.ok(performance.now() - started < 2_000, `${Math.round(performance.now() - started)} ms`);
 });
+
+// Fifth scoring review, 2026-12-16.
+test('the fifth review cases import as the owner wants', () => {
+  const ttm = '<table><tr><th>Year</th><th>Revenue</th></tr><tr><td>2022</td><td>$2.6M</td></tr>'
+    + '<tr><td>2023</td><td>$2.4M</td></tr><tr><td>2024 (TTM)</td><td>$2.1M</td></tr></table>';
+  assert.equal(imported({ Description: `${strong} ${ttm}` }).group, 'review');
+  assert.equal(imported({ Description: `${strong} Pending Litigation\tNone` }).group, 'auto');
+  assert.equal(imported({ Description: `${strong} The company has never been\tparty to any lawsuit.` }).group, 'auto');
+});

@@ -9,17 +9,19 @@
 export function normalizeListingText(text) {
   return String(text || '')
     .replace(/\r\n?/g, '\n')
-    // A tab separates a label from its value: "Pending Litigation\tNone".
-    .replace(/[^\S\n]*\t+[^\S\n]*/g, ': ')
-    // "Litigation (pending or threatened): None" is the label "Litigation".
-    .replace(/[^\S\n]*\([^()\n]{1,40}\)[^\S\n]*:/g, ':')
+    // Anchored at the line start, so a long line without a tab is read once.
+    .replace(/^[^\n\t]*\t[^\n]*/gm, splitTabs)
+    // "Litigation (pending or threatened): None" is the label "Litigation"; "Revenue (2023):" and
+    // "2024 (YTD Sept):" keep what the bracket says about the year.
+    .replace(/(^|[^\d\s])[^\S\n]*\([^()\n\d]{1,40}\)[^\S\n]*:/g, '$1:')
     // "ABC Inc. Litigation is pending" is two sentences; "Acme Inc. has" is one.
     .replace(/\b(inc|co|corp|ltd|llc|etc|blvd|ave)\.(?=[^\S\n]+(\S))/gi, (all, word, next) => (/[A-Z]/.test(next) ? `${word}.\n` : all))
     // A line that stops mid-thought goes on: it is hard-wrapped ("Revenue has\ndeclined",
     // "$2.8M in 2022 and\n$2.3M in 2024"). A line that ends a field or a bullet ("Asking Price:
     // $1,600,000\n2023 Revenue: $2,500,000") stays its own sentence.
     .replace(/([^\n.!?;:])\n(?=[a-z])/g, '$1 ')
-    .replace(/\b(and|or|nor|of|to|the|a|an|was|were|is|are|has|have|had|with|from|by|in|for|at|than|but|versus)\n(?=[^\s\-*•‣◦·])/gi, '$1 ')
+    // Not after "aware of" or "know of", which end a thought: "None that the seller is aware of".
+    .replace(/\b(?<!\b(?:aware|know|knows) )(and|or|nor|of|to|the|a|an|was|were|is|are|has|have|had|with|from|by|in|for|at|than|but|versus|every|each|since|until|during|per|into|over|under|after|before|about|between|within|our|their|its)\n(?=[^\s\-*•‣◦·])/gi, '$1 ')
     // A short label runs into its answer: "Lawsuits:\nNone", and "Pending lawsuits\nNone".
     .replace(/:\n(?=[^\s\-*•‣◦·])/g, ': ')
     // The label is the last four words or fewer before the line break, after any full stop.
@@ -27,6 +29,29 @@ export function normalizeListingText(text) {
     .toLowerCase()
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[–—]/g, '-');
+}
+
+// A tab after one of these is inside a sentence, not after a label.
+const tabJoinWords = new Set([
+  'and', 'or', 'nor', 'of', 'to', 'the', 'a', 'an', 'was', 'were', 'is', 'are', 'be', 'been', 'being',
+  'has', 'have', 'had', 'with', 'from', 'by', 'in', 'for', 'at', 'than', 'but', 'never', 'not',
+]);
+
+/**
+ * A tab after a short label separates it from its value: "Pending Litigation\tNone" reads
+ * "Pending Litigation: None". A tab inside a sentence ("has never been\tparty to") is a space.
+ */
+function splitTabs(line) {
+  const cells = line.split(/\t+/);
+  return cells.map((cell, index) => {
+    if (index === cells.length - 1) return cell.trimStart();
+    // The label is what follows the last full stop: "… in place. Pending Litigation\tNone".
+    const words = cell.split(/[.!?;][^\S\n]+/).at(-1).trim().split(/\s+/).filter(Boolean);
+    // "No debt,\tlawsuits or liens": a tab after punctuation is inside a sentence.
+    const label = words.length > 0 && words.length <= 4 && !tabJoinWords.has(words.at(-1).toLowerCase())
+      && !/[,;:-]$/.test(words.at(-1));
+    return `${index === 0 ? cell.trimEnd() : cell.trim()}${label ? ': ' : ' '}`;
+  }).join('');
 }
 
 // Written with a dot, and almost never the end of a sentence in a listing.
@@ -134,15 +159,17 @@ const listTailWords = new Set([
 ]);
 
 /**
- * True when a sentence is a heading that denies the list below it: "Free and clear of:",
- * "No:", "None of the following:".
+ * True when a sentence is a heading that denies the list below it: "Free and clear of:" (with or
+ * without the colon), "No:", "None of the following:".
  */
 export function deniesListBelow(words) {
   const last = words.at(-1);
-  if (!last?.colonAfter) return false;
+  if (!last) return false;
   const pair = `${words.at(-2)?.word || ''} ${last.word}`;
-  return ofPhrases.has(pair) || noWords.has(last.word)
-    || (last.word === 'following' && words.some((item) => item.word === 'none'));
+  // "Free and clear of" can only end a sentence as a heading.
+  if (ofPhrases.has(pair)) return true;
+  if (!last.colonAfter) return false;
+  return noWords.has(last.word) || (last.word === 'following' && words.some((item) => item.word === 'none'));
 }
 
 /** True when a short bullet only names problems: "Liens", "Back taxes", "Pending lawsuits". */
@@ -179,11 +206,13 @@ export function denialOf(words, start, end = start) {
   // The words of the last list item before the phrase: in "no debt, pending lawsuit" the item
   // is "pending lawsuit", a statement rather than a listed problem.
   let item = null;
+  let joinedByAnd = false;
   for (let index = start - 1; index >= 0 && between.length <= 8; index -= 1) {
     const { word, breakAfter } = words[index];
     if ((breakAfter || word === 'and') && !broken) {
       broken = true;
       item = [...between];
+      joinedByAnd = word === 'and' && !breakAfter;
     }
     if (turningWords.has(word)) return '';
     const ofPhrase = index > 0 && ofPhrases.has(`${words[index - 1].word} ${word}`);
@@ -198,8 +227,13 @@ export function denialOf(words, start, end = start) {
       alternative = true;
     } else if (notWords.has(word) || noWords.has(word) || ofPhrase) {
       if (word === 'not' && between.at(-1) === 'only') return '';
+      // "Liens, judgments and pending litigation" is one more item of the list; after a comma,
+      // "pending lawsuit" is a statement.
+      // "No debt, lawsuits or liens" lists them all.
+      const alternatives = item?.some((entry) => /^(?:or|nor)$/.test(entry));
       const itemListed = !item || item.length === 0
-        || (item.some((entry) => /^(?:or|nor)$/.test(entry)) && item.every((entry) => modifiers.has(entry) || /^(?:or|nor)$/.test(entry)));
+        || ((joinedByAnd || alternatives)
+          && item.every((entry) => modifiers.has(entry) || /^(?:or|nor)$/.test(entry) || (alternatives && listNouns.has(entry))));
       const listed = listNouns.has(words[end].word) && endsList(words, end) && itemListed
         && between.every((entry) => listNouns.has(entry) || modifiers.has(entry) || /^(?:and|or|nor)$/.test(entry));
       if (broken) {

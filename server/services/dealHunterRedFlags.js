@@ -141,6 +141,8 @@ function comparedTo(words, at) {
     || /^(?:ago|last|prior|previous|before|pre-covid|pre-pandemic|peak|levels?)$/.test(word);
   const normWord = (word = '') => /^(?:average|averages|industry|benchmarks?|sector|market|median|norm|normal|typical|typically|usual|usually|comparable|similar|national|local|area|regional|peers?|competitors?|others?|most|many|any)$/.test(word);
   if (/^\d+(?:\.\d+)?%$/.test(after) || after === 'percent' || ahead[1] === 'percent' || normWord(after)) return '';
+  // "Lower than only one prior year" ranks it near the top.
+  if (/^(?:only|just)$/.test(after) && /^(?:one|two|a|an|\d+)$/.test(ahead[1] || '')) return '';
   // "Lower than the $2.6M posted in 2023"; not "less than $40K, all documented in the 2024 return".
   if (/^\$\d/.test(after)) return ahead.slice(1, 4).some(pastWord) ? 'falling' : '';
   // "A year ago", "three years ago", "half of 2021 levels", "the prior year", "at its peak";
@@ -217,9 +219,22 @@ function comparativeAfter(words, index) {
  * `lasting` when it says the dip stayed ("have not recovered", "still down").
  */
 function seasonOf(words) {
-  const normal = words.some((item, at) => (/^(?:seasonal|seasonally|typically|typical|usually|usual|normally|normal|annually|always|predictable)$/.test(item.word)
-    || (/^(?:each|every)$/.test(item.word) && (/^(?:years?|seasons?|months?)$/.test(words[at + 1]?.word || '') || seasonWords.has(words[at + 1]?.word || ''))))
-    && !words.slice(at + 1, at + 3).some((next) => isNegator(next.word)));
+  const normal = words.some((item, at) => {
+    const next = words[at + 1]?.word || '';
+    const ends = item.breakAfter || at + 1 >= words.length;
+    if (words.slice(at + 1, at + 3).some((entry) => isNegator(entry.word))) return false;
+    if (/^(?:seasonal|seasonally|annually|predictable|predictably)$/.test(item.word)) return true;
+    // "As is typical for HVAC", "which is normal", "as usual"; not "our usual rebate program" or
+    // "below normal".
+    if (/^(?:typical|usual|normal)$/.test(item.word)) {
+      return (ends || next === 'for') && /^(?:as|is|was|which|that)$/.test(words[at - 1]?.word || '');
+    }
+    // "As it typically does"; not "normally 15% of sales".
+    if (/^(?:typically|usually|normally|always)$/.test(item.word)) {
+      return ends || /^(?:does|do|did|happens|happen|is|are|was|were|dips|dip|slows|slow)$/.test(next);
+    }
+    return /^(?:each|every)$/.test(item.word) && (/^(?:years?|seasons?|months?)$/.test(next) || seasonWords.has(next));
+  });
   const lasting = words.some((item, at) => (/^(?:recovered|recover|rebounded|rebound)$/.test(item.word)
       && words.slice(Math.max(0, at - 3), at).some((back) => isNegator(back.word) || back.word === 'yet'))
     || (item.word === 'still' && /^(?:down|lower|below|declining|soft|weak|off)$/.test(words[at + 1]?.word || '')));
@@ -247,8 +262,10 @@ function fallingMoney(words, report) {
     }
     const before = subjectBefore(words, index);
     if (!before || before.kind === 'other' || rivalSubject(words, before.at)) continue;
-    // "Revenue grew 9% while the industry declined": the industry is what declined.
-    if (rivalSubject(words, index)) continue;
+    // "Revenue grew 9% while the industry declined": the industry is what declined. "Revenue
+    // tracked the industry decline" is still about revenue.
+    if (rivalSubject(words, index)
+      && words.slice(Math.max(0, index - 5), index).some((item) => /^(?:while|whereas|though|although|but|even)$/.test(item.word))) continue;
     // The subject carries across a comma or "but" ("revenue grew until 2022 but has declined
     // since"), unless something else is named in between.
     const start = clauseStart(words, before.at, index);
@@ -340,7 +357,7 @@ function yearOf(words, index) {
   }
   // "$2.4M (2023)": a year in brackets right after the amount is its own.
   const after = words[last + 1];
-  if (after?.inParens && !words[last].commaAfter && yearIn(after.word)) return yearIn(after.word);
+  if (after?.inParens && !after.colonAfter && !words[last].commaAfter && yearIn(after.word)) return yearIn(after.word);
   for (let back = index - 1; back >= Math.max(0, index - 3) && !words[back].commaAfter; back -= 1) {
     if (yearIn(words[back].word)) return yearIn(words[back].word);
     if (amountAt(words, back) !== null) break;
@@ -348,11 +365,19 @@ function yearOf(words, index) {
   return words[last].commaAfter || after?.colonAfter ? null : yearIn(after?.word);
 }
 
-/** 'revenue' or 'profit' when the sentence is only a heading: "Revenue", "Annual Revenue", "SDE:". */
+/**
+ * 'revenue' or 'profit' when the sentence is only a heading: "Revenue", "Annual Revenue", "SDE:",
+ * "Revenue by year", "Revenue Trend", "Sales history:", "Year: Revenue".
+ */
 function headingFamily(words) {
-  if (words.length === 0 || words.length > 3) return '';
-  if (!words.slice(0, -1).every((item) => /^(?:annual|gross|net|total|yearly|historical|historic)$/.test(item.word))) return '';
-  return familyAt(words, words.length - 1);
+  if (words.length === 0 || words.length > 4) return '';
+  let family = '';
+  for (const [at, item] of words.entries()) {
+    const own = familyAt(words, at);
+    if (own && !family) family = own;
+    else if (!/^(?:annual|gross|net|total|yearly|historical|historic|history|by|year|years|trend|trends|summary|over|time)$/.test(item.word)) return '';
+  }
+  return family;
 }
 
 /**
@@ -487,7 +512,9 @@ const unclear = (from, to) => ({ blocking: false, from, to });
 // "A wrongful termination claim was settled in 2015": over and done.
 function settledAfter(after) {
   const at = after.findIndex((item) => /^(?:settled|resolved|dismissed|withdrawn|closed|dropped)$/.test(item));
-  return at > 0 && !after.slice(Math.max(0, at - 2), at).some(isNegator);
+  // "Expected to be resolved by closing" and "should be settled soon" are not over yet.
+  return at > 0 && !after.slice(Math.max(0, at - 3), at)
+    .some((word) => isNegator(word) || /^(?:expected|expect|expects|should|will|would|may|might|could|hope|hopes|hoped|likely|anticipated|anticipate|to|being)$/.test(word));
 }
 
 function possibleTrouble(words, index, { back, ahead, previous, next }) {
@@ -586,7 +613,7 @@ function possibleTrouble(words, index, { back, ahead, previous, next }) {
   if (/^(?:complaint|complaints)$/.test(word)
     && ([previous, back(2), back(3)].some((item) => /^(?:served|filed|file|filing|received|legal|formal|civil|pending|open|active|outstanding|unresolved)$/.test(item))
       || /^(?:against|before|with)$/.test(next))) return unclear();
-  if (/^(?:mediation|eeoc|grievance|grievances)$/.test(word) && !serviceWords.has(next) && !/^(?:services?|firm|firms|practice)$/.test(next)) return unclear();
+  if (/^(?:mediation|eeoc|grievance|grievances)$/.test(word) && !serviceWords.has(next) && !/^(?:services?|firm|firms|practice|procedures?|process|processes|policy|policies|steps|system|handling)$/.test(next)) return unclear();
   if (/^disputes?$/.test(word) && !/^(?:resolution|services?)$/.test(next)
     && (/^(?:contract|legal|pending|ongoing|open|active|unresolved|wage|lease|partnership|ownership)$/.test(previous)
       || /^(?:with|against|between)$/.test(next))) return unclear();
@@ -619,7 +646,10 @@ function possibleTrouble(words, index, { back, ahead, previous, next }) {
     const counted = [1, 2, 3, 4].map((count) => index - count)
       .find((at) => at >= 0 && /^(?:customers?|clients?|accounts?|count|membership|subscribers?|contracts?|agreements?|backlog)$/.test(words[at].word));
     const other = words.slice(Math.max(0, index - 4), index + 2).some((item) => /^(?:complaints?|churn|turnover|cancellations?|callbacks?|costs?|claims?|returns?|errors?|defects?|delinquencies|receivables?|payables?|payable|receivable|times?|response|wait)$/.test(item.word));
-    if (counted !== undefined && !other) return unclear(counted, index);
+    // "Customers lost power during the storms": the customers lost something.
+    const object = word === 'lost' && counted === index - 1 && !words[index].breakAfter && /^[a-z]/.test(next)
+      && !/^(?:in|during|since|over|last|this|after|when|from|by|as|and|or|due|because|each|every|per|year|years|month|months|to)$/.test(next);
+    if (counted !== undefined && !other && !object) return unclear(counted, index);
   }
   if (word === 'breach' && /^of$/.test(next) && /^(?:contract|warranty|duty|lease)$/.test(ahead(2))) return unclear(index, index + 2);
   if (word === 'red' && previous === 'the' && back(2) === 'in'
@@ -644,12 +674,23 @@ function possibleTrouble(words, index, { back, ahead, previous, next }) {
   return null;
 }
 
+// Words that may follow an answer without changing it: "none known", "none to our knowledge",
+// "none that the seller is aware of".
+const knowledgeWords = set(`known reported disclosed that which the seller sellers owner owners we i is are am
+  was were aware of any to our my his her their knowledge best management company broker know at this time
+  currently presently present date`);
+
+/** True when the answer at words[at] is the whole of what is left: "None known." */
+function answerOnly(words, at) {
+  return answerAt(words, at) !== '' && words.slice(at + 1).every((item) => knowledgeWords.has(item.word));
+}
+
 /** 'no' for "Lawsuits: none", 'yes' for "Pending lawsuit: Yes", '' otherwise. */
 function keyValueAnswer(words, to) {
   for (let at = to; at <= to + 2 && at < words.length; at += 1) {
     if (words[at].colonAfter) return answerAt(words, at + 1);
-    // "Litigation - none." answers; "a lawsuit is pending - no trial date has been set" does not.
-    if (words[at].dashAfter) return at + 2 === words.length ? answerAt(words, at + 1) : '';
+    // "Litigation - none known." answers; "a lawsuit is pending - no trial date has been set" does not.
+    if (words[at].dashAfter) return answerOnly(words, at + 1) ? answerAt(words, at + 1) : '';
     if (words[at].breakAfter) return '';
   }
   return '';
@@ -728,7 +769,9 @@ export function findRedFlags(fullText) {
   // Bullets under "Free and clear of:" are denied while each only names a problem.
   let deniedList = false;
   for (const [position, words] of sentences.entries()) {
-    const deniedItem = deniedList && namesOnlyProblems(words);
+    // A bullet, not a heading such as "Pending Litigation" after the list.
+    const bulleted = /[-*•‣◦·][^\S\n]*$/.test(text.slice(Math.max(0, words[0].start - 3), words[0].start));
+    const deniedItem = deniedList && bulleted && namesOnlyProblems(words);
     deniedList = deniesListBelow(words) || deniedItem;
     fallingMoney(words, report);
     fallingAmounts(words, report);
@@ -740,9 +783,11 @@ export function findRedFlags(fullText) {
     // A heading carries down its list of years, and ends with the first line that is not one:
     // "Revenue\n2022: $2.6M\n2023: $2.3M", and "Revenue 2022: $3.1M | 2023: $2.8M".
     heading = headingFamily(words) || (yearly.length > 0 && words.length <= 4 ? yearly[0].family || heading : '');
-    // "Any pending litigation? No." A longer sentence after a question is not its answer.
+    // "Any pending litigation? No." and "… ? None that the seller is aware of." A longer sentence
+    // after a question is not its answer.
     const answerSentence = sentences[position + 1] || [];
-    const questionAnswer = words.at(-1).questionAfter && answerSentence.length <= 3 ? answerAt(answerSentence, 0) : '';
+    const questionAnswer = words.at(-1).questionAfter && (answerSentence.length <= 3 || answerOnly(answerSentence, 0))
+      ? answerAt(answerSentence, 0) : '';
     for (let index = 0; index < words.length; index += 1) {
       const trouble = troubleAt(words, index);
       if (!trouble) continue;
