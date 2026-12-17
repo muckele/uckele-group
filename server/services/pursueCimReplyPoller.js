@@ -2,7 +2,8 @@
 //   1. needs an active Gmail connection (otherwise it skips with gmail_not_connected);
 //   2. first applies every recorded reply whose effect is still pending (see below);
 //   3. reads the thread changes of the open Pursue conversations since the stored history
-//      checkpoint. An expired or missing checkpoint comes back as every message of those threads,
+//      checkpoint, and of the closed conversations of any broker who still has an open campaign
+//      (a reply there from anyone but the owner stops that broker's other listings). An expired or missing checkpoint comes back as every message of those threads,
 //      so messages are deduplicated by Gmail id and skipped when already recorded. Drafts are
 //      skipped without a record (once sent, a draft arrives as a new message id);
 //   4. only then lists every transmission of those conversations, so our own sends are recognized
@@ -314,7 +315,16 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
   for (const [counter, value] of Object.entries(earlier.counts)) summary[counter] += value;
   summary.pending = earlier.pending;
 
-  const conversations = (await storage.listOpenGmailConversations())
+  // Open conversations, and the closed ones of every broker who still has an open campaign
+  // (after the owner took one over, say): a reply there from anyone else stops the broker too.
+  const open = await storage.listOpenGmailConversations();
+  const listed = new Set(open.map(({ conversationId }) => conversationId));
+  const closed = (await storage.listPursueBrokerContacts())
+    .filter((contact) => contact.openCampaigns.length > 0)
+    .flatMap((contact) => contact.conversations)
+    .filter(({ conversationId }) => !listed.has(conversationId))
+    .map(({ conversationId, gmailThreadId }) => ({ conversationId, gmailThreadId }));
+  const conversations = [...open, ...closed]
     .filter((conversation) => GMAIL_ID.test(conversation.gmailThreadId || ''));
   const byThread = new Map(conversations.map((conversation) => [conversation.gmailThreadId,
     conversation]));

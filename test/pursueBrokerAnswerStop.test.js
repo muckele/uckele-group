@@ -228,6 +228,20 @@ test('the owner writing in one listing\'s thread stops that listing only', async
   assert.equal(w.campaign('b').state, 'active-follow-up');
 });
 
+test('after the owner takes over one listing, a reply in its thread from anyone else still stops the others', async (t) => {
+  const w = await twoListingsSent(t);
+  w.replyTo('a', 'Jordan, calling you now.', { from: SENDER, messageId: '<CAowner@mail.gmail.com>' });
+  assert.equal((await w.poll()).ownerReplied, 1);
+  assert.deepEqual(w.ended('a'), ['stopped', 'owner_replied']);
+  // The broker's assistant answers in that thread, from an address the app never wrote to.
+  w.replyTo('a', 'Jordan asked me to send the NDA.', { from: 'assistant@example.test' });
+  const summary = await w.poll();
+  assert.equal(summary.stoppedElsewhere, 1, JSON.stringify(summary));
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+  assert.equal(w.campaign('c').state, 'active-follow-up');
+  await nothingMoreTo(w);
+});
+
 test('mail from someone we never emailed is neither asked for nor recorded', async (t) => {
   const w = await twoListingsSent(t);
   w.writes('Hello.', { from: 'friend@elsewhere.test' });
@@ -498,8 +512,9 @@ test('a broker who answered before messages were logged stays answered', async (
   assert.equal((await w.run()).sentInitial, 1);
   // An older reply, applied without a message record and before other listings were stopped.
   w.replyTo('a');
+  // (The poll's first read of the contacts, for the threads to watch, works; the later ones fail.)
   await assert.rejects(w.poll({ storage: intercepting(w.storage, 'listPursueBrokerContacts',
-    () => { throw new Error('synthetic read failure'); }) }));
+    (call) => { if (call > 1) throw new Error('synthetic read failure'); }) }));
   w.database.prepare('DELETE FROM deal_hunter_gmail_reply_messages').run();
   const [contact] = await w.storage.listPursueBrokerContacts({ recipientAddress: BROKER });
   assert.deepEqual([contact.responded, contact.answers.length, contact.openCampaigns.length], [true, 0, 1]);
