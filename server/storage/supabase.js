@@ -9,6 +9,7 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
+  groupBrokerContacts, normalizeBrokerAddress, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_SIM_INTAKE_CONFLICTS,
@@ -871,6 +872,9 @@ function normalizeList(values, maxLength = 5000) {
     ),
   ).slice(0, maxLength);
 }
+
+// Every row a broker-contact read may need, far above any real mailbox.
+const BROKER_CONTACT_ROWS = 100000;
 
 async function collectPagedRows(buildQuery, limit = 1000, maximum = 100000) {
   const safeLimit = Math.max(1, Math.min(Number(limit) || 1000, maximum));
@@ -4374,6 +4378,42 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         throw new Error('Malformed Gmail reply message result');
       }
       return { applied: data.applied, replay: data.replay };
+    },
+
+    /**
+     * What was sent to each broker address and heard back, across every listing
+     * (groupBrokerContacts). One address, or every one the app has a conversation with.
+     */
+    async listPursueBrokerContacts(command = {}) {
+      const { recipientAddress } = validateBrokerContactLookup(command);
+      const conversations = (await collectPagedRows(() => {
+        const query = client.from('deal_hunter_broker_conversations')
+          .select('id, recipient_address, gmail_thread_id, state').order('id', { ascending: true });
+        return recipientAddress === null ? query
+          : query.ilike('recipient_address', recipientAddress.replace(/[\\%_]/g, '\\$&'));
+      }, BROKER_CONTACT_ROWS)).filter((row) => recipientAddress === null
+        || normalizeBrokerAddress(row.recipient_address) === recipientAddress);
+      if (conversations.length === 0) return [];
+      const ofConversations = async (table, columns) => {
+        const rows = [];
+        for (let index = 0; index < conversations.length; index += 100) {
+          const ids = conversations.slice(index, index + 100).map((row) => row.id);
+          rows.push(...await collectPagedRows(() => client.from(table).select(columns)
+            .in('conversation_id', ids).order('id', { ascending: true }), BROKER_CONTACT_ROWS));
+        }
+        return rows;
+      };
+      return groupBrokerContacts({
+        conversations,
+        campaigns: await ofConversations('deal_hunter_cim_campaigns',
+          'id, conversation_id, opportunity_id, state, terminal_revision, row_version'),
+        transmissions: await ofConversations('deal_hunter_cim_transmissions',
+          'id, conversation_id, state, created_at, provider_seam_entered_at, provider_invocation_authorized_at'),
+        // Broker answers are few; the grouping matches them by conversation and by sender.
+        replies: await collectPagedRows(() => client.from('deal_hunter_gmail_reply_messages').select('*')
+          .in('classification', ['reply', 'stop']).order('gmail_message_id', { ascending: true }),
+        BROKER_CONTACT_ROWS),
+      });
     },
 
     async getPursuitStageEventByIdempotencyKey(key) {

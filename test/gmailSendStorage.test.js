@@ -7,6 +7,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 
 import { createSqliteStorage } from '../server/storage/sqlite.js';
+import { createSupabaseStorage } from '../server/storage/supabase.js';
 
 const at = '2026-11-03T15:00:00.000Z';
 const later = '2026-11-03T16:00:00.000Z';
@@ -451,4 +452,127 @@ test('gmail signature snapshot: stored on success, kept with the code on a faile
     { ok: true, ...snapshot, sendAsEmail: ' x@y.z', now: at }, { ok: 'yes', now: at }]) {
     await assert.rejects(storage.recordGmailSignatureRefresh(bad), /Invalid/);
   }
+});
+
+/**
+ * A PostgREST stand-in over the same SQLite rows: the select, filter, order and range calls the
+ * Supabase adapter makes, with PostgREST's cap of 1000 rows a response.
+ */
+function postgrestOver(database) {
+  return { from(table) {
+    const where = [];
+    const values = [];
+    const orders = [];
+    let columns = '*';
+    const query = {
+      select(list) { columns = list; return query; },
+      in(column, items) {
+        where.push(`${column} IN (${items.map(() => '?').join(', ')})`);
+        values.push(...items);
+        return query;
+      },
+      ilike(column, pattern) {
+        where.push(`${column} LIKE ? ESCAPE '\\'`);
+        values.push(pattern);
+        return query;
+      },
+      order(column) { orders.push(column); return query; },
+      async range(from, to) {
+        assert.ok(orders.length > 0, 'a paged read is ordered');
+        const data = database.prepare(`SELECT ${columns} FROM ${table}
+          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${orders.join(', ')}
+          LIMIT ? OFFSET ?`).all(...values, Math.min(to - from + 1, 1000), from);
+        return { data, error: null };
+      },
+    };
+    return query;
+  } };
+}
+
+test('broker contacts group every listing by address, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const suffix of ['a', 'b', 'c', 'd', 'e']) seedConversation(database, suffix);
+  const address = database.prepare(`UPDATE deal_hunter_broker_conversations SET recipient_address = ?,
+    gmail_thread_id = ?, state = ? WHERE id = ?`);
+  address.run('Jo_Lee@Firm.test', 'gmail-a', 'open', 'conversation-a');
+  address.run('jo_lee@firm.test', null, 'provider-ambiguous', 'conversation-b');
+  address.run('joXlee@firm.test', null, 'open', 'conversation-c');
+  address.run('old@firm.test', 'gmail-d', 'responded', 'conversation-d');
+  const campaign = database.prepare('UPDATE deal_hunter_cim_campaigns SET state = ? WHERE id = ?');
+  campaign.run('provider-ambiguous', 'campaign-b');
+  campaign.run('responded', 'campaign-d');
+  campaign.run('stopped', 'campaign-e');
+  database.exec('PRAGMA foreign_keys = OFF');
+  const send = database.prepare(`INSERT INTO deal_hunter_cim_transmissions (id, conversation_id,
+    member_digest, preparation_generation, payload_version, payload_digest, from_address, to_addresses,
+    reply_to_address, subject, provider_idempotency_key, communication_id, outbox_id, state, release_state,
+    provider_invocation_authorized_at, provider_seam_entered_at, created_at, updated_at)
+    VALUES (?, ?, ?, 1, 'v1', ?, 'owner@uckele.test', '[]', 'owner@uckele.test', 'Subject', ?, ?, ?, ?,
+      'ordinary', ?, ?, ?, ?)`);
+  const transmission = (id, conversation, state, seam, authorized = null) => send.run(id, conversation, hex(id),
+    hex(id), `key-${id}`, `communication-${id}`, `outbox-${id}`, state, authorized, seam, at, at);
+  transmission('t-accepted', 'conversation-a', 'accepted', '2026-11-03T15:30:00.000Z');
+  transmission('t-ambiguous', 'conversation-b', 'ambiguous', '2026-11-03T15:10:00.000Z');
+  transmission('t-pending', 'conversation-b', 'provider-pending', null, '2026-11-03T15:20:00.000Z');
+  for (const state of ['prepared', 'final-gate-blocked', 'definitive-failure', 'cancelled-before-provider']) {
+    transmission(`t-${state}`, 'conversation-a', state, null);
+  }
+  const reply = (gmailMessageId, conversationId, classification, from) => storage.recordGmailReplyMessage({
+    gmailMessageId, gmailThreadId: 'gmail-x', conversationId, classification, fromFingerprint: hex(from),
+    messageAt: at, applied: true, now: later });
+  await reply('m-reply', 'conversation-a', 'reply', 'assistant@firm.test');
+  await reply('m-auto', 'conversation-c', 'auto-reply', 'joxlee@firm.test');
+  await reply('m-bounce', 'conversation-c', 'bounce', 'mailer-daemon@googlemail.com');
+  // A second broker answers from an address the app has emailed about another listing.
+  await reply('m-stop', 'conversation-a', 'stop', 'broker-e@example.test');
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => contact.address),
+    ['broker-e@example.test', 'jo_lee@firm.test', 'joxlee@firm.test', 'old@firm.test']);
+  const [second, jo, other, old] = all;
+  assert.deepEqual(jo.conversations, [
+    { conversationId: 'conversation-a', gmailThreadId: 'gmail-a', state: 'open' },
+    { conversationId: 'conversation-b', gmailThreadId: null, state: 'provider-ambiguous' }]);
+  assert.deepEqual(jo.openCampaigns, [
+    { campaignId: 'campaign-a', conversationId: 'conversation-a', opportunityId: 'opportunity-a',
+      state: 'active-follow-up', terminalRevision: 0, rowVersion: 1 },
+    { campaignId: 'campaign-b', conversationId: 'conversation-b', opportunityId: 'opportunity-b',
+      state: 'provider-ambiguous', terminalRevision: 0, rowVersion: 1 }]);
+  // Only what the broker may have received counts, at the instant it was handed over.
+  assert.deepEqual(jo.sends.map((item) => [item.transmissionId, item.at]), [
+    ['t-ambiguous', '2026-11-03T15:10:00.000Z'], ['t-pending', '2026-11-03T15:20:00.000Z'],
+    ['t-accepted', '2026-11-03T15:30:00.000Z']]);
+  assert.deepEqual(jo.answers.map((item) => item.gmailMessageId), ['m-reply', 'm-stop']);
+  assert.equal(jo.responded, false);
+  // An auto-reply or a bounce is not an answer.
+  assert.deepEqual([other.answers, other.responded, other.openCampaigns.length], [[], false, 1]);
+  // A conversation that ended with a reply before messages were logged still counts.
+  assert.deepEqual([old.answers, old.responded, old.openCampaigns], [[], true, []]);
+  assert.deepEqual([second.answers.map((item) => item.gmailMessageId), second.openCampaigns], [['m-stop'], []]);
+
+  // One address, in any case, without matching another through the underscore.
+  assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: ' JO_lee@firm.test ' }), [jo]);
+  assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
+  await assert.rejects(storage.listPursueBrokerContacts({ recipientAddress: '' }), /Invalid recipientAddress/);
+
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'JO_lee@firm.test' }), [jo]);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
+});
+
+test('the Supabase broker contact read pages past 1000 rows', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  database.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1205)
+    INSERT INTO deal_hunter_broker_conversations (id, recipient_authority_id, recipient_fingerprint,
+      recipient_address, sender_policy_version, reply_policy_version, reply_alias_token_digest,
+      rfc_thread_key, state, batching_policy_version, created_at, updated_at)
+    SELECT 'conversation-' || i, 'authority', ?, 'broker-' || i || '@example.test', 'v1', 'v1',
+      printf('%064d', i), 'thread-' || i, 'open', 'batching-off-v1', ?, ? FROM n`).run(hex('r'), at, at);
+  const contacts = await supabase.listPursueBrokerContacts();
+  assert.equal(contacts.length, 1205);
+  assert.deepEqual(contacts, await storage.listPursueBrokerContacts());
 });

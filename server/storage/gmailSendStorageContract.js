@@ -2,6 +2,7 @@
 // Gmail connection, the Pursue send controls and the conversation Gmail thread.
 // Validation messages name the field only, never its value, so a refresh token can
 // never reach an error message.
+import { sha256 } from '../utils/security.js';
 
 export const PURSUE_SEND_CONTROL_KEYS = Object.freeze({
   live_sending: 'liveSending',
@@ -354,4 +355,97 @@ export function normalizeGmailSentIdentityRow(row) {
     providerMessageId: row.provider === 'gmail' ? row.provider_message_id ?? null : null,
     rfcMessageId: row.rfc_message_id ?? null,
   };
+}
+
+// What the app has sent to a broker and heard back, by address, across every listing. One read
+// answers three questions: has anything gone to this address today, has this broker answered,
+// and which campaigns must stop when they do. Addresses are compared trimmed and lowercased.
+const OPEN_CAMPAIGN_STATES = new Set(['queued', 'waiting-on-eligibility', 'initial-pending',
+  'active-follow-up', 'action-required', 'provider-ambiguous']);
+// Accepted, still at the provider, or with an unknown outcome: the broker may have this email.
+export const POSSIBLY_SENT_TRANSMISSION_STATES = Object.freeze(['accepted', 'provider-pending', 'ambiguous']);
+export const BROKER_ANSWER_CLASSIFICATIONS = Object.freeze(['reply', 'stop']);
+
+export function normalizeBrokerAddress(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+/** `{ recipientAddress }` for one broker, or nothing for every broker the app has a conversation with. */
+export function validateBrokerContactLookup(command = {}) {
+  if (command.recipientAddress === undefined || command.recipientAddress === null) {
+    return { recipientAddress: null };
+  }
+  const recipientAddress = normalizeBrokerAddress(command.recipientAddress);
+  if (recipientAddress.length < 3 || recipientAddress.length > 320) throw invalid('recipientAddress');
+  return { recipientAddress };
+}
+
+function byInstant(left, right, instantKey, idKey) {
+  return (Date.parse(left[instantKey] ?? '') || 0) - (Date.parse(right[instantKey] ?? '') || 0)
+    || String(left[idKey]).localeCompare(String(right[idKey]));
+}
+
+/**
+ * Groups raw rows into one contact per normalized address, in address order:
+ * `{ address, conversations, openCampaigns, sends, answers, responded }`.
+ * - `sends`: emails the broker may have, oldest first, each with the instant it was handed over;
+ * - `answers`: recorded broker messages (reply or stop), oldest first. A message answers for the
+ *   conversation it was recorded on and for the address it came from, so a broker who writes from
+ *   a second address the app has also emailed has answered for both;
+ * - `responded`: a conversation or campaign to the address already ended because the broker
+ *   answered, including one recorded before messages were logged.
+ * `replies` may hold rows of any classification.
+ */
+export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
+  replies = [] }) {
+  const contacts = new Map();
+  const ofConversation = new Map();
+  const ofFingerprint = new Map();
+  for (const row of conversations) {
+    const address = normalizeBrokerAddress(row.recipient_address);
+    if (!contacts.has(address)) {
+      const contact = { address, conversations: [], openCampaigns: [], sends: [], answers: [],
+        responded: false };
+      contacts.set(address, contact);
+      ofFingerprint.set(sha256(address), contact);
+    }
+    const contact = contacts.get(address);
+    contact.conversations.push({ conversationId: row.id, gmailThreadId: row.gmail_thread_id ?? null,
+      state: row.state });
+    if (row.state === 'responded') contact.responded = true;
+    ofConversation.set(row.id, contact);
+  }
+  for (const row of campaigns) {
+    const contact = ofConversation.get(row.conversation_id);
+    if (!contact) continue;
+    if (row.state === 'responded') contact.responded = true;
+    if (!OPEN_CAMPAIGN_STATES.has(row.state)) continue;
+    contact.openCampaigns.push({ campaignId: row.id, conversationId: row.conversation_id,
+      opportunityId: row.opportunity_id, state: row.state,
+      terminalRevision: Number(row.terminal_revision), rowVersion: Number(row.row_version) });
+  }
+  for (const row of transmissions) {
+    const contact = ofConversation.get(row.conversation_id);
+    if (!contact || !POSSIBLY_SENT_TRANSMISSION_STATES.includes(row.state)) continue;
+    contact.sends.push({ transmissionId: row.id, conversationId: row.conversation_id,
+      state: row.state, at: optionalInstant(row.provider_seam_entered_at
+        ?? row.provider_invocation_authorized_at ?? row.created_at) });
+  }
+  for (const raw of replies) {
+    if (!BROKER_ANSWER_CLASSIFICATIONS.includes(raw.classification)) continue;
+    const answer = normalizeGmailReplyMessageRow(raw);
+    for (const contact of new Set([ofConversation.get(answer.conversationId),
+      ofFingerprint.get(answer.fromFingerprint)])) {
+      if (contact) contact.answers.push(answer);
+    }
+  }
+  return [...contacts.values()].map((contact) => ({
+    ...contact,
+    conversations: contact.conversations.sort((left, right) =>
+      left.conversationId.localeCompare(right.conversationId)),
+    openCampaigns: contact.openCampaigns.sort((left, right) =>
+      left.campaignId.localeCompare(right.campaignId)),
+    sends: contact.sends.sort((left, right) => byInstant(left, right, 'at', 'transmissionId')),
+    answers: contact.answers.sort((left, right) => byInstant(left, right, 'messageAt', 'gmailMessageId')),
+  })).sort((left, right) => left.address.localeCompare(right.address));
 }

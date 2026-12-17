@@ -49,6 +49,7 @@ import {
   validateGmailReplyMessage, validateGmailReplyMessageLookup, validateGmailSentIdentityLookup,
   validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
+  groupBrokerContacts, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_CIM_DOCUMENT_TYPES,
@@ -11832,6 +11833,35 @@ ${cimCapacityConsumeTriggerSql}
           SELECT DISTINCT conversation_id FROM deal_hunter_gmail_reply_messages WHERE applied = 0
           ORDER BY conversation_id
         `).all().map((row) => row.conversation_id);
+      },
+
+      /**
+       * What was sent to each broker address and heard back, across every listing
+       * (groupBrokerContacts). One address, or every one the app has a conversation with.
+       */
+      async listPursueBrokerContacts(command = {}) {
+        const { recipientAddress } = validateBrokerContactLookup(command);
+        return database.transaction(() => {
+          const scope = recipientAddress === null ? ''
+            : ' WHERE lower(trim(v.recipient_address)) = @address';
+          const read = (sql) => (recipientAddress === null ? database.prepare(sql).all()
+            : database.prepare(sql).all({ address: recipientAddress }));
+          return groupBrokerContacts({
+            conversations: read(`SELECT v.id, v.recipient_address, v.gmail_thread_id, v.state
+              FROM deal_hunter_broker_conversations v${scope}`),
+            campaigns: read(`SELECT c.id, c.conversation_id, c.opportunity_id, c.state,
+                c.terminal_revision, c.row_version
+              FROM deal_hunter_cim_campaigns c
+              JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id${scope}`),
+            transmissions: read(`SELECT tr.id, tr.conversation_id, tr.state, tr.created_at,
+                tr.provider_seam_entered_at, tr.provider_invocation_authorized_at
+              FROM deal_hunter_cim_transmissions tr
+              JOIN deal_hunter_broker_conversations v ON v.id = tr.conversation_id${scope}`),
+            // Broker answers are few; the grouping matches them by conversation and by sender.
+            replies: database.prepare(`SELECT * FROM deal_hunter_gmail_reply_messages
+              WHERE classification IN ('reply', 'stop')`).all(),
+          });
+        })();
       },
 
       async getPursuitStageEventByIdempotencyKey(key) {
