@@ -1374,8 +1374,8 @@ async function latestCampaignSummary(storage, opportunityId) {
 
 /**
  * Why a Request SIM click started nothing. A broker who has emailed the owner gets no automated
- * email about any listing (pursueBrokerContact.js). A finished campaign is never restarted by a Pursue
- * click (spec 7.2.4), and a repeat Pursue while one runs returns the existing campaign (9.4).
+ * email about any listing (pursueBrokerContact.js). A finished campaign is never restarted by a
+ * Pursue click (spec 7.2.4), and a repeat Pursue while one runs returns the existing campaign (9.4).
  */
 export function requestSimNotice({ result, campaign, priorCampaign, enrollment = null }) {
   if (campaignFinished(campaign)) {

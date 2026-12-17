@@ -751,6 +751,16 @@ test('listMessagesFrom splits senders into chunks, follows pages, and refuses an
   await assert.rejects(provider({ storage, config, google: endless })
     .listMessagesFrom({ senders: senders.slice(0, 1) }), { code: 'gmail_broker_check_failed' });
   assert.equal(endless.gmailCalls().length, 10);
+
+  // Too many results for several senders together: each is searched on its own instead.
+  const busy = fakeGoogle((call) => (call.url.searchParams.get('q')?.includes(' OR ')
+    ? json(200, { messages: [{ id: 'm-1' }], nextPageToken: 'more' })
+    : call.url.pathname.endsWith('/messages') ? json(200, { messages: [{ id: 'm-1' }] })
+      : json(200, gmailMessage('m-1', 'thread-1', { From: 'b0@x.com' }, { internalDate: millis(at) }))));
+  const split = await provider({ storage, config, google: busy }).listMessagesFrom({ senders: senders.slice(0, 3) });
+  assert.deepEqual(split.messages.map((message) => message.id), ['m-1']);
+  assert.deepEqual([...new Set(busy.gmailCalls().map((call) => call.url.searchParams.get('q')).filter(Boolean))]
+    .map((q) => q.split(' OR ').length), [3, 2, 1, 1, 1]);
 });
 
 test('listMessagesFrom throws a code only when Gmail cannot be searched or read', async (t) => {

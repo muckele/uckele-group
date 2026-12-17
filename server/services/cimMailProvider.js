@@ -106,7 +106,8 @@ export function senderDomain(senderAddress) {
 }
 
 // No space, quote, bracket, colon or comma, and no leading "-": nothing that could widen or
-// change a mailbox search. Enrollment never accepts such an address either.
+// change a mailbox search. Real broker addresses have none of these. If one ever does, the check
+// fails and nothing is sent, rather than that broker going unchecked.
 const SEARCHABLE_ADDRESS = /^[^\s"(){}[\]<>:;,\\@-][^\s"(){}[\]<>:;,\\@]*@[^\s"(){}[\]<>:;,\\@]+$/;
 
 /**

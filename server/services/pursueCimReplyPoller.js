@@ -244,12 +244,12 @@ export async function applyPendingPursueCimReplies({ storage, now } = {}) {
  * One reply poll. `now` is an instant or a clock function. Returns counts only:
  * `{ processed, responded, ownerReplied, bounced, autoReplies, stopped, stoppedElsewhere,
  *    pending, failed, checkpointExpired, checkpointAdvanced }`, plus
- * `stoppedFor: 'gmail_not_connected'` when there is no active connection. `responded`, `stopped`, `ownerReplied` and `bounced` count
- * effects applied in this poll (new or previously pending); `pending` counts recorded replies
- * still waiting to apply; `stoppedElsewhere` counts campaigns stopped because their broker
- * answered about another listing or in a new email; `failed` counts new messages that could not
- * be recorded, which holds the checkpoint. Throws when the poll could not read everything it had
- * to; what it did read is applied.
+ * `stoppedFor: 'gmail_not_connected'` when there is no active connection. `responded`,
+ * `stopped`, `ownerReplied` and `bounced` count effects applied in this poll (new or previously
+ * pending); `pending` counts recorded replies still waiting to apply; `stoppedElsewhere` counts
+ * campaigns stopped because their broker answered about another listing or in a new email;
+ * `failed` counts new messages that could not be recorded, which holds the checkpoint. Throws
+ * when the poll could not read everything it had to; what it did read is applied.
  */
 export async function runPursueCimReplyPoll({ storage, mailProvider, now, config } = {}) {
   if (!storage) throw new Error('Pursue reply poller storage is unavailable');
