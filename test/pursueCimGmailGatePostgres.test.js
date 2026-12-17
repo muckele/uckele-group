@@ -69,13 +69,14 @@ function serviceRoleClient(container, database) {
         return { data: null, error };
       }
     },
-    // A small PostgREST stand-in: select with eq/in/is/not-is-null/lte filters, order, limit
-    // and single-row reads, run as service_role.
+    // A small PostgREST stand-in: select with eq/in/is/not-is-null/lte/ilike/contains filters,
+    // order, limit, range and single-row reads, run as service_role.
     from(table) {
       const where = [];
       const orders = [];
       let columns = '*';
       let limit = null;
+      let offset = 0;
       let single = '';
       const value = (item) => (item === null ? 'null' : `$v$${String(item)}$v$`);
       const column = (name) => {
@@ -88,7 +89,7 @@ function serviceRoleClient(container, database) {
         const rows = JSON.parse(sql(`select coalesce(jsonb_agg(to_jsonb(q) - '__ord'
           order by q.__ord), '[]'::jsonb)::text from (select t.*, row_number() over
           (${order}) as __ord from public.${table} t ${filter}
-          ${order} ${limit === null ? '' : `limit ${limit}`}) q;`));
+          ${order} ${limit === null ? '' : `limit ${limit}`} offset ${offset}) q;`));
         const wanted = columns === '*' ? null : columns.split(',').map((name) => name.trim());
         const projected = wanted ? rows.map((row) => Object.fromEntries(wanted
           .map((name) => [name, row[name]]))) : rows;
@@ -116,6 +117,14 @@ function serviceRoleClient(container, database) {
           return builder;
         },
         lte(name, item) { where.push(`${column(name)} <= ${value(item)}`); return builder; },
+        // A LIKE pattern with backslash escapes, as the broker lookup sends it.
+        ilike(name, pattern) { where.push(`${column(name)}::text ilike ${value(pattern)}`); return builder; },
+        // Like PostgREST on a jsonb column: only JSON text works.
+        contains(name, json) {
+          if (typeof json !== 'string') throw new Error('contains on a jsonb column takes JSON text');
+          where.push(`${column(name)} @> ${value(json)}::jsonb`);
+          return builder;
+        },
         // insert ... on conflict (onConflict) do update, returning the row (select().single()).
         upsert(payload, { onConflict }) {
           const names = Object.keys(payload).map((name) => column(name).slice(2));
@@ -142,6 +151,7 @@ function serviceRoleClient(container, database) {
           return builder;
         },
         limit(count) { limit = Number(count); return builder; },
+        range(from, to) { offset = Number(from); limit = Number(to) - Number(from) + 1; return builder; },
         maybeSingle() { single = 'maybe'; return builder; },
         single() { single = 'single'; return builder; },
         then(resolve, reject) { return read().then(resolve, reject); },

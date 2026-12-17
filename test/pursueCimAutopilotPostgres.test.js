@@ -62,6 +62,9 @@ const cadenceV3MigrationPath = path.join(root,
 // pursue_cim_read_followup_authority_v1, so the P1C upgrade database replays it last.
 const gmailSendRunnersMigrationPath = path.join(root,
   'supabase/migrations/20261103120000_gmail_send_runners.sql');
+// The due-list paging migration adds the v2 list functions on top of the send runner ones.
+const dueListPagingMigrationPath = path.join(root,
+  'supabase/migrations/20261216130000_pursue_cim_due_list_paging.sql');
 // Migrations between the FL04C capacity and cadence v3 files. The best-first deal list one
 // adds pursue_cim_record_auto_pursue_decision_v1, so the P1C upgrade database replays them
 // in order to match the fresh schema's function inventory.
@@ -1141,6 +1144,7 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
   }
   psql(container, 'pursue_cim_upgrade', fs.readFileSync(cadenceV3MigrationPath, 'utf8'));
   psql(container, 'pursue_cim_upgrade', fs.readFileSync(gmailSendRunnersMigrationPath, 'utf8'));
+  psql(container, 'pursue_cim_upgrade', fs.readFileSync(dueListPagingMigrationPath, 'utf8'));
 
   const now = '2026-09-25T19:00:00.000Z';
   const parityRecipient = { email: 'broker2@example.test',
