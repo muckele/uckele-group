@@ -275,7 +275,7 @@ const redFlagPatterns = [
   /\b(?:lawsuits?|being sued|litigation pending|(?:pending|ongoing|active|current|open|unresolved|facing|subject to|involved in|under) (?:litigation|legal (?:action|disputes?|matters?|issues?|proceedings?))|in litigation(?! (?:support|consulting|services)))\b/g,
   // "Fast turnaround" is a selling point, so a bare "turnaround" never counts.
   /\b(?:turn-?around (?:opportunity|situation|candidate|project|play)|(?:needs?|requires?|in need of) (?:a )?turn-?around|distressed (?:business|company|sale|asset|turn-?around|situation)|financially distressed|(?:in|filed(?: for)?|facing|under) (?:chapter (?:7|11) )?bankruptcy|in receivership|insolvent|unprofitable|operating at a loss|losing money)\b/g,
-  new RegExp(`\\b${moneyWords}(?:\\s+(?!(?:${moneyWords}|${redFlagStopWords})\\b)[\\w'%$-]+){0,4}?\\s+(?:declin(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|dropp(?:ed|ing)|fell|fallen|falling|shrank|shrunk|shrinking|slipped|slumped|(?:is|are|was|were) down)\\b`, 'g'),
+  new RegExp(`\\b${moneyWords},?(?:\\s+(?!(?:${moneyWords}|${redFlagStopWords})\\b)[\\w'%$-]+,?){0,4}?\\s+(?:declin(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|dropp(?:ed|ing)|fell|fallen|falling|shrank|shrunk|shrinking|slipped|slumped|(?:is|are|was|were) down|down \\d+(?:\\.\\d+)?(?:%| percent))(?![a-z0-9])`, 'g'),
   new RegExp(`\\b(?:(?:declining|decreasing|falling|shrinking|slumping)\\s+|(?:decline|decrease|drop|fall|dip)\\s+in\\s+)(?:\\w+\\s+){0,2}?${moneyWords}\\b`, 'g'),
 ];
 
@@ -286,7 +286,9 @@ function matchRedFlags(text) {
     for (const match of text.matchAll(pattern)) {
       const term = match[0].replace(/\s+/g, ' ').slice(0, 80);
       // "Sales have never dropped" carries its negator inside the match.
-      if (tokenize(match[0]).some((token) => negatorTokens.has(token)) || windowHasNegator(windowBefore(text, match.index))) {
+      const before = windowBefore(text, match.index);
+      if (tokenize(match[0]).some((token) => negatorTokens.has(token)) || windowHasNegator(before)
+        || windowHasSequence(before, [['free', 'of'], ['free', 'from'], ['clear', 'of']])) {
         suppressed.push({ term, reason: 'negated-risk' });
       } else if (!matched.includes(term)) matched.push(term);
     }

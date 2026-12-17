@@ -177,7 +177,7 @@ test('lawsuits, turnarounds and falling revenue block a high fit in any phrasing
     'The seller filed for bankruptcy.', 'Currently unprofitable.',
     'Declining revenue.', 'Revenue has declined.', 'Revenue has slowly declined since 2022.',
     'Sales and profits fell last year.', 'Sales are down this year.', 'A decline in annual revenue.',
-    'Revenue grew while profits declined.',
+    'Revenue grew while profits declined.', 'Sales down 8% year over year.', 'Revenue, however, has declined.',
   ]) {
     const result = judge(withText(text));
     assert.equal(result.highFit, false, text);
@@ -187,7 +187,7 @@ test('lawsuits, turnarounds and falling revenue block a high fit in any phrasing
 
 test('language that only sounds like a red flag is not one', () => {
   for (const text of [
-    'No lawsuits or pending litigation.', 'Leaders in litigation support.', 'Known for fast turnaround times.',
+    'No lawsuits or pending litigation.', 'Free of lawsuits.', 'Sales price with 10% down payment.', 'Leaders in litigation support.', 'Known for fast turnaround times.',
     'Revenue has never declined.', 'There was no decline in revenue.', 'Sales did not drop.',
     'Revenue grew while costs declined.', 'Sales price with 10% down.', 'Specialists in foreclosure cleanouts.',
   ]) {
