@@ -1,0 +1,223 @@
+// The owner's rule: no more than one automated email a day to one broker, initial emails and
+// follow-ups together, across every listing. Real SQLite under a controlled clock; only the Gmail
+// mailbox is the fake provider. Times are 2030 America/Los_Angeles (see the sender fixture).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { PURSUE_GMAIL_FOLLOW_UP_RECIPIENT_CAP } from '../server/services/pursueGmailCapabilities.js';
+import { createSenderFixture } from './fixtures/pursueCimSenderFixture.js';
+import { BROKER } from './fixtures/pursueCimGmailGateFixture.js';
+
+const MONDAY_0800 = '2030-10-28T15:00:00.000Z';
+const MONDAY_0805 = '2030-10-28T15:05:00.000Z';
+const MONDAY_1600 = '2030-10-28T23:00:00.000Z';
+const TUESDAY_0800 = '2030-10-29T15:00:00.000Z';
+const TUESDAY_0805 = '2030-10-29T15:05:00.000Z';
+const WEDNESDAY_0800 = '2030-10-30T15:00:00.000Z';
+const WEDNESDAY_0805 = '2030-10-30T15:05:00.000Z';
+const THURSDAY_0820 = '2030-10-31T15:20:00.000Z';
+
+/** A campaign to the one shared broker, due at `dueAt` (an 08:00 PDT-style UTC instant). */
+const toBroker = (suffix, dueAt = MONDAY_0800, broker = BROKER) =>
+  ({ suffix, dueAt, dueLocal: local(dueAt), broker });
+
+/** Los Angeles wall time (PDT, UTC-7) of an instant, as due_local stores it. */
+function local(iso) {
+  return new Date(Date.parse(iso) - 7 * 60 * 60_000).toISOString().slice(0, 19);
+}
+
+const sentTo = (fixture) => fixture.mailProvider.sent.map((message) => fixture.database.prepare(`
+  SELECT c.id FROM deal_hunter_cim_transmissions tr
+  JOIN deal_hunter_cim_campaigns c ON c.conversation_id = tr.conversation_id
+  WHERE tr.id = ?`).get(message.transmissionId).id);
+
+const initialTouch = (fixture, suffix) =>
+  fixture.row('deal_hunter_cim_campaign_touches', fixture.campaigns[suffix].touchId);
+
+const followUp = (fixture, suffix) => fixture.touches(fixture.campaigns[suffix].campaignId)
+  .find((touch) => touch.kind === 'follow-up-1');
+
+/** Moves a campaign's scheduled follow-up-1, as an earlier deferral would leave it overdue. */
+function dueFollowUpAt(fixture, suffix, dueAt) {
+  fixture.database.prepare(`UPDATE deal_hunter_cim_campaign_touches SET due_at = ?, due_local = ?
+    WHERE id = ?`).run(dueAt, local(dueAt), followUp(fixture, suffix).id);
+}
+
+/** Initials of `a` (Monday) and `b` (Tuesday) are sent: both listings have a follow-up-1 next. */
+async function twoActiveListings(t) {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [toBroker('a'), toBroker('b', TUESDAY_0800)] });
+  assert.equal((await fixture.run()).sentInitial, 1);
+  fixture.clock.set(TUESDAY_0805);
+  assert.equal((await fixture.run()).sentInitial, 1);
+  assert.deepEqual(sentTo(fixture), ['campaign-a', 'campaign-b']);
+  return fixture;
+}
+
+test('initial + initial: two listings for one broker get one email a day, oldest due first, whatever the address case', async (t) => {
+  // b has been due since Friday; a only since today. The addresses differ in case only.
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [
+    toBroker('a', MONDAY_0800, 'Broker@Example.TEST'), toBroker('b', '2030-10-25T15:00:00.000Z')] });
+  const first = await fixture.run();
+  assert.equal(first.sentInitial, 1, JSON.stringify(first));
+  assert.equal(first.skipped.recipient_daily_limit, 1, JSON.stringify(first));
+  assert.deepEqual(sentTo(fixture), ['campaign-b']);
+  // The deferred email is untouched: still scheduled, never claimed or prepared.
+  assert.deepEqual([initialTouch(fixture, 'a').state, initialTouch(fixture, 'a').row_version],
+    ['scheduled', 1]);
+  assert.equal(fixture.count('deal_hunter_cim_transmissions'), 1);
+
+  // Later the same day it still waits.
+  fixture.clock.set(MONDAY_1600);
+  const sameDay = await fixture.run();
+  assert.equal(sameDay.sentInitial, 0, JSON.stringify(sameDay));
+  assert.equal(sameDay.skipped.recipient_daily_limit, 1);
+
+  // It goes out the next day under the ordinary window rules.
+  fixture.clock.set(TUESDAY_0805);
+  const nextDay = await fixture.run();
+  assert.equal(nextDay.sentInitial, 1, JSON.stringify(nextDay));
+  assert.deepEqual(sentTo(fixture), ['campaign-b', 'campaign-a']);
+});
+
+test('follow-up + follow-up: one goes out, the other the next weekday morning', async (t) => {
+  const fixture = await twoActiveListings(t);
+  // Both are due Wednesday; b has waited a minute longer.
+  dueFollowUpAt(fixture, 'b', '2030-10-30T14:59:00.000Z');
+  fixture.clock.set(WEDNESDAY_0805);
+  const wednesday = await fixture.run();
+  assert.equal(wednesday.sentFollowUps, 1, JSON.stringify(wednesday));
+  assert.equal(wednesday.skipped.recipient_daily_limit, 1, JSON.stringify(wednesday));
+  assert.equal(sentTo(fixture).at(-1), 'campaign-b');
+  assert.equal(followUp(fixture, 'a').state, 'scheduled');
+
+  fixture.clock.set(THURSDAY_0820);
+  const thursday = await fixture.run();
+  assert.equal(thursday.sentFollowUps, 1, JSON.stringify(thursday));
+  assert.equal(sentTo(fixture).at(-1), 'campaign-a');
+  assert.equal(followUp(fixture, 'a').state, 'accepted');
+});
+
+test('follow-up + follow-up is held by the sender even under an activation recorded with the old cap of 3', async (t) => {
+  const fixture = await twoActiveListings(t);
+  fixture.database.prepare(`UPDATE deal_hunter_cim_capability_activations SET recipient_cap = 3
+    WHERE capability = 'fl04c-followup' AND status = 'current'`).run();
+  dueFollowUpAt(fixture, 'b', WEDNESDAY_0800);
+  fixture.clock.set(WEDNESDAY_0805);
+  const wednesday = await fixture.run();
+  assert.equal(wednesday.sentFollowUps, 1, JSON.stringify(wednesday));
+  assert.equal(wednesday.skipped.recipient_daily_limit, 1, JSON.stringify(wednesday));
+});
+
+test('the recorded follow-up capacity allows one email per broker address', () => {
+  assert.equal(PURSUE_GMAIL_FOLLOW_UP_RECIPIENT_CAP, 1);
+});
+
+test('initial + follow-up: the one due first goes, the other waits for the next day', async (t) => {
+  // a's follow-up is due Wednesday 08:00, b's initial one minute later.
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [toBroker('a'), toBroker('b', '2030-10-30T15:01:00.000Z')] });
+  assert.equal((await fixture.run()).sentInitial, 1);
+  fixture.clock.set(WEDNESDAY_0805);
+  const wednesday = await fixture.run();
+  assert.deepEqual([wednesday.sentInitial, wednesday.sentFollowUps], [0, 1], JSON.stringify(wednesday));
+  assert.equal(wednesday.skipped.recipient_daily_limit, 1);
+  fixture.clock.set(THURSDAY_0820);
+  const thursday = await fixture.run();
+  assert.deepEqual([thursday.sentInitial, thursday.sentFollowUps], [1, 0], JSON.stringify(thursday));
+  assert.deepEqual(sentTo(fixture), ['campaign-a', 'campaign-a', 'campaign-b']);
+});
+
+test('initial + follow-up: an initial email due before the follow-up goes first', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [toBroker('a'), toBroker('b', TUESDAY_0800)] });
+  assert.equal((await fixture.run()).sentInitial, 1);
+  // Nothing ran on Tuesday, so b's initial has been due a day longer than a's follow-up.
+  fixture.clock.set(WEDNESDAY_0805);
+  const wednesday = await fixture.run();
+  assert.deepEqual([wednesday.sentInitial, wednesday.sentFollowUps], [1, 0], JSON.stringify(wednesday));
+  assert.equal(wednesday.skipped.recipient_daily_limit, 1);
+});
+
+test('an initial email held back for an older follow-up still goes out when that follow-up cannot', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, replyPollerRuns: false,
+    campaigns: [toBroker('a'), toBroker('b', '2030-10-30T15:01:00.000Z')] });
+  assert.equal((await fixture.run()).sentInitial, 1);
+  fixture.clock.set(WEDNESDAY_0805);
+  const wednesday = await fixture.run();
+  assert.equal(wednesday.skipped.reply_poller_stale, 1, JSON.stringify(wednesday));
+  assert.deepEqual([wednesday.sentInitial, wednesday.sentFollowUps], [1, 0], JSON.stringify(wednesday));
+});
+
+test('an ambiguous send may have reached the broker, so it counts for its day', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [toBroker('a', '2030-10-28T14:59:00.000Z'), toBroker('b')] });
+  fixture.mailProvider.failNext('ambiguous');
+  const monday = await fixture.run();
+  assert.deepEqual([monday.ambiguous, monday.sentInitial], [1, 0], JSON.stringify(monday));
+  assert.equal(monday.skipped.recipient_daily_limit, 1, JSON.stringify(monday));
+  assert.equal(fixture.mailProvider.attempts.length, 1);
+  fixture.clock.set(TUESDAY_0805);
+  const tuesday = await fixture.run();
+  assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
+  assert.deepEqual(sentTo(fixture), ['campaign-b']);
+});
+
+test('a send whose outcome was never recorded (provider-pending) counts for its day', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [toBroker('a', '2030-10-28T14:59:00.000Z'), toBroker('b')] });
+  let crashed = false;
+  const storage = new Proxy(fixture.storage, { get(target, name) {
+    if (name === 'finalizeCimTransmission' && !crashed) {
+      return async () => { crashed = true; throw new Error('synthetic process death'); };
+    }
+    const value = target[name];
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const summary = await fixture.run({ storage });
+  assert.equal(crashed, true);
+  assert.equal(fixture.row('deal_hunter_cim_transmissions', initialTouch(fixture, 'a').transmission_id).state,
+    'provider-pending');
+  assert.equal(summary.skipped.recipient_daily_limit, 1, JSON.stringify(summary));
+  assert.equal(fixture.mailProvider.attempts.length, 1);
+});
+
+test('a definitive failure never reached the broker, so it does not use up the day', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [toBroker('a', '2030-10-28T14:59:00.000Z'), toBroker('b')] });
+  fixture.mailProvider.failNext('definitive-failure');
+  const monday = await fixture.run();
+  assert.deepEqual([monday.failed, monday.sentInitial], [1, 1], JSON.stringify(monday));
+});
+
+test('the limit is read again right before authorization, after the email was prepared', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [toBroker('a'), toBroker('b', TUESDAY_0800)] });
+  assert.equal((await fixture.run()).sentInitial, 1);
+  // b falls due the same day, and the first read of the day's sends misses a's email.
+  fixture.database.prepare(`UPDATE deal_hunter_cim_campaign_touches SET due_at = ?, due_local = ?
+    WHERE id = ?`).run(MONDAY_0800, local(MONDAY_0800), fixture.campaigns.b.touchId);
+  let stale = true;
+  const storage = new Proxy(fixture.storage, { get(target, name) {
+    const value = target[name];
+    if (name === 'listPursueBrokerContacts') {
+      return async (command) => {
+        const contacts = await value.call(target, command);
+        if (!command?.recipientAddress || !stale) return contacts;
+        stale = false;
+        return contacts.map((contact) => ({ ...contact, sends: [] }));
+      };
+    }
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const second = await fixture.run({ storage });
+  assert.equal(stale, false);
+  assert.equal(second.sentInitial, 0, JSON.stringify(second));
+  assert.equal(second.skipped.recipient_daily_limit, 1, JSON.stringify(second));
+  assert.equal(fixture.count('deal_hunter_cim_live_provider_authorizations'), 1);
+  // The prepared email is not lost: it is recovered and sent the next day.
+  fixture.clock.set(TUESDAY_0805);
+  const tuesday = await fixture.run();
+  assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
+  assert.deepEqual(sentTo(fixture), ['campaign-a', 'campaign-b']);
+});
