@@ -254,6 +254,24 @@ test('a run with nothing due does not read the mailbox', async (t) => {
   assert.equal(w.mailProvider.senderChecks.length, checks);
 });
 
+test('an email that falls due only after the mail check point waits for the next run', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800)]);
+  // Nothing is due when the run decides whether to check the mailbox; the email is due a moment
+  // later, when the run lists what to send.
+  let lists = 0;
+  const storage = new Proxy(w.storage, { get(target, name) {
+    const value = target[name];
+    if (name !== 'listDueCimInitialTouches') return typeof value === 'function' ? value.bind(target) : value;
+    return async (...args) => (++lists === 1 ? [] : value.apply(target, args));
+  } });
+  const run = await w.run({ storage });
+  assert.equal(run.sentInitial, 0, JSON.stringify(run));
+  assert.deepEqual([w.mailProvider.attempts.length, w.mailProvider.senderChecks.length], [0, 0]);
+  // The next run sends.
+  w.clock.set(MONDAY_1000);
+  assert.equal((await w.run()).sentInitial, 1);
+});
+
 for (const [name, breakCheck] of [
   ['the search for new broker mail', (w) => { w.mailProvider.failSenderCheckNext(); return {}; }],
   ['the thread read', (w) => ({ mailProvider: { ...w.mailProvider, listThreadChanges: async () => {

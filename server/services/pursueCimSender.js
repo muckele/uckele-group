@@ -393,12 +393,12 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   }
 
   // 3c. A broker who has emailed since the last reply poll stops before anything is sent. The
-  // check reads the mailbox only when something is due.
+  // check reads the mailbox only when something is due. A run that skips it sends nothing, even
+  // if an email falls due while it goes on: the next run checks first.
   const somethingDue = (await lapsedPreparations()).length > 0
     || (await dueInitialTouches()).length > 0 || (await dueFollowUpTouches()).length > 0;
-  if (somethingDue && !(await brokerMailChecked())) {
-    return stop(BROKER_MAIL_CHECK_FAILED, BROKER_MAIL_CHECK_FAILED);
-  }
+  if (!somethingDue) return summary;
+  if (!(await brokerMailChecked())) return stop(BROKER_MAIL_CHECK_FAILED, BROKER_MAIL_CHECK_FAILED);
 
   const chain = await currentChain();
   // Follow-ups (never initial emails) wait while reply checking is off or not running, so a
