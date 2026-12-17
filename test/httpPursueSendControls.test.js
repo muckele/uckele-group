@@ -286,7 +286,7 @@ test('last runs show the latest sender and reply-poller Job history rows', async
   await addRun('pursue-cim-sender', '2026-11-03T15:00:00.000Z', { ok: true, sentInitial: 1, sentFollowUps: 0,
     expired: 0 });
   await addRun('pursue-cim-sender', '2026-11-03T15:15:00.000Z', { ok: true, sentInitial: 2, sentFollowUps: 3,
-    expired: 1, stoppedFor: 'not_ready', notReadyReasons: ['live_sending_off'] });
+    expired: 1, brokersUnchecked: 2, stoppedFor: 'not_ready', notReadyReasons: ['live_sending_off'] });
   await addRun('pursue-cim-reply-poller', '2026-11-03T15:10:00.000Z', { ok: true, processed: 4, responded: 1,
     stopped: 1 });
   await addRun('unrelated-maintenance-job', '2026-11-03T15:20:00.000Z', { ok: true });
@@ -297,6 +297,7 @@ test('last runs show the latest sender and reply-poller Job history rows', async
     assert.equal(lastRuns.sender.updatedAt, '2026-11-03T15:15:00.000Z');
     assert.equal(lastRuns.sender.counts.sentInitial, 2);
     assert.equal(lastRuns.sender.counts.sentFollowUps, 3);
+    assert.equal(lastRuns.sender.counts.brokersUnchecked, 2);
     assert.equal(lastRuns.sender.stoppedFor, 'not_ready');
     assert.deepEqual(lastRuns.sender.notReadyReasons, ['live_sending_off']);
     assert.equal(lastRuns.replyPoller.status, 'completed');

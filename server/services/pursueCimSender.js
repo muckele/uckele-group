@@ -321,8 +321,10 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   if (!storage) throw new Error('Pursue sender storage is unavailable');
   const resolvedConfig = config || getConfig();
   const instant = () => isoInstant(clock ? clock() : now ?? new Date());
+  // brokersUnchecked: how many brokers got nothing in this run because their mail couldn't be
+  // checked (broker_mail_unchecked) or can't be searched at all (broker_address_unsearchable).
   const summary = { sentInitial: 0, sentFollowUps: 0, expired: 0, reconciled: 0, released: 0,
-    skipped: {}, failed: 0, ambiguous: 0 };
+    skipped: {}, failed: 0, ambiguous: 0, brokersUnchecked: 0 };
   const skip = (reason) => { summary.skipped[reason] = (summary.skipped[reason] || 0) + 1; };
   // Set once this run released prepared emails for a wording change: the lapsed rows listed
   // before that release are skipped under their own code (they are prepared again below).
@@ -394,6 +396,11 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   const uncheckedBrokers = new Set();
   // Why each broker (address and timezone) was held in this run (brokerHeld).
   const heldBrokers = new Map();
+  const notCheckedBrokers = new Set();
+  const notChecked = (address) => {
+    notCheckedBrokers.add(normalizeBrokerAddress(address));
+    summary.brokersUnchecked = notCheckedBrokers.size;
+  };
   try {
     replyHeldConversationIds = (await applyPendingPursueCimReplies({ storage, now: instant }))
       .pendingConversationIds;
@@ -558,6 +565,7 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     if (hold) {
       heldBrokers.set(key, hold);
       skip(hold);
+      if (hold === BROKER_ADDRESS_UNSEARCHABLE || hold === BROKER_MAIL_UNCHECKED) notChecked(address);
     }
     return Boolean(hold);
   }
@@ -580,6 +588,7 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     if (!checked) {
       uncheckedBrokers.add(key);
       skip(BROKER_MAIL_UNCHECKED);
+      notChecked(address);
     }
     return checked;
   }

@@ -125,6 +125,11 @@ function runLine(run, kind) {
     : [plural(counts.processed || 0, 'message checked', 'messages checked'), `${counts.responded || 0} replies`,
       `${counts.stopped || 0} stopped`, `${counts.stoppedElsewhere || 0} stopped on other listings`];
   const notes = [];
+  if (counts.brokersUnchecked > 0) {
+    const brokers = plural(counts.brokersUnchecked, 'broker', 'brokers');
+    notes.push(kind === 'sender' ? `Couldn't check your inbox for ${brokers}, so they weren't emailed.`
+      : `Couldn't check your inbox for ${brokers}.`);
+  }
   if (run.stoppedFor) notes.push(STOPPED_FOR[run.stoppedFor] || `stopped early: ${run.stoppedFor}`);
   if (run.error) notes.push(`error: ${run.error}`);
   return `${run.status} · ${formatDate(run.updatedAt)} · ${parts.join(' · ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { getPursueCimReleaseReport } from '../server/services/pursueCimRelease.js';
 import { runPursueCimReplyPoll } from '../server/services/pursueCimReplyPoller.js';
 import { createSenderFixture } from './fixtures/pursueCimSenderFixture.js';
 import { BROKER, SENDER } from './fixtures/pursueCimGmailGateFixture.js';
@@ -462,6 +463,8 @@ test('when one broker\'s mail cannot be checked, only that broker\'s email waits
   assert.equal(run.stoppedFor, undefined, JSON.stringify(run));
   assert.equal(run.sentFollowUps, 1, JSON.stringify(run));
   assert.ok(run.skipped.broker_mail_unchecked >= 1, JSON.stringify(run));
+  // However many of the broker's emails waited, it is one broker the run couldn't check.
+  assert.equal(run.brokersUnchecked, 1, JSON.stringify(run));
   assert.equal(w.sentTo().at(-1), OTHER);
   // Checked again in the next run, the broker gets their email.
   w.clock.set('2030-10-30T15:20:00.000Z');
@@ -478,6 +481,13 @@ test('an address the mailbox search cannot take is never emailed, and holds no o
   assert.equal(run.skipped.broker_address_unsearchable, 1, JSON.stringify(run));
   assert.deepEqual(w.sentTo(), [OTHER]);
   assert.equal(w.touchStates('a')[0][1], 'scheduled');
+  // The run says how many brokers it couldn't check, and the listing says why it waits.
+  assert.equal(run.brokersUnchecked, 1, JSON.stringify(run));
+  const report = (suffix) => getPursueCimReleaseReport({ storage: w.storage,
+    opportunityId: w.campaigns[suffix].opportunityId, now: w.clock.peek().toISOString(),
+    getPauseStatus: async () => ({ paused: false }) });
+  assert.equal((await report('a')).recipientAuthority.searchable, false);
+  assert.equal((await report('c')).recipientAuthority.searchable, true);
 });
 
 test('a broker who writes after the run\'s mail check is caught by the check right before authorization', async (t) => {
@@ -514,6 +524,7 @@ for (const [name, breakCheck] of [
     const run = await w.run({ storage });
     assert.equal(run.stoppedFor, undefined, JSON.stringify(run));
     assert.equal(run.skipped.broker_mail_unchecked, 1, JSON.stringify(run));
+    assert.equal(run.brokersUnchecked, 1, JSON.stringify(run));
     assert.equal(run.sentInitial, 1, JSON.stringify(run));
     assert.deepEqual(w.sentTo(), [OTHER]);
     // a keeps its prepared email, and goes once its claim lapses and the broker is checked.

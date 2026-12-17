@@ -39,6 +39,7 @@ function runMetadata(result, error) {
     skipped: codes(result?.skipped),
     failed: count(result?.failed),
     ambiguous: count(result?.ambiguous),
+    brokersUnchecked: count(result?.brokersUnchecked),
     ...(['provider_quota', 'not_ready', BROKER_MAIL_CHECK_FAILED].includes(result?.stoppedFor)
       ? { stoppedFor: result.stoppedFor } : {}),
     ...(Array.isArray(result?.notReadyReasons)

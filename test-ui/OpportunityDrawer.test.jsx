@@ -473,6 +473,17 @@ describe('Opportunity drawer', () => {
     expect(region.getByText(/Write to them yourself/)).toBeVisible();
   });
 
+  test('says a running campaign waits because the app can\'t check its broker\'s mail', () => {
+    const fixture = cimReleaseFixture();
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({
+      recipientAuthority: { ...fixture.recipientAuthority, address: '-jordan@example.test', searchable: false },
+    })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
+    expect(region.getByText("The app can't check this broker's mail")).toBeVisible();
+    expect(region.getByText(/Write to them yourself/)).toBeVisible();
+  });
+
   test('closes an open near-miss confirmation if a campaign turns out to own the listing', () => {
     const base = detailFixture();
     const detail = { ...base, opportunity: { ...base.opportunity, criteriaGroup: 'near-miss' } };
