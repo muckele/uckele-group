@@ -254,3 +254,112 @@ test('reading a very long text stays fast', () => {
   }
   assert.ok(performance.now() - started < 3000);
 });
+
+// Third scoring review, 2026-12-16: wording that slipped through or was wrongly held.
+test('the third review cases read as the owner wants', () => {
+  const cases = {
+    blocking: [
+      'Sales are lower than a year ago.',
+      'Profit is lower than three years ago.',
+      '2024 revenue was lower than the $2.6M posted in 2023.',
+      'Revenue is less than half of 2021 levels.',
+      'In line with the industry, revenue declined 8% in 2024.',
+      'Like many competitors, our revenue declined in 2024.',
+      'Sales dipped 15% last winter and have not recovered.',
+      'No debt, pending lawsuit.',
+      'Free of debt, open lawsuit.',
+      'Revenue has\ndeclined 20% since 2022.',
+      'The seller is not affiliated with ABC Inc. Litigation is pending with a former customer.',
+      'The seller has no plans to leave Ventura Blvd. A lawsuit is pending against the company.',
+      'Pending lawsuit: Yes',
+    ],
+    unclear: [
+      'Revenue: 2022 - $2.6M, 2023 - $2.3M, 2024 - $2.0M.',
+      'Gross revenue: $2.4M (2022), $2.1M (2023), $1.8M (2024).',
+      'Revenue\n2022: $2.6M\n2023: $2.3M\n2024: $2.0M',
+      'Annual Revenue\n• 2022: $2.6M\n• 2024: $2.0M',
+      'The business generated $610K of SDE in 2022 but only $455K in 2024.',
+      'The company generated $2.6M in revenue in 2022 and $2.1M in 2024.',
+      'SDE of $610K (2022) and $455K (2024).',
+      'Revenue: $2.4M (2023) / $2.1M (2024)',
+      'TTM revenue of $1.6M compares with $2.0M for calendar 2022.',
+      'Revenue vs. 2023: -9%.',
+      'YoY revenue change: -12%',
+      'Revenue growth: -8% (2024)',
+      'Revenue trend: Down',
+      'Revenue has not declined as much as the industry average.',
+      'Revenue has not recovered to its 2021 level.',
+      'Has not been subject to a lawsuit, though one former tech has threatened to sue.',
+      'The company has not been party to any lawsuits except one that is still pending.',
+      'Litigation: none, other than a small claims matter.',
+      'The company is a defendant in a breach of contract suit.',
+      'A wrongful death suit related to a 2022 vehicle accident is pending.',
+      'The business is named in a wrongful termination action brought by a former manager.',
+      'The company was served with a complaint by a homeowner in October.',
+      'There is a pending complaint against the company before the state contractors board.',
+      'The company is in mediation with a former subcontractor over a payment dispute.',
+      'A former dispatcher has an EEOC charge against the company that remains open.',
+      'The business is operating in the red.',
+      'EBITDA turned negative in 2024.',
+      'The company ran at a deficit last year.',
+      'Revenue was flat to down.',
+      'Revenue is 15% under 2023.',
+      'A buyer could restore profitability.',
+      'A buyer could turn things around.',
+      'A lender-directed sale.',
+      'Gross margins compressed from 42% to 31%.',
+      'Profit margin has narrowed to 9% from 16% in 2021.',
+      'Annual revenues have contracted by roughly a quarter since 2021.',
+      'The active customer count has fallen from 1,400 to 950 accounts.',
+      'The business needs a capital infusion to keep the doors open.',
+      'A recovery play for a buyer with field service experience.',
+      'Sales are running off pace from last year.',
+      'The owner is selling under pressure from the bank.',
+    ],
+    none: [
+      'The company has never filed for bankruptcy or been party to a lawsuit.',
+      'Neither the company nor the seller is a party to any pending litigation.',
+      'The seller is unaware of any pending or threatened litigation.',
+      'No claims or lawsuits have ever been filed against the company.',
+      'Lawsuits:\nNone',
+      'Pending lawsuits - none.',
+      'Lawsuits: Not aware of any.',
+      'Any pending litigation? No.',
+      'Pending Lawsuits\nNone',
+      'Pending Litigation\tNone',
+      'Litigation (pending or threatened): None.',
+      'Free and clear of:\n- Liens\n- Lawsuits\n- Back taxes',
+      'No\nlawsuits.',
+      'Revenue at Acme Inc. has declined 20%.'.replace('has declined 20%', 'has grown 20%'),
+      'Revenue: $2.1M (2023) vs. $2.5M (2024).',
+      'The business has never been part of a lawsuit.',
+      'Seller has never had to go to court.',
+      'The company has not been named in any lawsuit since 2015, when a wrongful termination claim was settled.',
+      'Revenue dips each January.',
+      'Sales team members declined to sign non-competes.',
+      '85% of revenue is contracted.',
+      'Specializes in court-ordered property cleanouts for receivers and trustees.',
+      'Maintenance contracts with HOA boards of trustees.',
+      'Files mechanics liens for subcontractors as part of its collections service.',
+      'Customer complaints have fallen every year.',
+    ],
+  };
+  for (const [want, list] of Object.entries(cases)) {
+    for (const text of list) {
+      const found = findRedFlags(text);
+      const got = found.blocking.length > 0 ? 'blocking' : found.unclear.length > 0 ? 'unclear' : 'none';
+      assert.equal(got, want, `${text} -> ${JSON.stringify(found)}`);
+    }
+  }
+});
+
+test('a clean label answer clears the keyword lists too', () => {
+  const { matches } = matchDealNarrative('Customer concentration: none, largest client under 5%.', {
+    customerConcentrationRiskKeywords: ['customer concentration'],
+  });
+  assert.deepEqual(matches.concentrationRisk, []);
+  const { matches: stated } = matchDealNarrative('Customer concentration: top client is 40% of revenue.', {
+    customerConcentrationRiskKeywords: ['customer concentration'],
+  });
+  assert.deepEqual(stated.concentrationRisk, ['customer concentration']);
+});

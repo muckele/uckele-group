@@ -53,11 +53,54 @@ test('the name never runs into the description', () => {
   assert.notEqual(result.group, 'auto');
 });
 
-test('a franchise in the flag or the name is removed, and a mention waits for the owner', () => {
+test('a franchise in the flag, the name or a plain statement is removed, and a mention waits for the owner', () => {
   assert.equal(imported({ Franchise: 'Yes - resale' }).group, 'below-review');
   assert.equal(imported({ Name: 'HVAC Franchise' }).group, 'below-review');
-  assert.equal(imported({ Description: `${strong} This is a resale of an existing franchise location.` }).group, 'review');
+  assert.equal(imported({ Description: `${strong} This is a resale of an existing franchise location.` }).group, 'below-review');
+  // "Independently owned and operated" is the standard franchise disclaimer, not a denial.
+  assert.equal(imported({ Description: `Franchise resale of a national HVAC brand. Each location is independently owned and operated. ${strong}` }).group, 'below-review');
+  assert.equal(imported({ Description: `${strong} The owner has considered franchising the model.` }).group, 'review');
   assert.equal(imported({ Description: `${strong} Independently owned, not a franchise.` }).group, 'auto');
+  assert.equal(imported({ Name: 'Non-Franchise HVAC Company' }).group, 'auto');
+  assert.equal(imported({ Name: 'Independent HVAC Company (Not a Franchise)' }).group, 'auto');
+  assert.equal(imported({ Franchise: '1 location' }).group, 'auto');
+});
+
+test('only a country known to be foreign fails the location', () => {
+  for (const country of ['U.S.', 'U.S.A.', 'US', 'United States', 'N/A', '-', 'Unknown', 'America']) {
+    assert.equal(imported({ Country: country }).group, 'auto', country);
+  }
+  assert.equal(imported({ Country: 'Canada' }).group, 'near-miss');
+});
+
+test('the years field reads the age first and a founding year second', () => {
+  const result = imported({ 'Years Established': '30 (current owner since 2023)' });
+  assert.equal(result.deal.yearsEstablished, 30);
+  assert.equal(result.group, 'auto');
+});
+
+test('HTML from a listing site reads as the text a person sees', () => {
+  for (const description of [
+    `${strong} The company hasn&rsquo;t been sued.`,
+    `${strong} The company hasn&#8217;t been sued in 25 years.`,
+    `${strong} There are no&#160;lawsuits pending.`,
+    `${strong}<table><tr><td>Pending Litigation</td><td>None</td></tr></table>`,
+    `${strong}<dl><dt>Lawsuits</dt><dd>None</dd></dl>`,
+  ]) {
+    assert.equal(imported({ Description: description }).group, 'auto', description);
+  }
+  const table = '<table><tr><th>Year</th><th>Revenue</th><th>SDE</th></tr>'
+    + '<tr><td>2022</td><td>$2.6M</td><td>$700K</td></tr><tr><td>2024</td><td>$2.0M</td><td>$520K</td></tr></table>';
+  assert.equal(imported({ Description: `${strong}${table}` }).group, 'review');
+  const across = '<table><tr><th>Metric</th><th>2022</th><th>2024</th></tr>'
+    + '<tr><td>Revenue</td><td>$2.6M</td><td>$2.0M</td></tr></table>';
+  assert.equal(imported({ Description: `${strong}${across}` }).group, 'review');
+});
+
+test('a hard-wrapped line is one sentence, and a new line in capitals is another', () => {
+  assert.equal(imported({ Description: `${strong}\nRevenue has\ndeclined 20% since 2022.` }).group, 'below-review');
+  assert.equal(imported({ Description: `${strong}\nRevenue was $2.8M in 2022 and\n$2.3M in 2024.` }).group, 'review');
+  assert.equal(imported({ Description: `${strong}\nNo\nlawsuits.` }).group, 'auto');
 });
 
 test('practices and shops are excluded, unless a trade names them as customers', () => {

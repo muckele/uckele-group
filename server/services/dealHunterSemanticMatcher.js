@@ -176,6 +176,11 @@ function denialReaches(text, { start, end }) {
   return false;
 }
 
+function answeredNo(text, { end }) {
+  return /^[^\S\n]*(?:\([^()\n]{0,40}\))?[^\S\n]*[:=-][^\S\n]*(?:none|no|n\/a|nil|0|zero|not aware of any|unaware of any|not applicable)(?![a-z0-9])/
+    .test(text.slice(end, end + 80));
+}
+
 // Reasons are checked most-specific first, so the recorded explanation is the
 // most informative one. "low customer concentration" reports the favorable
 // qualifier rather than the generic containment rule, even though both hold.
@@ -200,6 +205,9 @@ function suppressionReasonFor({ text, occurrence, polarity, containers }) {
   if (polarity === 'positive' && immediateNonPrefix(text, occurrence.start)) {
     return 'negated-positive';
   }
+
+  // "Customer concentration: none" answers the label with no.
+  if (polarity === 'risk' && answeredNo(text, occurrence)) return 'negated-risk';
 
   if (windowHasNegator(window) && (polarity === 'positive' || denialReaches(text, occurrence))) {
     return polarity === 'positive' ? 'negated-positive' : 'negated-risk';
@@ -313,7 +321,8 @@ export function matchDealNarrative(fullText, profile) {
       suppressed.push({ family, term: item.term, reason: item.reason });
     }
   }
-  const redFlags = findRedFlags(text);
+  // The reader normalizes the source text itself: lowercased text would look like one wrapped line.
+  const redFlags = findRedFlags(fullText);
   // A keyword and the red-flag reader can find the same words; count them once.
   matches.financialRisk.push(...redFlags.blocking.filter(
     (phrase) => !matches.financialRisk.some((term) => phrase.includes(term.toLowerCase())),

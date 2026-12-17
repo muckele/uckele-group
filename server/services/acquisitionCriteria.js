@@ -161,20 +161,21 @@ const canadianProvinces = Object.freeze({
 const provinceNames = new Set([...Object.values(canadianProvinces), 'NEWFOUNDLAND']);
 const foreignCountries = new Set([
   'CANADA', 'MEXICO', 'UK', 'UNITED KINGDOM', 'ENGLAND', 'SCOTLAND', 'WALES', 'IRELAND', 'AUSTRALIA',
-  'NEW ZEALAND', 'GERMANY', 'FRANCE', 'SPAIN', 'ITALY', 'NETHERLANDS', 'INDIA', 'PHILIPPINES',
-  'PUERTO RICO', 'COSTA RICA', 'DOMINICAN REPUBLIC', 'BAHAMAS', 'JAMAICA', 'BAJA CALIFORNIA', 'BAJA CALIFORNIA SUR',
+  'NEW ZEALAND', 'CAN', 'MEX', 'GBR', 'AUS', 'NZL', 'GERMANY', 'FRANCE', 'SPAIN', 'ITALY', 'NETHERLANDS', 'INDIA', 'PHILIPPINES',
+  'COSTA RICA', 'DOMINICAN REPUBLIC', 'BAHAMAS', 'JAMAICA', 'BAJA CALIFORNIA', 'BAJA CALIFORNIA SUR',
 ]);
-const usStateWords = (text) => Boolean(otherStateCode(text) || stateNameCodes[text] || trustedTargetStates.includes(text));
 
 /**
  * The place outside the United States a deal names, or ''. The country field decides when it
- * names a country that is not the US (a state code there, such as "CA", is read as a state). A
+ * names a known foreign country; anything else there ("U.S.", "N/A", or a state code such as
+ * "CA") is not read as foreign. A
  * province code counts after a comma ("Toronto, ON"); a province or country name counts as the
  * last part of the location ("Tijuana, Baja California, Mexico"), since Ontario, CA is a city.
  */
 export function foreignPlaceIn({ state, location, country } = {}) {
-  const countryText = String(country || '').trim().toUpperCase().replace(/\.$/, '');
-  if (countryText && !countryPattern.test(countryText) && !usStateWords(countryText)) return countryText;
+  // Only a country known to be foreign counts: "U.S.", "America", "N/A" or "-" are not.
+  const countryText = String(country || '').trim().toUpperCase();
+  if (foreignCountries.has(countryText) || foreignCountries.has(countryText.replace(/\./g, ''))) return countryText;
   const stateText = String(state || '').trim().toUpperCase();
   if (canadianProvinces[stateText] || provinceNames.has(stateText) || foreignCountries.has(stateText)) return stateText;
   const parts = String(location || '').split(/[,|/;()]/)

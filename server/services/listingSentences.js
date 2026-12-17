@@ -1,21 +1,34 @@
 // Reads listing text as sentences of words, and answers one question about a phrase in a
 // sentence: is it denied? Pure and synchronous, with bounded look-back, so time stays linear.
 
-/** Lower case, straight quotes, and one spelling for phrases written several ways. */
+/**
+ * Lower case, straight quotes, and one spelling for phrases written several ways. Give it the
+ * source text, not text it already normalized: it reads capital letters to tell a wrapped line
+ * from a new one.
+ */
 export function normalizeListingText(text) {
   return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    // A heading and its bullet points are one list: "Free and clear of:\n- Liens\n- Lawsuits".
+    .replace(/(^|\n)([^\s.!?;](?:[^\n.!?;]{0,58}[^\s.!?;:])?)[^\S\n]*:?[^\S\n]*\n((?:[^\S\n]*[-*•‣◦·][^\S\n]+[^\n]*(?:\n|$))+)/g,
+      (all, start, heading, items) => `${start}${heading}: ${items.split('\n').map((item) => item.replace(/^[^\S\n]*[-*•‣◦·][^\S\n]+/, '').trim()).filter(Boolean).join(', ')}\n`)
+    // A tab separates a label from its value: "Pending Litigation\tNone".
+    .replace(/[^\S\n]*\t+[^\S\n]*/g, ': ')
+    // "Litigation (pending or threatened): None" is a label too.
+    .replace(/\(([^()\n]{1,40})\)[^\S\n]*:/g, ' $1:')
+    // "ABC Inc. Litigation is pending" is two sentences; "Acme Inc. has" is one.
+    .replace(/\b(inc|co|corp|ltd|llc|etc|blvd|ave)\.(?=[^\S\n]+(\S))/gi, (all, word, next) => (/[A-Z]/.test(next) ? `${word}.\n` : all))
+    // A line that goes on with a lowercase word or a number is the same sentence, wrapped
+    // ("Revenue has\ndeclined"); a numbered or capitalized line is a new one.
+    .replace(/([^\n.!?;:])\n(?=[a-z]|\$?\d(?![\d,]*[.)](?:\s|$)))/g, '$1 ')
+    // A label runs into its answer: "Lawsuits:\nNone", and "Pending lawsuits\nNone".
+    .replace(/:\n/g, ': ')
+    .replace(/([^\n.!?;:])\n(?=(?:none|no|n\/a|nil|yes|not applicable|not aware of any)\.?[^\S\n]*(?:\n|$))/gi, '$1: ')
     .toLowerCase()
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[–—]/g, '-');
 }
 
-/**
- * The sentences of already normalized text, each a list of words:
- * { word, start, end, breakAfter }. `start`/`end` are offsets into the text, and `breakAfter`
- * is true when a comma, colon, bracket or dash separates the word from the next one, and
- * `colonAfter` when a colon does ("Lawsuits: none"). A dot inside a number ("$1.2M") or after a
- * common abbreviation ("vs.", "Inc.") does not end a sentence.
- */
 // Written with a dot, and almost never the end of a sentence in a listing.
 const abbreviations = new Set([
   'vs', 'approx', 'incl', 'est', 'inc', 'co', 'corp', 'ltd', 'llc', 'etc', 'e.g', 'i.e', 'u.s', 'u.s.a',
@@ -24,6 +37,15 @@ const abbreviations = new Set([
   'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
 ]);
 
+/**
+ * The sentences of already normalized text, each a list of words:
+ * { word, start, end, breakAfter }. `start`/`end` are offsets into the text, and `breakAfter`
+ * is true when a comma, colon, bracket or dash separates the word from the next one, and
+ * `colonAfter` when a colon or dash does ("Lawsuits: none"), `commaAfter` when a comma does,
+ * `questionAfter` when the word ends a question, `minus` when a number is negative, and
+ * `inParens` when the word opens a bracket ("$2.1M (2023)"). A dot inside a number ("$1.2M") or after a
+ * common abbreviation ("vs.", "Inc.") does not end a sentence.
+ */
 export function sentencesOf(text) {
   const sentences = [];
   let words = [];
@@ -31,6 +53,7 @@ export function sentencesOf(text) {
   for (const match of text.matchAll(pattern)) {
     const raw = match[0];
     if (/^[;!?•|\n\r]$/.test(raw)) {
+      if (raw === '?' && words.length > 0) words[words.length - 1].questionAfter = true;
       if (words.length > 0) sentences.push(words);
       words = [];
       continue;
@@ -43,11 +66,13 @@ export function sentencesOf(text) {
       const word = piece.replace(/^[^a-z0-9$]+|[^a-z0-9%]+$/g, '').replace(/'s$/, '');
       if (word === '') {
         if (words.length > 0 && /[-,:()]/.test(piece)) words[words.length - 1].breakAfter = true;
-        if (words.length > 0 && piece.includes(':')) words[words.length - 1].colonAfter = true;
+        if (words.length > 0 && /^[:-]+$/.test(piece)) words[words.length - 1].colonAfter = true;
+        if (words.length > 0 && piece.includes(',')) words[words.length - 1].commaAfter = true;
       } else {
         if (/^[([]/.test(piece) && words.length > 0) words[words.length - 1].breakAfter = true;
         words.push({ word, start, end: start + piece.length, breakAfter: /[,:)\]-][.'"]*$/.test(piece),
-          colonAfter: /:[.'"]*$/.test(piece) });
+          colonAfter: /:[.'"]*$/.test(piece), commaAfter: /,[.'")\]]*$/.test(piece),
+          minus: /^[(]?-\d/.test(piece), inParens: /^[([]/.test(piece) });
       }
       // "Revenue vs. last year" and "Acme Inc. has" go on.
       if (/\.[)'"\]]*$/.test(piece) && !abbreviations.has(word)) {
@@ -61,7 +86,7 @@ export function sentencesOf(text) {
 }
 
 const notWords = new Set([
-  'not', 'never', 'neither', 'cannot', "isn't", "aren't", "wasn't", "weren't", "doesn't", "don't",
+  'not', 'never', 'neither', 'unaware', 'cannot', "isn't", "aren't", "wasn't", "weren't", "doesn't", "don't",
   "didn't", "hasn't", "haven't", "hadn't", "won't", "can't", "wouldn't",
 ]);
 const noWords = new Set(['no', 'without', 'zero', 'lacks', 'lacking']);
@@ -86,7 +111,7 @@ const notGaps = new Set([
   'presently', 'ever', 'aware', 'of', 'party', 'parties', 'to', 'subject', 'involved', 'in', 'named',
   'facing', 'faced', 'under', 'threatened', 'with', 'filed', 'for', 'declared', 'experienced', 'seen',
   'saw', 'shown', 'suffered', 'reported', 'recorded', 'noticed', 'gone', 'through', 'into', 'entered',
-  'rely', 'relies', 'depend', 'depends', 'dependent', 'reliant', 'on', 'upon',
+  'rely', 'relies', 'depend', 'depends', 'dependent', 'reliant', 'on', 'upon', 'go', 'part',
 ]);
 // Problems a denied list may name: "free of liens, lawsuits and debt".
 const listNouns = new Set([
@@ -131,26 +156,44 @@ export function denialOf(words, start, end = start) {
   const between = [];
   let broken = false;
   let alternative = false;
+  // The words of the last list item before the phrase: in "no debt, pending lawsuit" the item
+  // is "pending lawsuit", a statement rather than a listed problem.
+  let item = null;
   for (let index = start - 1; index >= 0 && between.length <= 8; index -= 1) {
     const { word, breakAfter } = words[index];
-    if (breakAfter || word === 'and') broken = true;
+    if ((breakAfter || word === 'and') && !broken) {
+      broken = true;
+      item = [...between];
+    }
     if (turningWords.has(word)) return '';
     const ofPhrase = index > 0 && ofPhrases.has(`${words[index - 1].word} ${word}`);
+    // "Neither the company nor the seller is a party to any pending litigation."
+    if (word === 'nor' && words.slice(Math.max(0, index - 5), index).some((entry) => entry.word === 'neither')) {
+      const verb = between.findIndex((entry) => /^(?:is|are|was|were|has|have|had)$/.test(entry));
+      if (verb !== -1 && between.slice(0, verb + 1).every((entry) => notGaps.has(entry) || modifiers.has(entry) || listNouns.has(entry))) {
+        return 'denied';
+      }
+    }
     if (word === 'or' || word === 'nor') {
       alternative = true;
     } else if (notWords.has(word) || noWords.has(word) || ofPhrase) {
       if (word === 'not' && between.at(-1) === 'only') return '';
-      const listed = listNouns.has(words[end].word) && endsList(words, end)
-        && between.every((item) => listNouns.has(item) || modifiers.has(item) || /^(?:and|or|nor)$/.test(item));
+      const itemListed = !item || item.length === 0
+        || (item.some((entry) => /^(?:or|nor)$/.test(entry)) && item.every((entry) => modifiers.has(entry) || /^(?:or|nor)$/.test(entry)));
+      const listed = listNouns.has(words[end].word) && endsList(words, end) && itemListed
+        && between.every((entry) => listNouns.has(entry) || modifiers.has(entry) || /^(?:and|or|nor)$/.test(entry));
       if (broken) {
         if (listed) return 'denied';
-        const following = words.slice(end + 1, end + 6).some((item) => item.word === 'or' || item.word === 'nor');
+        const following = words.slice(end + 1, end + 6).some((entry) => entry.word === 'or' || entry.word === 'nor');
         return (alternative || following) && endsList(words, end) ? 'unclear' : '';
       }
-      if (between.some((item) => doubtWords.has(item))) return 'unclear';
-      if (between.some((item) => definiteWords.has(item))) return 'definite';
+      if (between.some((entry) => doubtWords.has(entry))) return 'unclear';
+      if (between.some((entry) => definiteWords.has(entry))) return 'definite';
       const gaps = notWords.has(word) ? notGaps : modifiers;
-      const close = between.every((item) => gaps.has(item) || modifiers.has(item));
+      // "Has never filed for bankruptcy or been party to a lawsuit" and "no claims or lawsuits"
+      // deny both.
+      const close = between.every((entry) => gaps.has(entry) || modifiers.has(entry)
+        || ((notWords.has(word) || listNouns.has(words[end].word)) && (listNouns.has(entry) || /^(?:or|nor)$/.test(entry))));
       if (close || (alternative && listed)) return 'denied';
       return between.length <= 6 ? 'unclear' : '';
     }

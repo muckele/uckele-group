@@ -309,6 +309,10 @@ const profile = {
   // company serving medical offices is a cleaning company. They count in the description only
   // when the name and industry do not name a specific trade.
   practiceAndShopKeywords: [
+    'coffee shop',
+    'coffee house',
+    'coffeehouse',
+    'bakery',
     'law firm',
     'law practice',
     'law office',
@@ -480,17 +484,47 @@ function normalizeText(value = '', maxLength = 5000) {
     .slice(0, maxLength);
 }
 
+const htmlEntities = Object.freeze({
+  nbsp: ' ', amp: '&', apos: "'", quot: '"', lt: '<', gt: '>', rsquo: "'", lsquo: "'", ldquo: '"',
+  rdquo: '"', ndash: '-', mdash: '-', hellip: '...', bull: '•', middot: '·', dollar: '$', percnt: '%',
+});
+const codePoint = (code, entity) => (code > 0 && code <= 0x10ffff ? String.fromCodePoint(code === 160 ? 32 : code) : entity);
+
 // Listing text keeps its line breaks, so a bullet list stays a list of separate statements.
 // HTML from listing pages becomes plain text: block tags end a line, other tags are dropped.
+const cellText = (html) => html.replace(/<[^<>]{0,200}>/g, ' ').replace(/\s+/g, ' ').trim();
+const tableYear = (text) => /^(?:fy\s?)?((?:19|20)\d{2})$/i.exec(text)?.[1] || '';
+
+/**
+ * A table of yearly figures as sentences, or null: "Year | Revenue | SDE" rows, or "Metric | 2022 |
+ * 2023" columns, become "Revenue $2.6M in 2022, SDE $700K in 2022."
+ */
+function yearTable(body) {
+  const rows = [...body.matchAll(/<tr\b[^<>]{0,200}>([\s\S]*?)<\/tr>/gi)]
+    .map((row) => [...row[1].matchAll(/<t[hd]\b[^<>]{0,200}>([\s\S]*?)<\/t[hd]>/gi)].map((cell) => cellText(cell[1])));
+  if (rows.length < 2 || rows[0].length < 2) return null;
+  const [header, ...rest] = rows;
+  const sentences = (pairs) => `\n${pairs.map((cells) => cells.join(', ')).join('.\n')}.\n`;
+  if (rest.every((row) => tableYear(row[0] || ''))) {
+    return sentences(rest.map((row) => row.slice(1).map((cell, at) => `${header[at + 1] || ''} ${cell} in ${tableYear(row[0])}`)));
+  }
+  if (header.slice(1).every((cell) => tableYear(cell))) {
+    return sentences(rest.map((row) => row.slice(1).map((cell, at) => `${row[0]} ${cell} in ${tableYear(header[at + 1] || '')}`)));
+  }
+  return null;
+}
+
 function normalizeMultilineText(value = '', maxLength = 5000) {
   if (Array.isArray(value) || (value && typeof value === 'object')) return normalizeText(value, maxLength);
   return String(value || '')
-    .replace(/<\/?(?:br|p|li|div|tr|h[1-6]|ul|ol|table)\b[^<>]{0,200}>/gi, '\n')
+    .replace(/<table\b[^<>]{0,200}>([\s\S]{0,20000}?)<\/table>/gi, (table, body) => yearTable(body) ?? table)
+    // A table or definition row reads as "label: value".
+    .replace(/<\/(?:td|th|dt)>\s*<(?:td|th|dd)\b[^<>]{0,200}>/gi, ': ')
+    .replace(/<\/?(?:br|p|li|div|tr|h[1-6]|ul|ol|table|dt|dd)\b[^<>]{0,200}>/gi, '\n')
     .replace(/<\/?[a-z][a-z0-9]*(?:\s[^<>]{0,200})?\/?>/gi, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
+    .replace(/&#(\d{1,7});/g, (entity, code) => codePoint(Number(code), entity))
+    .replace(/&#x([0-9a-f]{1,6});/gi, (entity, code) => codePoint(Number.parseInt(code, 16), entity))
+    .replace(/&([a-z]+);/gi, (entity, name) => htmlEntities[name.toLowerCase()] ?? entity)
     .replace(/\r\n?/g, '\n')
     .replace(/[^\S\n]+/g, ' ')
     .replace(/ ?\n[\s]*/g, '\n')
@@ -502,6 +536,9 @@ function normalizeMultilineText(value = '', maxLength = 5000) {
 function parseYearsEstablished(value, thisYear = new Date().getFullYear()) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   const text = normalizeText(value, 100).toLowerCase().replace(/,/g, '');
+  // "30 (current owner since 2023)" is 30 years; "3/1/2023" is a date.
+  const leading = /^\s*(\d+(?:\.\d+)?)(?![\d/.-])/.exec(text);
+  if (leading && Number(leading[1]) <= 250 && !/^\s*\d+(?:\.\d+)?\s*(?:months?|mos?)\b/.test(text)) return Number(leading[1]);
   const year = /(?:^|[^\d])(1[7-9]\d{2}|20\d{2})(?!\d)/.exec(text);
   if (year && Number(year[1]) <= thisYear) return Number(year[1]);
   const months = /(\d+(?:\.\d+)?)\s*(?:months?|mos?)\b/.exec(text);
@@ -893,7 +930,8 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
 
 // "Yes", and also "Yes - resale" or "Y (resale)".
 function isYes(value = '') {
-  return /^(?:yes|true|y|1)\b/i.test(normalizeText(value, 40));
+  // "Yes - resale" and "1" are yes; "1 location" is not.
+  return /^(?:(?:yes|true|y)\b|1$)/i.test(normalizeText(value, 40));
 }
 
 function isNo(value = '') {
@@ -959,30 +997,38 @@ function applyScoreCaps(score, caps, concerns) {
 // their text, unless each mention reads as a customer or a tool. Listings let through this way
 // are held back from automatic outreach.
 // A place name is not a category: "Diamond Bar" is a city, not a bar.
-function categoryText(deal) {
-  let text = String(deal.fullText || '');
+function withoutPlaces(text, deal) {
+  let result = String(text || '');
   for (const place of [deal.city, deal.county]) {
     const value = normalizeText(place, 120);
-    if (value) text = text.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' ');
+    if (value) result = result.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' ');
   }
-  return text;
+  return result;
+}
+
+function categoryText(deal) {
+  return withoutPlaces(deal.fullText, deal);
 }
 
 const franchiseWord = /(^|[^a-z])franchis(?:e|ed|ee|ees|es|ing|or)([^a-z]|$)/i;
-const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise|never (?:been )?a franchise|independent(?:ly)? (?:owned|operated))([^a-z]|$)/i;
+// "Independently owned and operated" is the standard franchise disclaimer, so it is not here.
+const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise|never (?:been )?a franchise|formerly a franchise|former franchise(?:e)?|no longer a franchise|left the franchise)([^a-z]|$)/i;
+const franchiseStated = /(^|[^a-z])(?:franchise (?:resale|location|unit|territory|agreement|system)|franchisee|resale of an? (?:existing )?franchise|royalt(?:y|ies) (?:fee|fees|to|of))([^a-z]|$)/i;
 
-/** 'named' when the flag or the name and industry say franchise, 'mentioned' for the text. */
+/** 'named' when the flag, the name and industry or a plain statement say franchise; 'mentioned' otherwise. */
 function franchiseEvidence(deal) {
-  if (isYes(deal.franchiseFlag) || franchiseWord.test(businessIdentityText(deal))) return 'named';
+  const identity = businessIdentityText(deal);
+  if (isYes(deal.franchiseFlag) || (franchiseWord.test(identity) && !notFranchise.test(identity))) return 'named';
   const text = categoryText(deal);
-  return franchiseWord.test(text) && !notFranchise.test(text) ? 'mentioned' : '';
+  if (notFranchise.test(text) || !franchiseWord.test(text)) return '';
+  return franchiseStated.test(text) ? 'named' : 'mentioned';
 }
 
 // A store or boutique in the name or industry is retail.
 const retailIdentityPattern = /(^|[^a-z])(store|stores|storefront|boutique)([^a-z]|$)/i;
 
 function excludedCategoryMatches(deal) {
-  const identity = businessIdentityText(deal);
+  const identity = withoutPlaces(businessIdentityText(deal), deal);
   const retail = retailIdentityPattern.exec(identity)?.[2]?.toLowerCase();
   const trade = namesSpecificTrade(deal);
   const named = [...containsAny(identity, [...profile.excludedKeywords, ...profile.practiceAndShopKeywords]),
