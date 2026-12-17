@@ -717,6 +717,24 @@ test('listMessagesFrom asks Gmail only for the given senders, each from its own 
   assertNoSecrets(messages);
 });
 
+test('listMessagesFrom asks for every form of a broker\'s address and keeps mail from any +tag of it', async (t) => {
+  const storage = openStorage(t);
+  const config = makeConfig();
+  await connect(storage, config);
+  const google = mailboxOf({
+    'm-plain': { headers: { From: 'bob@brokerage.com' }, internalDate: millis(at) },
+    'm-tagged': { headers: { From: 'Bob <Bob+Deals@Brokerage.com>' }, internalDate: millis(at) },
+    'm-other-tag': { headers: { From: 'bob+news@brokerage.com' }, internalDate: millis(at) },
+    'm-bobby': { headers: { From: 'bobby@brokerage.com' }, internalDate: millis(at) },
+  });
+  const { messages } = await provider({ storage, config, google }).listMessagesFrom({
+    senders: [{ address: 'Bob+Deals@brokerage.com', after: at, variants: ['Bob+Deals@brokerage.com'] }] });
+  assert.deepEqual(google.gmailCalls().filter((call) => call.url.searchParams.get('q'))
+    .map((call) => call.url.searchParams.get('q')),
+  [`from:(bob@brokerage.com OR bob+deals@brokerage.com) after:${Date.parse(at) / 1000 - 1}`]);
+  assert.deepEqual(messages.map((message) => message.id), ['m-plain', 'm-tagged', 'm-other-tag']);
+});
+
 test('listMessagesFrom never asks for the owner\'s own mail, nor for an address it cannot search safely', async (t) => {
   const storage = openStorage(t);
   const config = makeConfig();

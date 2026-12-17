@@ -567,6 +567,36 @@ test('broker contacts group every listing by address, the same from both adapter
   assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'assistant@firm.test' }), [assistant]);
 });
 
+test('broker contacts treat a +tag address as the same broker, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const suffix of ['a', 'b', 'c', 'd']) seedConversation(database, suffix);
+  const address = database.prepare('UPDATE deal_hunter_broker_conversations SET recipient_address = ? WHERE id = ?');
+  address.run('Jo+Deals@Firm.test', 'conversation-a');
+  address.run('jo@firm.test', 'conversation-b');
+  address.run('jo.x@firm.test', 'conversation-c');
+  address.run('joe+jo@firm.test', 'conversation-d');
+  // An answer recorded under the exact tagged address the app wrote to still belongs to the broker.
+  await storage.recordGmailReplyMessage({ gmailMessageId: 'm-tagged', gmailThreadId: 'gmail-x',
+    conversationId: 'conversation-c', classification: 'reply', fromFingerprint: hex('jo+deals@firm.test'),
+    messageAt: at, applied: true, now: later });
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => [contact.address, contact.variants,
+    contact.conversations.map(({ conversationId }) => conversationId)]), [
+    ['jo.x@firm.test', ['jo.x@firm.test'], ['conversation-c']],
+    ['jo@firm.test', ['jo+deals@firm.test', 'jo@firm.test'], ['conversation-a', 'conversation-b']],
+    ['joe@firm.test', ['joe+jo@firm.test', 'joe@firm.test'], ['conversation-d']]]);
+  const jo = all[1];
+  assert.deepEqual(jo.answers.map((item) => item.gmailMessageId), ['m-tagged']);
+  for (const asked of ['jo@firm.test', 'JO+other@firm.test', ' jo+deals@firm.test']) {
+    assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: asked }), [jo], asked);
+    assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: asked }), [jo], asked);
+  }
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+});
+
 test('the Supabase broker contact read pages past 1000 rows', async (t) => {
   const { storage, database } = openStorage(t);
   const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',

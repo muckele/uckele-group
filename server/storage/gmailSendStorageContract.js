@@ -359,7 +359,8 @@ export function normalizeGmailSentIdentityRow(row) {
 
 // What the app has sent to a broker and heard back, by address, across every listing. One read
 // answers three questions: has anything gone to this address today, has this broker answered,
-// and which campaigns must stop when they do. Addresses are compared trimmed and lowercased.
+// and which campaigns must stop when they do. Addresses are compared trimmed and lowercased, with
+// any +tag removed from the local part: bob+deals@firm.com and bob@firm.com are one broker.
 const OPEN_CAMPAIGN_STATES = new Set(['queued', 'waiting-on-eligibility', 'initial-pending',
   'active-follow-up', 'action-required', 'provider-ambiguous']);
 // Accepted, still at the provider, or with an unknown outcome: the broker may have this email.
@@ -367,7 +368,21 @@ export const POSSIBLY_SENT_TRANSMISSION_STATES = Object.freeze(['accepted', 'pro
 export const BROKER_ANSWER_CLASSIFICATIONS = Object.freeze(['reply', 'stop']);
 
 export function normalizeBrokerAddress(value) {
-  return String(value ?? '').trim().toLowerCase();
+  const address = String(value ?? '').trim().toLowerCase();
+  const at = address.lastIndexOf('@');
+  const plus = address.indexOf('+');
+  return plus > 0 && plus < at ? `${address.slice(0, plus)}${address.slice(at)}` : address;
+}
+
+/**
+ * The SQL LIKE pattern (backslash escapes) for every +tag form of a normalized broker address,
+ * or null when it has no local part: `bob@firm.com` gives `bob+%@firm.com`.
+ */
+export function brokerAddressTagPattern(address) {
+  const at = address.lastIndexOf('@');
+  if (at < 1) return null;
+  const escape = (text) => text.replace(/[\\%_]/g, '\\$&');
+  return `${escape(address.slice(0, at))}+%@${escape(address.slice(at + 1))}`;
 }
 
 /** `{ recipientAddress }` for one broker, or nothing for every broker the app has a conversation with. */
@@ -394,6 +409,8 @@ function byInstant(left, right, instantKey, idKey) {
  *   a second address the app has also emailed has answered for both;
  * - `responded`: a conversation or campaign to the address already ended because the broker
  *   answered, including one recorded before messages were logged.
+ * - `variants`: every exact form of the address the app wrote to, lowercased, with the address
+ *   itself, so a mailbox search can ask for each.
  * `replies` may hold rows of any classification. With `address` set, an address without any
  * conversation still gets a contact when a recorded answer came from it.
  */
@@ -404,8 +421,8 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
   const ofFingerprint = new Map();
   const contactFor = (address) => {
     if (!contacts.has(address)) {
-      const contact = { address, conversations: [], openCampaigns: [], sends: [], answers: [],
-        responded: false };
+      const contact = { address, variants: new Set([address]), conversations: [], openCampaigns: [],
+        sends: [], answers: [], responded: false };
       contacts.set(address, contact);
       ofFingerprint.set(sha256(address), contact);
     }
@@ -414,6 +431,10 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
   if (askedAddress !== null) contactFor(askedAddress);
   for (const row of conversations) {
     const contact = contactFor(normalizeBrokerAddress(row.recipient_address));
+    // A message recorded with the exact address the app wrote to is from this broker too.
+    const exact = String(row.recipient_address ?? '').trim().toLowerCase();
+    contact.variants.add(exact);
+    ofFingerprint.set(sha256(exact), contact);
     contact.conversations.push({ conversationId: row.id, gmailThreadId: row.gmail_thread_id ?? null,
       state: row.state });
     if (row.state === 'responded') contact.responded = true;
@@ -447,6 +468,7 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
     .filter((contact) => contact.conversations.length > 0 || contact.answers.length > 0);
   return known.map((contact) => ({
     ...contact,
+    variants: [...contact.variants].sort(),
     conversations: contact.conversations.sort((left, right) =>
       left.conversationId.localeCompare(right.conversationId)),
     openCampaigns: contact.openCampaigns.sort((left, right) =>

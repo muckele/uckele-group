@@ -35,7 +35,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { getConfig } from '../config.js';
-import { BROKER_ANSWER_CLASSIFICATIONS } from '../storage/gmailSendStorageContract.js';
+import { BROKER_ANSWER_CLASSIFICATIONS, normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 import { sha256 } from '../utils/security.js';
 import { cimRfcMessageId } from './cimMailProvider.js';
 import { createGmailCimProvider } from './gmailCimProvider.js';
@@ -323,7 +323,8 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
   async function readNewBrokerMail() {
     const contacts = await storage.listPursueBrokerContacts();
     const senders = contacts.filter((contact) => contact.sends.length > 0 && !brokerAnswered(contact))
-      .map((contact) => ({ address: contact.address, after: contact.sends[0].at }));
+      .map((contact) => ({ address: contact.address, after: contact.sends[0].at,
+        variants: contact.variants }));
     if (senders.length === 0) return;
     const found = await provider.listMessagesFrom({ senders, withBodyPrefix: true,
       recordedIds: (ids) => recordedIds(storage, ids) });
@@ -338,7 +339,7 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
       .map((contact) => [contact.address, contact.sends.at(-1).conversationId]));
     for (const message of [...found.messages].sort(oldestFirst)) {
       const conversationId = ofThread.get(message.threadId)
-        ?? lastEmailed.get(replyFromAddress(message.headers?.from));
+        ?? lastEmailed.get(normalizeBrokerAddress(replyFromAddress(message.headers?.from)));
       await recordAndApply(message, conversationId, { messageIds: [], providerMessageIds: [] },
         ofThread.has(message.threadId));
     }
@@ -355,7 +356,8 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
     const classification = classifyPursueCimReply({ message,
       connectedAddress: connection.email_address, knownMessageIds: known.messageIds,
       knownProviderMessageIds: known.providerMessageIds, signatureText });
-    const from = replyFromAddress(message.headers?.from);
+    // The sender as one broker: case and any +tag aside (normalizeBrokerAddress).
+    const from = normalizeBrokerAddress(replyFromAddress(message.headers?.from));
     const record = { gmailMessageId: message.id, gmailThreadId: message.threadId, conversationId,
       classification, fromFingerprint: from ? sha256(from) : null, messageAt: messageInstant(message) };
     const effectful = inThread ? Boolean(INBOUND_OUTCOME[classification])

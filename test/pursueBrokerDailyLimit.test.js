@@ -13,7 +13,6 @@ const MONDAY_0805 = '2030-10-28T15:05:00.000Z';
 const MONDAY_1600 = '2030-10-28T23:00:00.000Z';
 const TUESDAY_0800 = '2030-10-29T15:00:00.000Z';
 const TUESDAY_0805 = '2030-10-29T15:05:00.000Z';
-const WEDNESDAY_0800 = '2030-10-30T15:00:00.000Z';
 const WEDNESDAY_0805 = '2030-10-30T15:05:00.000Z';
 const THURSDAY_0820 = '2030-10-31T15:20:00.000Z';
 
@@ -78,6 +77,20 @@ test('initial + initial: two listings for one broker get one email a day, oldest
   const nextDay = await fixture.run();
   assert.equal(nextDay.sentInitial, 1, JSON.stringify(nextDay));
   assert.deepEqual(sentTo(fixture), ['campaign-b', 'campaign-a']);
+});
+
+test('a +tag form of the address is the same broker for the daily limit', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [
+    toBroker('a', MONDAY_0800, 'broker+deals@example.test'), toBroker('b', '2030-10-25T15:00:00.000Z')] });
+  const first = await fixture.run();
+  assert.equal(first.sentInitial, 1, JSON.stringify(first));
+  assert.equal(first.skipped.recipient_daily_limit, 1, JSON.stringify(first));
+  assert.deepEqual(sentTo(fixture), ['campaign-b']);
+  fixture.clock.set(TUESDAY_0805);
+  assert.equal((await fixture.run()).sentInitial, 1);
+  // Each listing's email goes to the exact address it was written for.
+  assert.deepEqual(fixture.mailProvider.sent.map((message) => message.to),
+    [BROKER, 'broker+deals@example.test']);
 });
 
 test('follow-up + follow-up: one goes out, the other the next weekday morning', async (t) => {

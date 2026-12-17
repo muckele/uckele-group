@@ -9,7 +9,7 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  groupBrokerContacts, normalizeBrokerAddress, validateBrokerContactLookup,
+  brokerAddressTagPattern, groupBrokerContacts, normalizeBrokerAddress, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_SIM_INTAKE_CONFLICTS,
@@ -4386,13 +4386,19 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
      */
     async listPursueBrokerContacts(command = {}) {
       const { recipientAddress } = validateBrokerContactLookup(command);
-      const conversations = (await collectPagedRows(() => {
+      const conversationRows = (pattern) => collectPagedRows(() => {
         const query = client.from('deal_hunter_broker_conversations')
           .select('id, recipient_address, gmail_thread_id, state').order('id', { ascending: true });
-        return recipientAddress === null ? query
-          : query.ilike('recipient_address', recipientAddress.replace(/[\\%_]/g, '\\$&'));
-      }, BROKER_CONTACT_ROWS)).filter((row) => recipientAddress === null
-        || normalizeBrokerAddress(row.recipient_address) === recipientAddress);
+        return pattern === null ? query : query.ilike('recipient_address', pattern);
+      }, BROKER_CONTACT_ROWS);
+      // The address itself, or any +tag form of it (normalizeBrokerAddress).
+      const conversations = recipientAddress === null ? await conversationRows(null)
+        : [...new Map([
+          ...await conversationRows(recipientAddress.replace(/[\\%_]/g, '\\$&')),
+          ...await conversationRows(brokerAddressTagPattern(recipientAddress) ?? recipientAddress),
+        ].map((row) => [row.id, row])).values()]
+          .filter((row) => normalizeBrokerAddress(row.recipient_address) === recipientAddress)
+          .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
       const ofConversations = async (table, columns) => {
         const rows = [];
         for (let index = 0; index < conversations.length; index += 100) {

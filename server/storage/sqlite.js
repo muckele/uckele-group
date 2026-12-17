@@ -49,7 +49,7 @@ import {
   validateGmailReplyMessage, validateGmailReplyMessageLookup, validateGmailSentIdentityLookup,
   validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  groupBrokerContacts, validateBrokerContactLookup,
+  brokerAddressTagPattern, groupBrokerContacts, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_CIM_DOCUMENT_TYPES,
@@ -11842,10 +11842,13 @@ ${cimCapacityConsumeTriggerSql}
       async listPursueBrokerContacts(command = {}) {
         const { recipientAddress } = validateBrokerContactLookup(command);
         return database.transaction(() => {
+          // The address itself, or any +tag form of it (normalizeBrokerAddress).
           const scope = recipientAddress === null ? ''
-            : ' WHERE lower(trim(v.recipient_address)) = @address';
+            : ` WHERE (lower(trim(v.recipient_address)) = @address
+              OR lower(trim(v.recipient_address)) LIKE @tagged ESCAPE '\\')`;
           const read = (sql) => (recipientAddress === null ? database.prepare(sql).all()
-            : database.prepare(sql).all({ address: recipientAddress }));
+            : database.prepare(sql).all({ address: recipientAddress,
+              tagged: brokerAddressTagPattern(recipientAddress) ?? recipientAddress }));
           return groupBrokerContacts({
             conversations: read(`SELECT v.id, v.recipient_address, v.gmail_thread_id, v.state
               FROM deal_hunter_broker_conversations v${scope}`),

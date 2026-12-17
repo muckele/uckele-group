@@ -153,6 +153,26 @@ test('an email in a new thread stops every listing of that broker', async (t) =>
   await nothingMoreTo(w);
 });
 
+test('a broker writing from the address without its +tag stops the listing emailed with the tag', async (t) => {
+  const w = await twoListingsSent(t, 'broker+deals@example.test');
+  w.writes('No longer available.', { from: BROKER });
+  const summary = await w.poll();
+  assert.equal(summary.stoppedElsewhere, 2, JSON.stringify(summary));
+  assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+    [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+  await nothingMoreTo(w);
+  assert.equal(w.sentTo().filter((to) => to === 'broker+deals@example.test').length, 1);
+});
+
+test('a broker writing from a +tag of the address stops every listing', async (t) => {
+  const w = await twoListingsSent(t);
+  w.writes('It is under LOI.', { from: 'Broker+Listings@example.test' });
+  const summary = await w.poll();
+  assert.equal(summary.stoppedElsewhere, 2, JSON.stringify(summary));
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+  await nothingMoreTo(w);
+});
+
 test('a reply with a changed subject starts a new Gmail thread and still answers its own listing', async (t) => {
   const w = await twoListingsSent(t);
   const ours = w.mailProvider.sent.find((message) => message.threadId === w.conversation('a').gmail_thread_id);
