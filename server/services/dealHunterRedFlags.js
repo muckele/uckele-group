@@ -218,8 +218,12 @@ function comparativeAfter(words, index) {
  * year", "which is normal for HVAC"; not "every crew lost hours" or "as they usually do not"),
  * `lasting` when it says the dip stayed ("have not recovered", "still down").
  */
+const timeOfYear = /^(?:jan|january|feb|february|apr|april|june?|july?|aug|august|sept?|september|oct|october|nov|november|dec|spring|fall|autumn|q[1-4]|quarter|quarters|quarterly|month|months|monthly|year-end|christmas|thanksgiving)\.?$/;
+
 function seasonOf(words) {
-  const cause = words.some((item) => /^(?:after|because|due|following|caused|ended|lost|left|cancelled|canceled|closed)$/.test(item.word));
+  // "Which is normal" excuses a dip only when the sentence names a time of year: "dipped in
+  // January, which is normal", not "dipped 12% in 2024, which is normal for a business between owners".
+  const timed = words.some((item) => seasonWords.has(item.word) || timeOfYear.test(item.word));
   const normal = words.some((item, at) => {
     const next = words[at + 1]?.word || '';
     const ends = item.breakAfter || at + 1 >= words.length;
@@ -228,10 +232,8 @@ function seasonOf(words) {
     // "As is typical for HVAC", "which is normal", "as usual"; not "our usual rebate program" or
     // "below normal".
     // Not "double what is normal" or "far more than is typical": those compare with the norm.
-    // Not "normal for our market after the rebate program ended": a cause is named.
-    if (/^(?:typical|usual|normal)$/.test(item.word) && cause) return false;
     if (/^(?:typical|usual|normal)$/.test(item.word)) {
-      return (ends || next === 'for') && /^(?:as|is|was|which|that)$/.test(words[at - 1]?.word || '')
+      return timed && (ends || next === 'for') && /^(?:as|is|was|which|that)$/.test(words[at - 1]?.word || '')
         && !words.slice(Math.max(0, at - 4), at).some((entry) => /^(?:what|than|double|twice|triple|more|less|deeper|steeper|sharper|bigger|larger|worse|below|above|beyond|outside|exceeds?|exceeded)$/.test(entry.word));
     }
     // "As it typically does"; not "normally 15% of sales".
@@ -337,6 +339,24 @@ function partialMonths(words, at) {
   return from !== -1 && to !== -1 && ((to - from + 12) % 12) + 1 < 12;
 }
 
+/**
+ * True when a partial month range labels the amount at words[index] ("2025 (Jan-Jun): $1.3M",
+ * "$1.3M (Jan-Jun)"), not a neighbour's: in "$2.1M in 2024, Jan-Jun 2025 $1.0M" the range is 2025's.
+ */
+function partialRangeOf(words, index) {
+  for (let at = Math.max(0, index - 4); at < Math.min(words.length, index + 5); at += 1) {
+    if (at === index || !partialMonths(words, at)) continue;
+    const [from, to] = at < index ? [at + 1, index] : [index, at];
+    let own = true;
+    for (let between = from; between < to && own; between += 1) {
+      if (between !== index && amountAt(words, between) !== null) own = false;
+      if (at > index && (words[between].commaAfter || (between > index && yearIn(words[between].word)))) own = false;
+    }
+    if (own) return true;
+  }
+  return false;
+}
+
 /** "Gross sales came in at $2.1M in 2023 versus $2.6M the year before." */
 function comparedAmounts(words, report) {
   for (let index = 1; index < words.length - 1; index += 1) {
@@ -414,8 +434,8 @@ function yearlyAmounts(words, heading = '') {
     const amount = amountAt(words, index);
     if (amount === null) continue;
     const year = yearOf(words, index);
-    if (year === null || words.slice(Math.max(0, index - 4), index + 5)
-      .some((item, at) => notActual.has(item.word) || partialMonths(words, Math.max(0, index - 4) + at))) continue;
+    if (year === null || partialRangeOf(words, index) || words.slice(Math.max(0, index - 4), index + 5)
+      .some((item) => notActual.has(item.word))) continue;
     let family = '';
     for (let at = index - 1; at >= Math.max(0, index - 12) && !family; at -= 1) family = familyAt(words, at);
     for (let at = index + 1; at < Math.min(words.length, index + 4) && !family; at += 1) family = familyAt(words, at);
