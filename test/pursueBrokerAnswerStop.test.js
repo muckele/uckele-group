@@ -257,8 +257,8 @@ for (const [name, body, headers] of [
   // R4: Exchange marks its out-of-office as auto-generated; the subject says what it is.
   ['an out-of-office marked auto-generated', 'I am out of the office until Monday.',
     { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' }],
-  ['an Exchange out-of-office', 'I am away until Monday.',
-    { subject: 'Away: Acme Plumbing', autoSubmitted: 'auto-generated', xAutoResponseSuppress: 'All',
+  ['an Outlook out-of-office', 'I am away until Monday.',
+    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated', xAutoResponseSuppress: 'All',
       xMsExchangeInboxRulesLoop: 'broker@example.test' }],
   ['an out-of-office with only the Exchange organization header', 'I am away until Monday.',
     { subject: 'Away: Acme Plumbing', xMsExchangeAutoResponse: 'true' }],
@@ -274,6 +274,26 @@ for (const [name, body, headers] of [
       JSON.stringify(summary));
     assert.deepEqual(['a', 'b', 'c'].map((suffix) => w.campaign(suffix).state),
       ['active-follow-up', 'active-follow-up', 'active-follow-up']);
+  });
+}
+
+// A missed reply is worse than a false stop: what a person may have typed always counts.
+for (const [name, body, headers] of [
+  ['a reply whose subject only looks like an out-of-office', 'Back Monday, but here is the CIM.',
+    { subject: 'OOO until Monday' }],
+  ['a reply carrying only Outlook\'s X-Auto-Response-Suppress', 'Sending the CIM now.',
+    { subject: 'Re: Acme Plumbing', xAutoResponseSuppress: 'All' }],
+  ['an Exchange inbox-rule email', 'Please sign the attached NDA.',
+    { subject: 'NDA attached', xMsExchangeInboxRulesLoop: 'broker@example.test' }],
+]) {
+  test(`${name} from the broker's own address stops every listing`, async (t) => {
+    const w = await twoListingsSent(t);
+    w.writes(body, headers);
+    const summary = await w.poll();
+    assert.equal(summary.stoppedElsewhere, 2, JSON.stringify(summary));
+    assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+      [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+    assert.equal(w.campaign('c').state, 'active-follow-up');
   });
 }
 

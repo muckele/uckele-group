@@ -93,20 +93,26 @@ test('an automatic email from a broker\'s own address is their reply; only an ou
     autoSubmitted: 'auto-generated' } }), { fromBroker: true }), 'bounce');
 });
 
-test('out-of-office replies and read receipts are never a broker\'s reply, whatever else marks them', () => {
+test('out-of-office replies and read receipts are never a broker\'s reply', () => {
   const outOfOffice = [
-    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' },
-    { subject: 'Auto: Acme Plumbing' },
-    { subject: 'AutoReply: Acme Plumbing' },
-    { subject: 'Auto-Reply: Acme Plumbing' },
-    { subject: 'Out of Office: back Monday' },
-    { subject: 'Out of the office' },
-    { subject: 'OOO until 11/4', precedence: 'bulk' },
-    { xAutoResponseSuppress: 'All', autoSubmitted: 'auto-generated' },
-    { xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    // Marks that alone mean an automatic reply.
+    { autoSubmitted: 'Auto-Replied; vacation' },
+    { xAutoreply: 'yes' },
+    { xAutorespond: 'Out of office' },
+    { precedence: 'auto_reply' },
     { xMsExchangeAutoResponse: 'true' },
-    { subject: 'Read: Acme Plumbing' },
     { contentType: 'multipart/report; report-type=disposition-notification; boundary="b"' },
+    // An out-of-office or read-receipt subject, with an automatic marker.
+    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' },
+    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated', xAutoResponseSuppress: 'All',
+      xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    { subject: 'Auto: Acme Plumbing', xAutoResponseSuppress: 'All' },
+    { subject: 'AutoReply: Acme Plumbing', xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    { subject: 'Auto-Reply: Acme Plumbing', precedence: 'bulk' },
+    { subject: 'Out of Office: back Monday', precedence: 'junk' },
+    { subject: 'Out of the office', precedence: 'list' },
+    { subject: 'OOO until 11/4', autoSubmitted: 'auto-notified' },
+    { subject: 'Read: Acme Plumbing', autoSubmitted: 'auto-generated' },
   ];
   for (const headers of outOfOffice) {
     for (const fromBroker of [true, false]) {
@@ -114,10 +120,32 @@ test('out-of-office replies and read receipts are never a broker\'s reply, whate
         'auto-reply', JSON.stringify({ headers, fromBroker }));
     }
   }
-  // A subject that only mentions those words later is the broker's own.
+});
+
+test('a subject or an Outlook header alone never hides a reply a person may have typed', () => {
+  for (const headers of [
+    // An out-of-office or read-receipt subject with no automatic marker.
+    { subject: 'OOO until Monday' },
+    { subject: 'Automatic reply: Acme Plumbing' },
+    { subject: 'Read: Acme Plumbing', autoSubmitted: 'no' },
+    // Outlook's and Exchange's automatic markers, without an out-of-office subject.
+    { subject: 'Re: Acme Plumbing', xAutoResponseSuppress: 'All' },
+    { subject: 'NDA attached', xMsExchangeInboxRulesLoop: 'broker@example.test' },
+  ]) {
+    for (const fromBroker of [true, false]) {
+      assert.equal(classify(message({ headers }), { fromBroker }), 'reply', JSON.stringify({ headers, fromBroker }));
+    }
+  }
+  // Automatic mail from the broker's own address is their reply; from anyone else it is not.
+  const inboxRule = { subject: 'Thanks for your inquiry', autoSubmitted: 'auto-generated',
+    xMsExchangeInboxRulesLoop: 'broker@example.test' };
+  assert.equal(classify(message({ headers: inboxRule }), { fromBroker: true }), 'reply');
+  assert.equal(classify(message({ headers: inboxRule }), { fromBroker: false }), 'auto-reply');
+  // A subject that only mentions those words later is the broker's own, whatever marks it.
   for (const subject of ['Re: Automatic reply settings', 'Ready: NDA attached', 'Oooh, good timing',
     'Autumn listings', 'Re: Out of Office']) {
-    assert.equal(classify(message({ headers: { subject } })), 'reply', subject);
+    assert.equal(classify(message({ headers: { subject, xAutoResponseSuppress: 'All' } }), { fromBroker: true }),
+      'reply', subject);
   }
 });
 
