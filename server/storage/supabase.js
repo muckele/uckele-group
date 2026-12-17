@@ -4393,7 +4393,6 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
           : query.ilike('recipient_address', recipientAddress.replace(/[\\%_]/g, '\\$&'));
       }, BROKER_CONTACT_ROWS)).filter((row) => recipientAddress === null
         || normalizeBrokerAddress(row.recipient_address) === recipientAddress);
-      if (conversations.length === 0) return [];
       const ofConversations = async (table, columns) => {
         const rows = [];
         for (let index = 0; index < conversations.length; index += 100) {
@@ -4413,6 +4412,7 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         replies: await collectPagedRows(() => client.from('deal_hunter_gmail_reply_messages').select('*')
           .in('classification', ['reply', 'stop']).order('gmail_message_id', { ascending: true }),
         BROKER_CONTACT_ROWS),
+        address: recipientAddress,
       });
     },
 

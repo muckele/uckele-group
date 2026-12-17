@@ -394,22 +394,26 @@ function byInstant(left, right, instantKey, idKey) {
  *   a second address the app has also emailed has answered for both;
  * - `responded`: a conversation or campaign to the address already ended because the broker
  *   answered, including one recorded before messages were logged.
- * `replies` may hold rows of any classification.
+ * `replies` may hold rows of any classification. With `address` set, an address without any
+ * conversation still gets a contact when a recorded answer came from it.
  */
 export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
-  replies = [] }) {
+  replies = [], address: askedAddress = null }) {
   const contacts = new Map();
   const ofConversation = new Map();
   const ofFingerprint = new Map();
-  for (const row of conversations) {
-    const address = normalizeBrokerAddress(row.recipient_address);
+  const contactFor = (address) => {
     if (!contacts.has(address)) {
       const contact = { address, conversations: [], openCampaigns: [], sends: [], answers: [],
         responded: false };
       contacts.set(address, contact);
       ofFingerprint.set(sha256(address), contact);
     }
-    const contact = contacts.get(address);
+    return contacts.get(address);
+  };
+  if (askedAddress !== null) contactFor(askedAddress);
+  for (const row of conversations) {
+    const contact = contactFor(normalizeBrokerAddress(row.recipient_address));
     contact.conversations.push({ conversationId: row.id, gmailThreadId: row.gmail_thread_id ?? null,
       state: row.state });
     if (row.state === 'responded') contact.responded = true;
@@ -439,7 +443,9 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
       if (contact) contact.answers.push(answer);
     }
   }
-  return [...contacts.values()].map((contact) => ({
+  const known = [...contacts.values()]
+    .filter((contact) => contact.conversations.length > 0 || contact.answers.length > 0);
+  return known.map((contact) => ({
     ...contact,
     conversations: contact.conversations.sort((left, right) =>
       left.conversationId.localeCompare(right.conversationId)),

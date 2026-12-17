@@ -44,6 +44,10 @@ export function stoppedCampaignPresentation(cimRelease) {
     return { kind: 'Campaign stopped', title: 'You replied in the Gmail thread',
       detail: 'The campaign stopped because you took over the conversation. Continue in Gmail.' };
   }
+  if (reason === 'broker_replied_elsewhere') {
+    return { kind: 'Campaign stopped', title: 'This broker has already emailed you',
+      detail: 'They wrote about another listing or in a separate email, so the app stopped emailing them about every listing. Continue in Gmail.' };
+  }
   if (reason === 'recipient_suppressed') {
     return { kind: 'Campaign stopped', title: 'The broker address is suppressed',
       detail: 'No more email goes to this address from here.' };

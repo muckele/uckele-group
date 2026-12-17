@@ -556,10 +556,15 @@ test('broker contacts group every listing by address, the same from both adapter
   assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: ' JO_lee@firm.test ' }), [jo]);
   assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
   await assert.rejects(storage.listPursueBrokerContacts({ recipientAddress: '' }), /Invalid recipientAddress/);
+  // Someone who answered in another broker's thread is known by address before we ever email them.
+  const [assistant] = await storage.listPursueBrokerContacts({ recipientAddress: 'Assistant@firm.test' });
+  assert.deepEqual([assistant.address, assistant.conversations, assistant.answers.map((item) => item.gmailMessageId)],
+    ['assistant@firm.test', [], ['m-reply']]);
 
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
   assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'JO_lee@firm.test' }), [jo]);
   assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'assistant@firm.test' }), [assistant]);
 });
 
 test('the Supabase broker contact read pages past 1000 rows', async (t) => {

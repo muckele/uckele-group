@@ -102,6 +102,11 @@ export function pursueNextActionPresentation({ brokerMaterials = {}, cimRelease 
       title: 'Review the durable CIM campaign status',
       detail: 'The campaign owns this opportunity. Use its persisted status and stop controls; do not start a duplicate manual request.' };
   }
+  if (cimRelease?.enrollment?.state === 'action-required'
+    && cimRelease.enrollment.reasonCode === 'broker_already_replied') {
+    return { kind: 'Next action', title: 'This broker has already emailed you',
+      detail: "The app won't email them, so no campaign was started for this listing. Write to them yourself." };
+  }
   if (!cimRelease && pursueCimReleaseAvailable) {
     return { kind: 'Waiting reason', title: 'Wait for durable CIM status',
       detail: 'Durable release state is still loading; no campaign ownership claim is made.' };

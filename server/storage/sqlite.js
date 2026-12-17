@@ -11860,6 +11860,7 @@ ${cimCapacityConsumeTriggerSql}
             // Broker answers are few; the grouping matches them by conversation and by sender.
             replies: database.prepare(`SELECT * FROM deal_hunter_gmail_reply_messages
               WHERE classification IN ('reply', 'stop')`).all(),
+            address: recipientAddress,
           });
         })();
       },

@@ -9,6 +9,7 @@ import {
 import { ensureDealHunterSubmissionForCim } from './dealHunter.js';
 import { validateIanaTimezone } from './opportunityTimezone.js';
 import { appendDerivedOpportunityTimezoneRevision } from './opportunityTimezoneRevision.js';
+import { BROKER_ALREADY_REPLIED, brokerAnswered, readBrokerContact } from './pursueBrokerContact.js';
 import { CONTACT_POLICY_VERSION, contactPolicyDigest } from './pursueCimContactPolicy.js';
 import { TERMINAL_CAMPAIGN_STATES } from './pursueCimCampaignSummary.js';
 
@@ -206,6 +207,10 @@ export async function orchestratePursuitEnrollment({ storage, opportunityId, enr
           const recipient = choice.selected;
           const suppression = await storage.getActiveEmailSuppression(recipient.email);
           if (suppression) reason = 'recipient_suppressed';
+          // Once a broker has emailed the owner, no listing of theirs gets automated email.
+          else if (brokerAnswered(await readBrokerContact(storage, recipient.email))) {
+            reason = BROKER_ALREADY_REPLIED;
+          }
           const derivation = await deriveTimezoneFromState({ storage, opportunityId,
             authority, now: at.toISOString() });
           const envelope = await storage.readPursuitEnrollmentAuthority({ opportunityId,
