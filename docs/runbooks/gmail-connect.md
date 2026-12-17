@@ -408,9 +408,11 @@ and contact your engineer. Don't go on to step 6.
     provider accepted, or another email the app logged as sent to them. Email from before all of
     those doesn't count.
   - An automatic email from the broker's own address counts as them writing: an NDA their system
-    sends, or their newsletter. An out-of-office or vacation reply that says so in its headers,
-    and a delivery failure (bounce), don't stop their other listings. An out-of-office Gmail
-    can't tell from a normal email does.
+    sends, or their newsletter. An out-of-office or vacation reply, a read receipt and a delivery
+    failure (bounce) never do. The app knows an out-of-office by its headers (including Outlook's
+    and Exchange's) or a subject starting "Automatic reply:", "Auto:", "Autoreply", "Auto-reply",
+    "Out of Office", "Out of the office" or "OOO"; a read receipt by its report type or a subject
+    starting "Read:". An out-of-office with none of these marks does stop them.
   - `bob+deals@firm.com` and `bob@firm.com` are the same broker, for the one-a-day limit and for
     stopping. Emails still go to the exact address on the listing.
   - If they answer with a stop word ("stop", "remove me"), their address is also suppressed for
@@ -422,7 +424,8 @@ and contact your engineer. Don't go on to step 6.
 - **An address the app can't search for isn't emailed.** Gmail can't search for a few unusual
   addresses (one that starts with `-`, or contains `{` or `}`). **Request SIM** on such a listing
   starts nothing and says: "The app can't check your inbox for mail from this broker's address,
-  so it won't email them. Write to them yourself."
+  so it won't email them. Write to them yourself." A campaign to such an address that was already
+  running shows **The app can't check this broker's mail** and sends nothing.
 - **The app checks before it sends.** Besides the check every 5 minutes, the sender looks for new
   broker email itself whenever something is due, and again for that one broker right before each
   email goes out.
@@ -430,7 +433,10 @@ and contact your engineer. Don't go on to step 6.
     then says "Couldn't check your inbox, so nothing was sent.", and the next run, 15 minutes
     later, tries again.
   - If only one broker's email can't be searched or read, only that broker's emails wait; the
-    others go out. That broker is tried again in the next run.
+    others go out. That broker is tried again in the next run. **Last runs** says "Couldn't check
+    your inbox for N brokers, so they weren't emailed."
+  - A broker with many emails waiting (for example, one a day across many listings) doesn't hold
+    up other brokers' emails.
 - The first check after installing this release looks back to that start for each broker with a
   campaign running, so campaigns to brokers who already wrote to you stop then. One thing it
   doesn't look back for: a reply from a colleague's address in the thread of a listing that had
