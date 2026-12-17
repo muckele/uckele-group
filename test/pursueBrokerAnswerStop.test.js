@@ -252,6 +252,30 @@ test('an automatic email from the broker\'s own address, like an NDA from their 
   assert.equal(w.campaign('c').state, 'active-follow-up');
 });
 
+for (const [name, body, headers] of [
+  // R4: Exchange marks its out-of-office as auto-generated; the subject says what it is.
+  ['an out-of-office marked auto-generated', 'I am out of the office until Monday.',
+    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' }],
+  ['an Exchange out-of-office', 'I am away until Monday.',
+    { subject: 'Away: Acme Plumbing', autoSubmitted: 'auto-generated', xAutoResponseSuppress: 'All',
+      xMsExchangeInboxRulesLoop: 'broker@example.test' }],
+  ['an out-of-office with only the Exchange organization header', 'I am away until Monday.',
+    { subject: 'Away: Acme Plumbing', xMsExchangeAutoResponse: 'true' }],
+  // R8: a read receipt.
+  ['a read receipt', 'Your message was read.',
+    { subject: 'Read: Acme Plumbing', contentType: 'multipart/report; report-type=disposition-notification; boundary=x' }],
+]) {
+  test(`${name} from the broker's own address stops nothing`, async (t) => {
+    const w = await twoListingsSent(t);
+    w.writes(body, headers);
+    const summary = await w.poll();
+    assert.deepEqual([summary.autoReplies, summary.responded, summary.stoppedElsewhere], [1, 0, 0],
+      JSON.stringify(summary));
+    assert.deepEqual(['a', 'b', 'c'].map((suffix) => w.campaign(suffix).state),
+      ['active-follow-up', 'active-follow-up', 'active-follow-up']);
+  });
+}
+
 test('in a listing\'s thread, an automatic email from the broker answers that listing; one from their e-sign service does not', async (t) => {
   const w = await twoListingsSent(t);
   w.replyTo('a', 'Envelope sent.', { from: 'dse@esign.example.test', autoSubmitted: 'auto-generated' });

@@ -3,10 +3,9 @@
 //   ours        its Message-ID is one of our transmissions (or its Gmail id is a stored send)
 //   owner       From is the connected mailbox, and it is not a transmission
 //   bounce      a mailer-daemon sender, or multipart/report; report-type=delivery-status
-//   auto-reply  an out-of-office or vacation reply: Auto-Submitted auto-replied, X-Autoreply,
-//               X-Autorespond, or Precedence auto_reply; and, unless it comes from a broker's
-//               own address, any other automatic mail: Auto-Submitted other than "no",
-//               Precedence bulk / junk
+//   auto-reply  an out-of-office or vacation reply, or a read receipt (isOutOfOffice): never a
+//               broker's reply; and, unless it comes from a broker's own address, any other
+//               automatic mail: Auto-Submitted other than "no", Precedence bulk / junk
 //   reply       automatic mail from a broker's own address (an NDA their system sends, their
 //               newsletter), never read for stop words: the broker wrote
 //   stop        a stop word as a whole word in the first 4096 characters of the text part
@@ -49,20 +48,37 @@ export function normalizeRfcMessageId(value) {
   return inner ? `<${inner}>` : '';
 }
 
-function isBounce(from, contentType) {
-  if (from.split('@')[0] === 'mailer-daemon') return true;
+/** The report-type of a multipart/report, or ''. */
+function reportType(contentType) {
   const type = headerText(contentType).toLowerCase();
-  if (!/^multipart\/report\s*(?:;|$)/.test(type)) return false;
-  const reportType = type.match(/(?:^|;)\s*report-type\s*=\s*"?([^";\s]+)"?/);
-  return reportType?.[1] === 'delivery-status';
+  if (!/^multipart\/report\s*(?:;|$)/.test(type)) return '';
+  return type.match(/(?:^|;)\s*report-type\s*=\s*"?([^";\s]+)"?/)?.[1] ?? '';
 }
 
-/** An out-of-office or vacation reply (RFC 3834 auto-replied, or a vendor's own header). */
+function isBounce(from, contentType) {
+  if (from.split('@')[0] === 'mailer-daemon') return true;
+  return reportType(contentType) === 'delivery-status';
+}
+
+// The start of an out-of-office reply's or a read receipt's subject, as Outlook, Exchange, Gmail
+// and common vacation responders write it.
+const OUT_OF_OFFICE_SUBJECT = /^\s*(?:automatic\s+reply\s*:|auto\s*:|auto[-\s]?reply|out\s+of\s+(?:the\s+)?office|ooo(?![\p{L}\p{N}])|read\s*:)/iu;
+
+/**
+ * An out-of-office or vacation reply, or a read receipt: RFC 3834 auto-replied, a vendor's own
+ * header (X-Autoreply, X-Autorespond, Precedence auto_reply, Outlook's X-Auto-Response-Suppress,
+ * Exchange's inbox-rule and AutoResponse headers), a disposition-notification report, or a
+ * subject that says so. Exchange marks its out-of-office as auto-generated, so these are read
+ * before any other automatic mail.
+ */
 function isOutOfOffice(headers) {
   const autoSubmitted = headerText(headers.autoSubmitted).toLowerCase();
   if (/^auto-replied\s*(?:;|$)/.test(autoSubmitted)) return true;
-  if (headerText(headers.xAutoreply) || headerText(headers.xAutorespond)) return true;
-  return headerText(headers.precedence).toLowerCase() === 'auto_reply';
+  if (['xAutoreply', 'xAutorespond', 'xAutoResponseSuppress', 'xMsExchangeInboxRulesLoop',
+    'xMsExchangeAutoResponse'].some((key) => headerText(headers[key]))) return true;
+  if (headerText(headers.precedence).toLowerCase() === 'auto_reply') return true;
+  if (reportType(headers.contentType) === 'disposition-notification') return true;
+  return OUT_OF_OFFICE_SUBJECT.test(headerText(headers.subject));
 }
 
 /** Any other automatic mail: generated or notified by a system, or bulk. */

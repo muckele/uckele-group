@@ -34,7 +34,9 @@ import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
  * @property {string[]} labelIds e.g. `SENT`, `INBOX`
  * @property {{ from: string|null, messageId: string|null, inReplyTo: string|null,
  *   references: string|null, autoSubmitted: string|null, xAutoreply: string|null,
- *   xAutorespond: string|null, precedence: string|null, contentType: string|null }} headers
+ *   xAutorespond: string|null, precedence: string|null, contentType: string|null,
+ *   subject: string|null, xAutoResponseSuppress: string|null,
+ *   xMsExchangeInboxRulesLoop: string|null, xMsExchangeAutoResponse: string|null }} headers
  * @property {string|null} [bodyPrefix] first 4096 chars of the text/plain part (null when there is
  *   none); present only when the caller passed `withBodyPrefix: true`. For classification only:
  *   never store it.
@@ -85,6 +87,15 @@ export const CIM_THREAD_MESSAGE_HEADERS = Object.freeze({
   xAutorespond: 'X-Autorespond',
   precedence: 'Precedence',
   contentType: 'Content-Type',
+  subject: 'Subject',
+  xAutoResponseSuppress: 'X-Auto-Response-Suppress',
+  xMsExchangeInboxRulesLoop: 'X-MS-Exchange-Inbox-Rules-Loop',
+});
+// Headers known only by the start of their name (Exchange's X-MS-Exchange-Organization-AutoResponse*
+// family). The first one present gives the value; a provider reads them from the full message,
+// so they are present only with `withBodyPrefix`.
+export const CIM_THREAD_MESSAGE_HEADER_PREFIXES = Object.freeze({
+  xMsExchangeAutoResponse: 'X-MS-Exchange-Organization-AutoResponse',
 });
 export const CIM_BODY_PREFIX_CHARS = 4096;
 

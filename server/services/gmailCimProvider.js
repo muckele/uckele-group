@@ -4,6 +4,7 @@
 import {
   CIM_BODY_PREFIX_CHARS,
   CIM_THREAD_MESSAGE_HEADERS,
+  CIM_THREAD_MESSAGE_HEADER_PREFIXES,
   cimMessageSenders,
   cimRfcMessageId,
   cimSendResult,
@@ -120,10 +121,22 @@ function plainTextData(part) {
   return null;
 }
 
-function normalizeMessage(raw, bodyPrefix) {
+/** The value of the first header whose name starts with `prefix` (any case), or null. */
+function headerWithPrefix(headers, prefix) {
+  const wanted = prefix.toLowerCase();
+  const match = (Array.isArray(headers) ? headers : [])
+    .find((header) => String(header?.name ?? '').toLowerCase().startsWith(wanted));
+  return typeof match?.value === 'string' ? match.value : null;
+}
+
+/** `fullHeaders`: every header of the message, from its full read (metadata names only some). */
+function normalizeMessage(raw, bodyPrefix, fullHeaders = raw?.payload?.headers) {
   const headers = {};
   for (const [key, name] of Object.entries(CIM_THREAD_MESSAGE_HEADERS)) {
     headers[key] = headerValue(raw?.payload?.headers, name);
+  }
+  for (const [key, prefix] of Object.entries(CIM_THREAD_MESSAGE_HEADER_PREFIXES)) {
+    headers[key] = headerWithPrefix(fullHeaders, prefix);
   }
   const message = {
     id: raw.id,
@@ -177,7 +190,7 @@ export function createGmailCimProvider({ storage, config, fetcher = defaultFetch
     const data = plainTextData(full.body.payload);
     const prefix = data === null ? null
       : Buffer.from(data, 'base64url').toString('utf8').slice(0, CIM_BODY_PREFIX_CHARS);
-    return normalizeMessage(raw, prefix);
+    return normalizeMessage(raw, prefix, full.body.payload?.headers);
   }
 
   /** Checkpoint missing or expired: read the new checkpoint first, then every wanted thread. */

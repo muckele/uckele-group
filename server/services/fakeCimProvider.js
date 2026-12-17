@@ -5,6 +5,7 @@ import {
   CIM_BODY_PREFIX_CHARS,
   CIM_SEND_OUTCOMES,
   CIM_THREAD_MESSAGE_HEADERS,
+  CIM_THREAD_MESSAGE_HEADER_PREFIXES,
   cimMessageSenders,
   cimRfcMessageId,
   cimSendResult,
@@ -65,7 +66,8 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
   function addToMailbox(message) {
     historyCounter += 1;
     const headers = {};
-    for (const key of Object.keys(CIM_THREAD_MESSAGE_HEADERS)) headers[key] = message.headers?.[key] ?? null;
+    for (const key of [...Object.keys(CIM_THREAD_MESSAGE_HEADERS),
+      ...Object.keys(CIM_THREAD_MESSAGE_HEADER_PREFIXES)]) headers[key] = message.headers?.[key] ?? null;
     const stored = {
       id: message.id,
       threadId: message.threadId,

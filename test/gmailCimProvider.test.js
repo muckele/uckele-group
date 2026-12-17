@@ -19,7 +19,8 @@ const CLIENT_SECRET = 'client-secret-value';
 const SECRETS = [REFRESH_TOKEN, ACCESS_TOKEN, CLIENT_SECRET];
 const at = '2026-11-03T15:00:00.000Z';
 const METADATA_HEADERS = ['From', 'Message-ID', 'In-Reply-To', 'References', 'Auto-Submitted',
-  'X-Autoreply', 'X-Autorespond', 'Precedence', 'Content-Type'];
+  'X-Autoreply', 'X-Autorespond', 'Precedence', 'Content-Type', 'Subject', 'X-Auto-Response-Suppress',
+  'X-MS-Exchange-Inbox-Rules-Loop'];
 
 function makeConfig(overrides = {}) {
   return {
@@ -365,7 +366,8 @@ test('listThreadChanges reads history filtered to threads with metadata headers,
     if (pathname === '/gmail/v1/users/me/messages/m-reply') {
       if (searchParams.get('format') === 'full') {
         return json(200, gmailMessage('m-reply', 'thread-a', {}, { payload: { mimeType: 'multipart/alternative',
-          headers: [], parts: [
+          // Only the full message carries every header, Exchange's AutoResponse family included.
+          headers: [{ name: 'X-MS-Exchange-Organization-AutoResponseSuppress', value: 'All' }], parts: [
             { mimeType: 'text/html', body: { data: Buffer.from('<p>html</p>').toString('base64url') } },
             { mimeType: 'text/plain', body: { data: Buffer.from(longBody).toString('base64url') } },
           ] } }));
@@ -392,7 +394,8 @@ test('listThreadChanges reads history filtered to threads with metadata headers,
         from: 'Broker Bob <bob@brokerage.com>', messageId: '<reply-1@brokerage.com>',
         inReplyTo: '<tx-initial-1@domain.com>', references: '<tx-initial-1@domain.com>',
         autoSubmitted: null, xAutoreply: null, xAutorespond: null, precedence: 'bulk',
-        contentType: 'text/plain; charset=UTF-8',
+        contentType: 'text/plain; charset=UTF-8', subject: null, xAutoResponseSuppress: null,
+        xMsExchangeInboxRulesLoop: null, xMsExchangeAutoResponse: null,
       },
     }],
   });
@@ -411,6 +414,7 @@ test('listThreadChanges reads history filtered to threads with metadata headers,
   assert.equal(withBody.messages[0].bodyPrefix, longBody.slice(0, 4096));
   assert.equal(withBody.messages[0].bodyPrefix.length, 4096);
   assert.equal(withBody.messages[0].headers.messageId, '<reply-1@brokerage.com>');
+  assert.equal(withBody.messages[0].headers.xMsExchangeAutoResponse, 'All');
 });
 
 test('history 404 sets checkpointExpired', async (t) => {

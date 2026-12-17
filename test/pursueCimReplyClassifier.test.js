@@ -47,9 +47,10 @@ test('mailer-daemon or a delivery-status report is a bounce', () => {
     contentType: 'multipart/report; report-type="delivery-status"; boundary="b1"' } })), 'bounce');
   assert.equal(classify(message({ headers: { from: 'postmaster@example.test',
     contentType: 'Multipart/Report; Report-Type=Delivery-Status' } })), 'bounce');
-  // A disposition (read receipt) report is not a bounce.
+  // A disposition (read receipt) report is not a bounce; nor is it a reply (it is read as an
+  // automatic reply).
   assert.equal(classify(message({ headers: { from: 'postmaster@example.test',
-    contentType: 'multipart/report; report-type=disposition-notification' } })), 'reply');
+    contentType: 'multipart/report; report-type=disposition-notification' } })), 'auto-reply');
   // A bounce outranks auto-reply headers.
   assert.equal(classify(message({ headers: { from: 'mailer-daemon@example.test',
     autoSubmitted: 'auto-replied' } })), 'bounce');
@@ -90,6 +91,34 @@ test('an automatic email from a broker\'s own address is their reply; only an ou
   // Nor is a delivery failure, from the broker's address or not.
   assert.equal(classify(message({ headers: { contentType: 'multipart/report; report-type=delivery-status',
     autoSubmitted: 'auto-generated' } }), { fromBroker: true }), 'bounce');
+});
+
+test('out-of-office replies and read receipts are never a broker\'s reply, whatever else marks them', () => {
+  const outOfOffice = [
+    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' },
+    { subject: 'Auto: Acme Plumbing' },
+    { subject: 'AutoReply: Acme Plumbing' },
+    { subject: 'Auto-Reply: Acme Plumbing' },
+    { subject: 'Out of Office: back Monday' },
+    { subject: 'Out of the office' },
+    { subject: 'OOO until 11/4', precedence: 'bulk' },
+    { xAutoResponseSuppress: 'All', autoSubmitted: 'auto-generated' },
+    { xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    { xMsExchangeAutoResponse: 'true' },
+    { subject: 'Read: Acme Plumbing' },
+    { contentType: 'multipart/report; report-type=disposition-notification; boundary="b"' },
+  ];
+  for (const headers of outOfOffice) {
+    for (const fromBroker of [true, false]) {
+      assert.equal(classify(message({ headers, bodyPrefix: 'Please stop by later.' }), { fromBroker }),
+        'auto-reply', JSON.stringify({ headers, fromBroker }));
+    }
+  }
+  // A subject that only mentions those words later is the broker's own.
+  for (const subject of ['Re: Automatic reply settings', 'Ready: NDA attached', 'Oooh, good timing',
+    'Autumn listings', 'Re: Out of Office']) {
+    assert.equal(classify(message({ headers: { subject } })), 'reply', subject);
+  }
 });
 
 test('stop words match whole words case-insensitively only within 4096 chars', () => {
