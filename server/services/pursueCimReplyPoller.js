@@ -400,6 +400,7 @@ function emptySummary() {
  */
 function messageRecorder({ storage, connection, now, summary }) {
   let signatureText;
+  let brokerAddresses;
   const count = (classification) => {
     if (COUNTER[classification]) summary[COUNTER[classification]] += 1;
   };
@@ -445,11 +446,15 @@ function messageRecorder({ storage, connection, now, summary }) {
   async function recordAndApply(message, conversationId, known, inThread = true) {
     // Lines of our own Gmail signature in a reply are not the broker's words.
     signatureText ??= (await readPursueEmailSignature(storage))?.text ?? '';
+    // The sender as one broker: case and any +tag aside (normalizeBrokerAddress). Automatic mail
+    // from a broker's own address is the broker writing (classifyPursueCimReply).
+    const from = normalizeBrokerAddress(replyFromAddress(message.headers?.from));
+    brokerAddresses ??= new Set((await storage.listPursueBrokerContacts())
+      .filter((contact) => contact.conversations.length > 0).map((contact) => contact.address));
     const classification = classifyPursueCimReply({ message,
       connectedAddress: connection.email_address, knownMessageIds: known.messageIds,
-      knownProviderMessageIds: known.providerMessageIds, signatureText });
-    // The sender as one broker: case and any +tag aside (normalizeBrokerAddress).
-    const from = normalizeBrokerAddress(replyFromAddress(message.headers?.from));
+      knownProviderMessageIds: known.providerMessageIds, signatureText,
+      fromBroker: brokerAddresses.has(from) });
     const record = { gmailMessageId: message.id, gmailThreadId: message.threadId, conversationId,
       classification, fromFingerprint: from ? sha256(from) : null, messageAt: messageInstant(message) };
     const effectful = inThread ? Boolean(INBOUND_OUTCOME[classification])

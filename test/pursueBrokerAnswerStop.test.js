@@ -242,6 +242,28 @@ test('after the owner takes over one listing, a reply in its thread from anyone 
   await nothingMoreTo(w);
 });
 
+test('an automatic email from the broker\'s own address, like an NDA from their system, stops every listing', async (t) => {
+  const w = await twoListingsSent(t);
+  w.writes('Please sign the attached NDA.', { autoSubmitted: 'auto-generated' });
+  const summary = await w.poll();
+  assert.equal(summary.stoppedElsewhere, 2, JSON.stringify(summary));
+  assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+    [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+  assert.equal(w.campaign('c').state, 'active-follow-up');
+});
+
+test('in a listing\'s thread, an automatic email from the broker answers that listing; one from their e-sign service does not', async (t) => {
+  const w = await twoListingsSent(t);
+  w.replyTo('a', 'Envelope sent.', { from: 'dse@esign.example.test', autoSubmitted: 'auto-generated' });
+  assert.equal((await w.poll()).autoReplies, 1);
+  assert.equal(w.campaign('a').state, 'active-follow-up');
+  w.replyTo('a', 'Your NDA is attached.', { autoSubmitted: 'auto-generated' });
+  const summary = await w.poll();
+  assert.deepEqual([summary.responded, summary.stoppedElsewhere], [1, 1], JSON.stringify(summary));
+  assert.deepEqual(w.ended('a'), ['responded', 'reply_received']);
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+});
+
 test('mail from someone we never emailed is neither asked for nor recorded', async (t) => {
   const w = await twoListingsSent(t);
   w.writes('Hello.', { from: 'friend@elsewhere.test' });
@@ -459,7 +481,7 @@ for (const [name, breakCheck] of [
   ['cannot search this broker\'s mail', (w) => w.mailProvider.failSenderCheckFor(BROKER)],
   ['cannot reach the mailbox', (w) => w.mailProvider.failSenderCheckNext()],
 ]) {
-  test(`when the check right before authorization ${name}, only that broker\'s email waits`, async (t) => {
+  test(`when the check right before authorization ${name}, only that broker's email waits`, async (t) => {
     // a (BROKER) is due first, then c (another broker).
     const w = await world(t, [listing('a', '2030-10-28T14:59:00.000Z'), listing('c', MONDAY_0800, OTHER)]);
     const storage = intercepting(w.storage, 'prepareCimTransmission', (call) => {
@@ -555,9 +577,10 @@ test('a broker who answered before messages were logged stays answered', async (
   assert.equal((await w.run()).sentInitial, 1);
   // An older reply, applied without a message record and before other listings were stopped.
   w.replyTo('a');
-  // (The poll's first read of the contacts, for the threads to watch, works; the later ones fail.)
-  await assert.rejects(w.poll({ storage: intercepting(w.storage, 'listPursueBrokerContacts',
-    (call) => { if (call > 1) throw new Error('synthetic read failure'); }) }));
+  // (Reading the contacts fails once the reply is applied.)
+  await assert.rejects(w.poll({ storage: intercepting(w.storage, 'listPursueBrokerContacts', () => {
+    if (w.campaign('a').state === 'responded') throw new Error('synthetic read failure');
+  }) }));
   w.database.prepare('DELETE FROM deal_hunter_gmail_reply_messages').run();
   const [contact] = await w.storage.listPursueBrokerContacts({ recipientAddress: BROKER });
   assert.deepEqual([contact.responded, contact.answers.length, contact.openCampaigns.length], [true, 0, 1]);

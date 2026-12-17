@@ -74,6 +74,24 @@ test('each auto-reply header marks an auto-reply', () => {
   }
 });
 
+test('an automatic email from a broker\'s own address is their reply; only an out-of-office is not', () => {
+  // The broker's system sends an NDA, or their newsletter goes out marked as bulk mail: the broker
+  // wrote. It is never read as an opt-out, whatever its footer says.
+  for (const headers of [{ autoSubmitted: 'auto-generated' }, { autoSubmitted: 'auto-notified' },
+    { precedence: 'bulk' }, { precedence: 'Junk' }]) {
+    assert.equal(classify(message({ headers, bodyPrefix: 'Sign here. To unsubscribe, click below.' }),
+      { fromBroker: true }), 'reply', JSON.stringify(headers));
+  }
+  // An out-of-office or vacation reply is not.
+  for (const headers of [{ autoSubmitted: 'auto-replied' }, { autoSubmitted: 'Auto-Replied; vacation' },
+    { xAutoreply: 'yes' }, { xAutorespond: 'Out of office' }, { precedence: 'auto_reply' }]) {
+    assert.equal(classify(message({ headers }), { fromBroker: true }), 'auto-reply', JSON.stringify(headers));
+  }
+  // Nor is a delivery failure, from the broker's address or not.
+  assert.equal(classify(message({ headers: { contentType: 'multipart/report; report-type=delivery-status',
+    autoSubmitted: 'auto-generated' } }), { fromBroker: true }), 'bounce');
+});
+
 test('stop words match whole words case-insensitively only within 4096 chars', () => {
   for (const body of ['STOP', 'Please stop.', 'please Unsubscribe me', 'Remove   me from this list',
     'remove\nme', 'Do not contact me again', 'DO NOT CONTACT', '"stop"', 'stop!']) {
