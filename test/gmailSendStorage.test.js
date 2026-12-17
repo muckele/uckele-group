@@ -466,8 +466,12 @@ function postgrestOver(database, reads = []) {
     let columns = '*';
     const query = {
       select(list) { columns = list; return query; },
-      // A JSON array column holding every one of `items`.
-      contains(column, items) {
+      // A jsonb column holding every one of the items in `json`. Like PostgREST, only JSON text
+      // works: an array is sent as cs.{a,b}, which a jsonb column rejects.
+      contains(column, json) {
+        assert.equal(typeof json, 'string', 'contains on a jsonb column takes JSON text, not an array');
+        const items = JSON.parse(json);
+        assert.ok(Array.isArray(items), 'contains on a JSON array column takes a JSON array');
         for (const item of items) {
           // (Postgres holds only valid JSON; text that isn't contains nothing.)
           where.push(`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${column}) THEN ${column} ELSE '[]' END)

@@ -4434,7 +4434,9 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
             .select('id, direction, channel, delivery_state, to_addresses, occurred_at')
             .eq('direction', 'outbound').eq('channel', 'email')
             .in('delivery_state', [...SENT_COMMUNICATION_STATES]).order('id', { ascending: true });
-          return form === null ? query : query.contains('to_addresses', [form]);
+          // to_addresses is jsonb: PostgREST needs JSON text (cs.["a@b.c"]). An array would be sent
+          // as cs.{a@b.c}, which Postgres rejects as invalid JSON.
+          return form === null ? query : query.contains('to_addresses', JSON.stringify([form]));
         }, BROKER_CONTACT_ROWS);
         if (recipientAddress === null) return rows(null);
         const forms = [...new Set([recipientAddress, ...conversations.map((row) => row.recipient_address),

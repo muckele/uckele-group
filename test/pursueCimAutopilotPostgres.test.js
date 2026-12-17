@@ -1699,6 +1699,8 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
           'pursue_cim_withdraw_capability_activation_v1',
           'pursue_cim_claim_due_touch_v1',
           'pursue_cim_list_due_initial_touches_v1',
+          'pursue_cim_list_due_initial_touches_v2',
+          'pursue_cim_list_due_followup_touches_v2',
           'pursue_cim_resolve_inbound_v1',
           'pursue_cim_append_ambiguous_reply_review_v1',
           'pursue_cim_read_projection_v1',
@@ -1728,6 +1730,12 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
           return { data: JSON.parse(psql(container, database, `set role service_role;
             select public.pursue_cim_list_due_initial_touches_v1(
               '${payload.p_now}'::timestamptz, ${payload.p_limit});`)), error: null };
+        }
+        if (name === 'pursue_cim_list_due_initial_touches_v2' || name === 'pursue_cim_list_due_followup_touches_v2') {
+          return { data: JSON.parse(psql(container, database, `set role service_role;
+            select public.${name}(
+              '${payload.p_now}'::timestamptz, ${payload.p_limit},
+              '${payload.p_after_due_at}'::timestamptz, '${payload.p_after_touch_id.replaceAll("'", "''")}');`)), error: null };
         }
         if (name === 'pursue_cim_read_operations_snapshot_v1') {
           return { data: JSON.parse(psql(container, database, `set role service_role;
