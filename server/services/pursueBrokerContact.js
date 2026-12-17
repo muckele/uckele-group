@@ -4,10 +4,19 @@
 //   - once a broker has emailed the owner, nothing automated is sent to that address again.
 // Both are read from durable records at the moment they matter (storage.listPursueBrokerContacts),
 // so a restart, a replay or an email sent from another listing never gets past them.
+import { createHash } from 'node:crypto';
+
 import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 
 // The sender's skip code for an email that waits for another day.
 export const BROKER_DAILY_LIMIT = 'recipient_daily_limit';
+// Nothing automated goes to a broker who has emailed the owner: the sender's skip code, and the
+// reason a new listing's enrollment is refused.
+export const BROKER_ALREADY_REPLIED = 'broker_already_replied';
+export const BROKER_ALREADY_REPLIED_MESSAGE = 'This broker has already emailed you, so the app '
+  + "won't email them. Write to them yourself.";
+// Why a campaign stopped when its broker answered about another listing, or in a new email.
+export const BROKER_REPLIED_ELSEWHERE = 'broker_replied_elsewhere';
 
 /** YYYY-MM-DD of an instant in an IANA timezone. */
 function localDate(at, timezone) {
@@ -23,17 +32,74 @@ function emailedOnDateOf(contact, at, timezone) {
   return (contact?.sends ?? []).some((send) => localDate(send.at, timezone) === today);
 }
 
-/**
- * Why nothing automated may go to `address` right now, or null. Throws when the records cannot
- * be read, so the caller never sends on a guess.
- */
-export async function readBrokerSendHold({ storage, address, at, timezone } = {}) {
+/** True once the broker has emailed the owner: a recorded reply or stop, or an answered listing. */
+export function brokerAnswered(contact) {
+  return Boolean(contact) && (contact.answers.length > 0 || contact.responded === true);
+}
+
+/** The contact for one address, or null when the app knows nothing about it. */
+export async function readBrokerContact(storage, address) {
   const recipientAddress = normalizeBrokerAddress(address);
-  if (!recipientAddress || !timezone || typeof storage?.listPursueBrokerContacts !== 'function') {
+  if (!recipientAddress || typeof storage?.listPursueBrokerContacts !== 'function') {
     const error = new Error('broker_contact_unavailable');
     error.code = 'broker_contact_unavailable';
     throw error;
   }
   const [contact] = await storage.listPursueBrokerContacts({ recipientAddress });
-  return emailedOnDateOf(contact, at, timezone) ? BROKER_DAILY_LIMIT : null;
+  return contact ?? null;
+}
+
+/**
+ * Why nothing automated may go to `address` right now, or null. Throws when the records cannot
+ * be read, so the caller never sends on a guess.
+ */
+export async function readBrokerSendHold({ storage, address, at, timezone } = {}) {
+  const contact = await readBrokerContact(storage, address);
+  if (brokerAnswered(contact)) return BROKER_ALREADY_REPLIED;
+  // Without a timezone the day is unknown, so the email waits.
+  return !timezone || emailedOnDateOf(contact, at, timezone) ? BROKER_DAILY_LIMIT : null;
+}
+
+/**
+ * Stops every open campaign of every broker who has emailed the owner, except a listing they
+ * answered in its own thread: that one becomes `responded` through the inbound path, at once or
+ * as soon as its ambiguous email is settled. Each stop goes through the ordinary terminal event,
+ * which cancels scheduled touches and emails prepared but never authorized. The event id derives
+ * from the campaign and the evidence, so running this again changes nothing; a campaign that
+ * moved meanwhile is stopped by the next run. Returns how many campaigns it stopped.
+ */
+export async function stopAnsweredBrokerCampaigns({ storage, now, actor } = {}) {
+  let stopped = 0;
+  for (const contact of await storage.listPursueBrokerContacts()) {
+    if (!brokerAnswered(contact)) continue;
+    const threads = new Map(contact.conversations
+      .map((conversation) => [conversation.conversationId, conversation.gmailThreadId]));
+    const answeredInThread = new Set(contact.answers
+      .filter((answer) => threads.has(answer.conversationId)
+        && threads.get(answer.conversationId) === answer.gmailThreadId)
+      .map((answer) => answer.conversationId));
+    const answer = contact.answers[0] ?? null;
+    const evidenceId = answer ? `gmail-message:${answer.gmailMessageId}`
+      : `conversation:${contact.conversations.find(({ state }) => state === 'responded')
+        ?.conversationId ?? contact.conversations[0].conversationId}`;
+    for (const campaign of contact.openCampaigns) {
+      if (answeredInThread.has(campaign.conversationId)) continue;
+      const evidence = JSON.stringify(['pursue-broker-replied-elsewhere-v1', campaign.campaignId,
+        evidenceId]);
+      const digest = createHash('sha256').update(evidence).digest('hex');
+      try {
+        const result = await storage.appendCimTerminalEvent({
+          eventId: digest, scope: 'campaign', scopeId: campaign.campaignId,
+          expectedRevision: campaign.terminalRevision, expectedRowVersion: campaign.rowVersion,
+          nextState: 'stopped', reasonCode: BROKER_REPLIED_ELSEWHERE,
+          evidenceType: 'gmail-broker-answer', evidenceId: evidenceId.slice(0, 240),
+          metadataDigest: digest, actor, source: 'pursue-broker-contact',
+          observedAt: answer?.messageAt ?? now, now });
+        if (result?.applied) stopped += 1;
+      } catch {
+        // One campaign never keeps the others running, and the sender refuses this broker anyway.
+      }
+    }
+  }
+  return stopped;
 }

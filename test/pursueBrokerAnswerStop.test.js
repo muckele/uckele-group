@@ -1,0 +1,373 @@
+// The owner's rule: once a broker emails him, whatever it says, nothing automated goes to that
+// broker again, on any listing. Real SQLite under a controlled clock; only the Gmail mailbox is
+// the fake provider. The owner's whole loop, Request SIM included, is in the end-to-end
+// scenarios (test/fixtures/pursueCimEndToEndFixture.js).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { runPursueCimReplyPoll } from '../server/services/pursueCimReplyPoller.js';
+import { createSenderFixture } from './fixtures/pursueCimSenderFixture.js';
+import { BROKER, SENDER } from './fixtures/pursueCimGmailGateFixture.js';
+
+const MONDAY_0800 = '2030-10-28T15:00:00.000Z';
+const MONDAY_0805 = '2030-10-28T15:05:00.000Z';
+const MONDAY_1000 = '2030-10-28T17:00:00.000Z';
+const TUESDAY_0800 = '2030-10-29T15:00:00.000Z';
+const TUESDAY_0805 = '2030-10-29T15:05:00.000Z';
+const TUESDAY_1000 = '2030-10-29T17:00:00.000Z';
+const WEDNESDAY_0805 = '2030-10-30T15:05:00.000Z';
+const THURSDAY_0820 = '2030-10-31T15:20:00.000Z';
+const FRIDAY_0820 = '2030-11-01T15:20:00.000Z';
+const OTHER = 'sam@otherbrokerage.test';
+
+const local = (iso) => new Date(Date.parse(iso) - 7 * 60 * 60_000).toISOString().slice(0, 19);
+const listing = (suffix, dueAt, broker = BROKER) => ({ suffix, dueAt, dueLocal: local(dueAt), broker });
+
+async function world(t, campaigns, { start = MONDAY_0805 } = {}) {
+  const fixture = await createSenderFixture(t, { start, campaigns });
+  const { database, mailProvider, clock, storage } = fixture;
+  const conversation = (suffix) =>
+    fixture.row('deal_hunter_broker_conversations', fixture.campaigns[suffix].conversationId);
+  const campaign = (suffix) => fixture.row('deal_hunter_cim_campaigns', fixture.campaigns[suffix].campaignId);
+  const headers = (from, extra = {}) => ({ from: `Jordan Lee <${from}>`,
+    contentType: 'text/plain; charset=UTF-8', ...extra });
+  return { ...fixture, conversation, campaign,
+    ended: (suffix) => [campaign(suffix).state, campaign(suffix).reason_code],
+    touchStates: (suffix) => fixture.touches(fixture.campaigns[suffix].campaignId)
+      .map((touch) => [touch.kind, touch.state]),
+    replyRows: () => database.prepare(`SELECT * FROM deal_hunter_gmail_reply_messages
+      WHERE classification <> 'ours' ORDER BY message_at, gmail_message_id`).all(),
+    terminalEvents: () => fixture.count('deal_hunter_cim_terminal_events'),
+    sentTo: () => mailProvider.sent.map(({ to }) => to),
+    /** The broker answers in a listing's own Gmail thread. */
+    replyTo(suffix, bodyPrefix = 'Happy to share.', { from = BROKER, ...extra } = {}) {
+      const thread = conversation(suffix).gmail_thread_id;
+      const ours = mailProvider.sent.find((message) => message.threadId === thread);
+      return mailProvider.injectReply(thread, { internalDate: clock.peek().toISOString(), bodyPrefix,
+        headers: headers(from, { inReplyTo: ours.rfcMessageId, references: ours.rfcMessageId, ...extra }) });
+    },
+    /** The broker starts a new email to the owner. */
+    writes(bodyPrefix = 'Calling you about this.', { from = BROKER, at, listMail, ...extra } = {}) {
+      return mailProvider.injectNewThread({ bodyPrefix, listMail,
+        internalDate: at ?? clock.peek().toISOString(), headers: headers(from, extra) });
+    },
+    poll: (overrides = {}) => runPursueCimReplyPoll({ storage, mailProvider, now: clock,
+      config: fixture.config, ...overrides }) };
+}
+
+/** Listings a (sent Monday) and b (sent Tuesday) with one broker, and c with another. */
+async function twoListingsSent(t, brokerOfB = BROKER) {
+  const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800, brokerOfB),
+    listing('c', MONDAY_0800, OTHER)]);
+  assert.equal((await w.run()).sentInitial, 2);
+  w.clock.set(TUESDAY_0805);
+  assert.equal((await w.run()).sentInitial, 1);
+  w.clock.set(TUESDAY_1000);
+  return w;
+}
+
+/** A store that runs `before(call number, args)` ahead of the named method. */
+function intercepting(storage, method, before) {
+  let calls = 0;
+  return new Proxy(storage, { get(target, name) {
+    const value = target[name];
+    if (name === method) {
+      return async (...args) => {
+        calls += 1;
+        await before(calls, ...args);
+        return value.apply(target, args);
+      };
+    }
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+}
+
+const failingOnce = (storage, method) => intercepting(storage, method, (call) => {
+  if (call === 1) throw new Error('synthetic process death');
+});
+
+/** Wednesday: the listing's follow-up goes out first and Gmail's answer is lost. */
+async function ambiguousFollowUp(w, suffix) {
+  w.database.prepare(`UPDATE deal_hunter_cim_campaign_touches SET due_at = '2030-10-30T14:59:00.000Z'
+    WHERE campaign_id = ? AND kind = 'follow-up-1'`).run(w.campaigns[suffix].campaignId);
+  w.clock.set(WEDNESDAY_0805);
+  w.mailProvider.failNext('ambiguous');
+  const run = await w.run();
+  assert.equal(run.ambiguous, 1, JSON.stringify(run));
+}
+
+/** The rest of the week: only the other broker (c) is ever written to again. */
+async function nothingMoreTo(w, broker = BROKER) {
+  const before = w.sentTo().filter((to) => to.toLowerCase() === broker).length;
+  for (const at of [WEDNESDAY_0805, THURSDAY_0820, FRIDAY_0820]) {
+    if (Date.parse(at) < w.clock.peek().getTime()) continue;
+    w.clock.set(at);
+    await w.run();
+  }
+  assert.equal(w.sentTo().filter((to) => to.toLowerCase() === broker).length, before);
+}
+
+test('a reply about one listing stops every listing of that broker, whatever the address case', async (t) => {
+  const w = await twoListingsSent(t, 'Broker@Example.TEST');
+  w.replyTo('a', 'It is under LOI.');
+  const summary = await w.poll();
+  assert.deepEqual([summary.responded, summary.stoppedElsewhere], [1, 1], JSON.stringify(summary));
+  assert.deepEqual(w.ended('a'), ['responded', 'reply_received']);
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+  assert.deepEqual(w.touchStates('b'), [['initial', 'accepted'], ['follow-up-1', 'cancelled-before-provider']]);
+  // Another broker's campaign goes on.
+  assert.equal(w.campaign('c').state, 'active-follow-up');
+
+  // Polling again changes nothing: every stop is recorded once.
+  const events = w.terminalEvents();
+  const again = await w.poll();
+  assert.deepEqual([again.processed, again.responded, again.stoppedElsewhere], [0, 0, 0]);
+  assert.equal(w.terminalEvents(), events);
+  await nothingMoreTo(w);
+  assert.ok(w.sentTo().filter((to) => to === OTHER).length > 1);
+});
+
+test('an email in a new thread stops every listing of that broker', async (t) => {
+  const w = await twoListingsSent(t);
+  const message = w.writes('No longer available.');
+  const summary = await w.poll();
+  assert.deepEqual([summary.responded, summary.stoppedElsewhere], [1, 2], JSON.stringify(summary));
+  for (const suffix of ['a', 'b']) {
+    assert.deepEqual(w.ended(suffix), ['stopped', 'broker_replied_elsewhere']);
+    assert.deepEqual(w.touchStates(suffix), [['initial', 'accepted'], ['follow-up-1', 'cancelled-before-provider']]);
+  }
+  assert.equal(w.campaign('c').state, 'active-follow-up');
+  // Gmail was asked only for brokers we emailed. The record holds ids and a fingerprint, no text.
+  assert.deepEqual(w.mailProvider.senderChecks.at(-1), [BROKER, OTHER]);
+  const [row] = w.replyRows();
+  assert.deepEqual([w.replyRows().length, row.gmail_message_id, row.gmail_thread_id, row.classification, row.applied],
+    [1, message.id, message.threadId, 'reply', 1]);
+  assert.equal(JSON.stringify(row).includes('No longer'), false);
+  assert.equal(JSON.stringify(row).includes('@'), false);
+
+  const events = w.terminalEvents();
+  const again = await w.poll();
+  assert.deepEqual([again.processed, again.stoppedElsewhere, w.terminalEvents()], [0, 0, events]);
+  // An answered broker is not asked about again.
+  assert.deepEqual(w.mailProvider.senderChecks.at(-1), [OTHER]);
+  await nothingMoreTo(w);
+});
+
+test('a reply with a changed subject starts a new Gmail thread and still answers its own listing', async (t) => {
+  const w = await twoListingsSent(t);
+  const ours = w.mailProvider.sent.find((message) => message.threadId === w.conversation('a').gmail_thread_id);
+  w.writes('See attached.', { inReplyTo: ours.rfcMessageId, references: ours.rfcMessageId });
+  const summary = await w.poll();
+  assert.deepEqual([summary.responded, summary.stoppedElsewhere], [1, 1], JSON.stringify(summary));
+  assert.deepEqual(w.ended('a'), ['responded', 'reply_received']);
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+});
+
+test('an auto-reply or a bounce about one listing leaves the others running', async (t) => {
+  const w = await twoListingsSent(t);
+  w.replyTo('a', 'Out of office until Monday.', { autoSubmitted: 'auto-replied' });
+  w.writes('Out of office until Monday.', { autoSubmitted: 'auto-replied' });
+  const auto = await w.poll();
+  assert.deepEqual([auto.autoReplies, auto.stoppedElsewhere], [2, 0], JSON.stringify(auto));
+  assert.deepEqual(['a', 'b'].map((suffix) => w.campaign(suffix).state), ['active-follow-up', 'active-follow-up']);
+
+  w.replyTo('a', 'Delivery failed.', { from: 'mailer-daemon@googlemail.com' });
+  const bounce = await w.poll();
+  assert.deepEqual([bounce.bounced, bounce.stoppedElsewhere], [1, 0], JSON.stringify(bounce));
+  assert.deepEqual(w.ended('a'), ['action-required', 'recipient_bounced']);
+  assert.equal(w.campaign('b').state, 'active-follow-up');
+  w.clock.set(THURSDAY_0820);
+  const run = await w.run();
+  assert.ok(run.sentFollowUps >= 1, JSON.stringify(run));
+  assert.ok(w.sentTo().filter((to) => to === BROKER).length === 3);
+});
+
+test('the owner writing in one listing\'s thread stops that listing only', async (t) => {
+  const w = await twoListingsSent(t);
+  w.replyTo('a', 'Jordan, calling you now.', { from: SENDER, messageId: '<CAowner@mail.gmail.com>' });
+  const summary = await w.poll();
+  assert.deepEqual([summary.ownerReplied, summary.stoppedElsewhere], [1, 0], JSON.stringify(summary));
+  assert.deepEqual(w.ended('a'), ['stopped', 'owner_replied']);
+  assert.equal(w.campaign('b').state, 'active-follow-up');
+});
+
+test('mail from someone we never emailed is neither asked for nor recorded', async (t) => {
+  const w = await twoListingsSent(t);
+  w.writes('Hello.', { from: 'friend@elsewhere.test' });
+  const summary = await w.poll();
+  assert.deepEqual([summary.responded, summary.stoppedElsewhere, w.replyRows().length], [0, 0, 0]);
+  assert.ok(w.mailProvider.senderChecks.every((asked) => !asked.includes('friend@elsewhere.test')));
+  assert.equal(w.campaign('a').state, 'active-follow-up');
+});
+
+test('an email from before our first one to the broker does not stop anything', async (t) => {
+  const w = await twoListingsSent(t);
+  w.writes('New listing for you.', { at: MONDAY_0800 });
+  const summary = await w.poll();
+  assert.deepEqual([summary.responded, summary.stoppedElsewhere, w.replyRows().length], [0, 0, 0]);
+  assert.equal(w.campaign('a').state, 'active-follow-up');
+  w.clock.set(WEDNESDAY_0805);
+  assert.ok((await w.run()).sentFollowUps >= 1);
+});
+
+test('a stop word in a new thread also suppresses the broker, as it does in the thread', async (t) => {
+  const w = await twoListingsSent(t);
+  const message = w.writes('Please remove me.');
+  const summary = await w.poll();
+  assert.equal(summary.stopped, 1, JSON.stringify(summary));
+  // The suppression itself ends both campaigns, under its own reason.
+  assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+    [['stopped', 'recipient_suppressed'], ['stopped', 'recipient_suppressed']]);
+  const suppression = await w.storage.getActiveEmailSuppression(BROKER);
+  assert.deepEqual([suppression.source, suppression.source_event_id], ['gmail-reply', `gmail-message:${message.id}`]);
+});
+
+test('a broker\'s newsletter stops their emails but is never read as an opt-out', async (t) => {
+  const w = await twoListingsSent(t);
+  w.writes('To unsubscribe, click here.', { listMail: true });
+  const summary = await w.poll();
+  assert.deepEqual([summary.stopped, summary.responded, summary.stoppedElsewhere], [0, 1, 2], JSON.stringify(summary));
+  assert.equal(await w.storage.getActiveEmailSuppression(BROKER), null);
+});
+
+test('the sender checks for broker mail itself before it sends anything', async (t) => {
+  // b is due, and nothing has polled since the broker wrote.
+  const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800), listing('c', TUESDAY_0800, OTHER)]);
+  assert.equal((await w.run()).sentInitial, 1);
+  w.clock.set(MONDAY_1000);
+  w.writes('Let us talk.');
+  w.clock.set(TUESDAY_0805);
+  const run = await w.run();
+  assert.equal(run.sentInitial, 1, JSON.stringify(run));
+  assert.deepEqual(w.sentTo(), [BROKER, OTHER]);
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+  assert.deepEqual(w.touchStates('b'), [['initial', 'cancelled-before-provider']]);
+  await nothingMoreTo(w);
+});
+
+test('a run with nothing due does not read the mailbox', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800)]);
+  assert.equal((await w.run()).sentInitial, 1);
+  const checks = w.mailProvider.senderChecks.length;
+  w.clock.set(MONDAY_1000);
+  await w.run();
+  assert.equal(w.mailProvider.senderChecks.length, checks);
+});
+
+for (const [name, breakCheck] of [
+  ['the search for new broker mail', (w) => { w.mailProvider.failSenderCheckNext(); return {}; }],
+  ['the thread read', (w) => ({ mailProvider: { ...w.mailProvider, listThreadChanges: async () => {
+    throw Object.assign(new Error('gmail_history_failed'), { code: 'gmail_history_failed' });
+  } } })],
+  ['recording what was found', (w) => {
+    w.writes('Hello.', { from: OTHER });
+    return { storage: failingOnce(w.storage, 'recordGmailReplyMessage') };
+  }],
+  ['reading what each broker was sent', (w) => ({ storage: failingOnce(w.storage, 'listPursueBrokerContacts') })],
+]) {
+  test(`when ${name} fails, nothing is sent in that run, initial emails included`, async (t) => {
+    // Wednesday: a's follow-up and b's initial are both due, to two brokers.
+    const w = await world(t, [listing('c', MONDAY_0800, OTHER), listing('b', '2030-10-30T15:00:00.000Z')]);
+    assert.equal((await w.run()).sentInitial, 1);
+    w.clock.set(WEDNESDAY_0805);
+    const held = await w.run(breakCheck(w));
+    assert.deepEqual([held.sentInitial, held.sentFollowUps, held.stoppedFor], [0, 0, 'broker_mail_check_failed'],
+      JSON.stringify(held));
+    assert.equal(held.skipped.broker_mail_check_failed, 1);
+    assert.equal(w.mailProvider.attempts.length, 1);
+    // The next run tries again and sends.
+    w.clock.set('2030-10-30T15:20:00.000Z');
+    const next = await w.run();
+    assert.equal(next.stoppedFor, undefined, JSON.stringify(next));
+    assert.equal(next.sentInitial, 1, JSON.stringify(next));
+  });
+}
+
+test('an answer recorded after an email was prepared is caught right before authorization', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800)]);
+  assert.equal((await w.run()).sentInitial, 1);
+  w.clock.set(TUESDAY_0805);
+  // The reply poller records the broker's email while b is being prepared.
+  const storage = intercepting(w.storage, 'prepareCimTransmission', async () => {
+    await w.storage.recordGmailReplyMessage({ gmailMessageId: 'mid-run', gmailThreadId: 'mid-run-thread',
+      conversationId: w.campaigns.a.conversationId, classification: 'reply', fromFingerprint: null,
+      messageAt: TUESDAY_0805, applied: true, now: TUESDAY_0805 });
+  });
+  const run = await w.run({ storage });
+  assert.equal(run.sentInitial, 0, JSON.stringify(run));
+  assert.equal(run.skipped.broker_already_replied, 1, JSON.stringify(run));
+  assert.equal(w.mailProvider.attempts.length, 1);
+  const [touch] = w.touches(w.campaigns.b.campaignId);
+  assert.equal(w.row('deal_hunter_cim_transmissions', touch.transmission_id).state, 'prepared');
+
+  // The next poll stops the campaign and cancels the email that was prepared but never authorized.
+  assert.equal((await w.poll()).stoppedElsewhere, 2);
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+  assert.equal(w.row('deal_hunter_cim_transmissions', touch.transmission_id).state, 'cancelled-before-provider');
+  await nothingMoreTo(w);
+});
+
+test('a listing whose last email is ambiguous stops too, and stays stopped', async (t) => {
+  const w = await twoListingsSent(t);
+  await ambiguousFollowUp(w, 'a');
+  assert.equal(w.campaign('a').state, 'provider-ambiguous');
+  w.writes('It is under LOI.');
+  const summary = await w.poll();
+  assert.equal(summary.stoppedElsewhere, 2, JSON.stringify(summary));
+  assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+    [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+  await nothingMoreTo(w);
+});
+
+test('a reply to the ambiguous listing itself waits for it, while the broker\'s other listing stops now', async (t) => {
+  const w = await twoListingsSent(t);
+  await ambiguousFollowUp(w, 'a');
+  assert.equal(w.conversation('a').state, 'provider-ambiguous');
+  w.replyTo('a', 'No longer available.');
+  const summary = await w.poll();
+  assert.deepEqual([summary.pending, summary.stoppedElsewhere], [1, 1], JSON.stringify(summary));
+  // It is never called answered elsewhere: this is the listing they answered.
+  assert.equal(w.campaign('a').state, 'provider-ambiguous');
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+  await nothingMoreTo(w);
+});
+
+for (const method of ['appendCimTerminalEvent', 'recordGmailReplyMessage']) {
+  test(`a poll that dies at ${method} is finished by the next one, once`, async (t) => {
+    const w = await twoListingsSent(t);
+    w.writes('It is under LOI.');
+    await w.poll({ storage: failingOnce(w.storage, method) }).catch(() => {});
+    await w.poll();
+    assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+      [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+    assert.equal(w.replyRows().length, 1);
+    const events = w.terminalEvents();
+    await w.poll();
+    assert.equal(w.terminalEvents(), events);
+  });
+}
+
+test('thread replies are applied even when the search for new broker mail fails', async (t) => {
+  const w = await twoListingsSent(t);
+  w.replyTo('a');
+  w.mailProvider.failSenderCheckNext();
+  await assert.rejects(w.poll(), { code: 'gmail_broker_check_failed' });
+  assert.deepEqual(w.ended('a'), ['responded', 'reply_received']);
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+});
+
+test('a broker who answered before messages were logged stays answered', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800)]);
+  assert.equal((await w.run()).sentInitial, 1);
+  // An older reply, applied without a message record and before other listings were stopped.
+  w.replyTo('a');
+  await assert.rejects(w.poll({ storage: intercepting(w.storage, 'listPursueBrokerContacts',
+    () => { throw new Error('synthetic read failure'); }) }));
+  w.database.prepare('DELETE FROM deal_hunter_gmail_reply_messages').run();
+  const [contact] = await w.storage.listPursueBrokerContacts({ recipientAddress: BROKER });
+  assert.deepEqual([contact.responded, contact.answers.length, contact.openCampaigns.length], [true, 0, 1]);
+  w.clock.set(TUESDAY_0805);
+  const run = await w.run();
+  assert.equal(run.sentInitial, 0, JSON.stringify(run));
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+});

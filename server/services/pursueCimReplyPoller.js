@@ -13,7 +13,16 @@
 //      responds (a stop word also suppresses the recipient through the existing suppression
 //      write), an owner message stops the campaign with owner_replied, a bounce sends it to
 //      action-required with recipient_bounced, and an auto-reply is only logged;
-//   6. only when every new message was recorded, advances the checkpoint by compare-and-set.
+//   6. only when every new message was recorded, advances the checkpoint by compare-and-set;
+//   7. asks Gmail for new messages from the brokers we have emailed who have not answered yet,
+//      in any thread (the provider's listMessagesFrom), from our first email to each one on. No
+//      other mail is listed or read. They are classified, recorded and applied the same way. One
+//      in a new thread answers the listing its References name, if any;
+//   8. stops every other open campaign of each broker who has answered, on every listing, with
+//      broker_replied_elsewhere (pursueBrokerContact.js). This runs even when step 7 failed.
+//
+// Nothing is sent to an answered broker again: the sender and enrollment both read these records.
+// The sender also runs this poll itself before it sends anything.
 //
 // The record is an intent log. A message with an effect is recorded pending (applied = false)
 // before the effect and settled after it. A crash in between, an effect that fails, or a reply
@@ -26,9 +35,11 @@
 import { randomUUID } from 'node:crypto';
 
 import { getConfig } from '../config.js';
+import { BROKER_ANSWER_CLASSIFICATIONS } from '../storage/gmailSendStorageContract.js';
 import { sha256 } from '../utils/security.js';
 import { cimRfcMessageId } from './cimMailProvider.js';
 import { createGmailCimProvider } from './gmailCimProvider.js';
+import { brokerAnswered, stopAnsweredBrokerCampaigns } from './pursueBrokerContact.js';
 import { applyVerifiedPursueCimInbound } from './pursueCimInbound.js';
 import { classifyPursueCimReply, replyFromAddress } from './pursueCimReplyClassifier.js';
 import { readPursueEmailSignature } from './pursueEmailSignature.js';
@@ -57,6 +68,11 @@ function instantOf(now) {
 function messageInstant(message) {
   const at = Date.parse(message?.internalDate ?? '');
   return Number.isFinite(at) ? new Date(at).toISOString() : null;
+}
+
+function oldestFirst(left, right) {
+  return (Date.parse(left.internalDate ?? '') || 0) - (Date.parse(right.internalDate ?? '') || 0)
+    || left.id.localeCompare(right.id);
 }
 
 function chunks(items, size) {
@@ -134,21 +150,27 @@ async function suppressRecipient(storage, { record, at }) {
 
 /**
  * Applies a recorded reply, stop, owner or bounce message and settles its record. Returns true
- * when settled, false when it stays pending (its conversation is provider-ambiguous).
+ * when settled, false when it stays pending (its conversation is provider-ambiguous). A broker's
+ * message in a thread that is not the conversation's answers a listing only when its In-Reply-To
+ * or References names one of our emails; either way stopAnsweredBrokerCampaigns stops the rest.
  */
 async function applyRecorded({ storage, record, now }) {
   const at = instantOf(now);
-  let result;
+  const conversation = await storage.getPursueCimBrokerConversation(record.conversationId);
+  const inThread = conversation?.gmail_thread_id === record.gmailThreadId;
+  let result = null;
   try {
-    result = await applyVerifiedPursueCimInbound(inboundEvent(record, record.messageAt ?? at), {
-      storage, now: at, outcome: INBOUND_OUTCOME[record.classification],
-      actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
+    if (inThread || record.inReplyTo || record.references) {
+      result = await applyVerifiedPursueCimInbound(inboundEvent(record, record.messageAt ?? at), {
+        storage, now: at, outcome: INBOUND_OUTCOME[record.classification],
+        actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
+    }
   } finally {
     // An opt-out is honored even while the conversation cannot take the terminal yet, or the
     // terminal write keeps failing. The record settles only once both have succeeded.
     if (record.classification === 'stop') await suppressRecipient(storage, { record, at });
   }
-  if (result?.deferred) return false;
+  if (result?.deferred && inThread) return false;
   await storage.recordGmailReplyMessage({ gmailMessageId: record.gmailMessageId,
     gmailThreadId: record.gmailThreadId, conversationId: record.conversationId,
     classification: record.classification, fromFingerprint: record.fromFingerprint ?? null,
@@ -220,21 +242,25 @@ export async function applyPendingPursueCimReplies({ storage, now } = {}) {
 
 /**
  * One reply poll. `now` is an instant or a clock function. Returns counts only:
- * `{ processed, responded, ownerReplied, bounced, autoReplies, stopped, pending, failed,
- *    checkpointExpired, checkpointAdvanced }`, plus `stoppedFor: 'gmail_not_connected'` when
- * there is no active connection. `responded`, `stopped`, `ownerReplied` and `bounced` count
+ * `{ processed, responded, ownerReplied, bounced, autoReplies, stopped, stoppedElsewhere,
+ *    pending, failed, checkpointExpired, checkpointAdvanced }`, plus
+ * `stoppedFor: 'gmail_not_connected'` when there is no active connection. `responded`, `stopped`, `ownerReplied` and `bounced` count
  * effects applied in this poll (new or previously pending); `pending` counts recorded replies
- * still waiting to apply; `failed` counts new messages that could not be recorded, which holds
- * the checkpoint. Throws only when the poll as a whole could not run.
+ * still waiting to apply; `stoppedElsewhere` counts campaigns stopped because their broker
+ * answered about another listing or in a new email; `failed` counts new messages that could not
+ * be recorded, which holds the checkpoint. Throws when the poll could not read everything it had
+ * to; what it did read is applied.
  */
 export async function runPursueCimReplyPoll({ storage, mailProvider, now, config } = {}) {
   if (!storage) throw new Error('Pursue reply poller storage is unavailable');
   const summary = { processed: 0, responded: 0, ownerReplied: 0, bounced: 0, autoReplies: 0,
-    stopped: 0, pending: 0, failed: 0, checkpointExpired: false, checkpointAdvanced: false };
+    stopped: 0, stoppedElsewhere: 0, pending: 0, failed: 0, checkpointExpired: false,
+    checkpointAdvanced: false };
   const count = (classification) => {
     if (COUNTER[classification]) summary[COUNTER[classification]] += 1;
   };
 
+  let signatureText;
   const connection = await storage.getGmailConnection();
   if (!connection) return { ...summary, stoppedFor: 'gmail_not_connected' };
   const provider = mailProvider || createGmailCimProvider({ storage, config: config || getConfig() });
@@ -259,10 +285,7 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
     if (Array.isArray(message.labelIds) && message.labelIds.includes('DRAFT')) continue;
     unique.set(message.id, message);
   }
-  const messages = [...unique.values()].sort((left, right) => {
-    const byTime = (Date.parse(left.internalDate ?? '') || 0) - (Date.parse(right.internalDate ?? '') || 0);
-    return byTime || left.id.localeCompare(right.id);
-  });
+  const messages = [...unique.values()].sort(oldestFirst);
   const recorded = await recordedIds(storage, messages.map(({ id }) => id));
   // After the history read: every send that can appear in it was prepared before it.
   const known = messages.some(({ id }) => !recorded.has(id))
@@ -270,31 +293,77 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
       connection.email_address)
     : { messageIds: new Set(), providerMessageIds: new Set() };
 
-  // Lines of our own Gmail signature in a reply are not the broker's words.
-  const signatureText = messages.some(({ id }) => !recorded.has(id))
-    ? (await readPursueEmailSignature(storage))?.text ?? '' : '';
   for (const message of messages) {
     if (recorded.has(message.id)) continue;
+    if (await recordAndApply(message, byThread.get(message.threadId).conversationId, known)) {
+      recorded.add(message.id);
+    }
+  }
+
+  const next = changes?.nextCheckpoint === undefined || changes?.nextCheckpoint === null
+    ? null : String(changes.nextCheckpoint);
+  if (summary.failed === 0 && next && next !== checkpoint) {
+    summary.checkpointAdvanced = await storage.updateGmailHistoryCheckpoint({ expected: checkpoint,
+      next, now: instantOf(now) });
+  }
+
+  try {
+    await readNewBrokerMail();
+  } finally {
+    // Also after a failed read: what is already recorded stops the broker's other listings now.
+    summary.stoppedElsewhere = await stopAnsweredBrokerCampaigns({ storage, now: instantOf(now),
+      actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
+  }
+  return summary;
+
+  /** Step 7: what the brokers we emailed wrote since our first email to them, in any thread. */
+  async function readNewBrokerMail() {
+    const contacts = await storage.listPursueBrokerContacts();
+    const senders = contacts.filter((contact) => contact.sends.length > 0 && !brokerAnswered(contact))
+      .map((contact) => ({ address: contact.address, after: contact.sends[0].at }));
+    if (senders.length === 0) return;
+    const found = await provider.listMessagesFrom({ senders, withBodyPrefix: true,
+      recordedIds: (ids) => recordedIds(storage, ids) });
+    const ofThread = new Map(contacts.flatMap((contact) => contact.conversations)
+      .filter((conversation) => conversation.gmailThreadId)
+      .map((conversation) => [conversation.gmailThreadId, conversation.conversationId]));
+    const lastEmailed = new Map(contacts.filter((contact) => contact.sends.length > 0)
+      .map((contact) => [contact.address, contact.sends.at(-1).conversationId]));
+    for (const message of [...found.messages].sort(oldestFirst)) {
+      const conversationId = ofThread.get(message.threadId)
+        ?? lastEmailed.get(replyFromAddress(message.headers?.from));
+      await recordAndApply(message, conversationId, { messageIds: [], providerMessageIds: [] },
+        ofThread.has(message.threadId));
+    }
+  }
+
+  /**
+   * Classifies one new message, records it, and applies what it means. Outside the
+   * conversation's own thread only a broker's own words (reply, stop) mean anything. Returns
+   * false when it could not be recorded.
+   */
+  async function recordAndApply(message, conversationId, known, inThread = true) {
+    // Lines of our own Gmail signature in a reply are not the broker's words.
+    signatureText ??= (await readPursueEmailSignature(storage))?.text ?? '';
     const classification = classifyPursueCimReply({ message,
       connectedAddress: connection.email_address, knownMessageIds: known.messageIds,
       knownProviderMessageIds: known.providerMessageIds, signatureText });
     const from = replyFromAddress(message.headers?.from);
-    const record = { gmailMessageId: message.id, gmailThreadId: message.threadId,
-      conversationId: byThread.get(message.threadId).conversationId, classification,
-      fromFingerprint: from ? sha256(from) : null, messageAt: messageInstant(message) };
-    const effectful = Boolean(INBOUND_OUTCOME[classification]);
+    const record = { gmailMessageId: message.id, gmailThreadId: message.threadId, conversationId,
+      classification, fromFingerprint: from ? sha256(from) : null, messageAt: messageInstant(message) };
+    const effectful = inThread ? Boolean(INBOUND_OUTCOME[classification])
+      : BROKER_ANSWER_CLASSIFICATIONS.includes(classification);
     try {
       await storage.recordGmailReplyMessage({ ...record, applied: !effectful, now: instantOf(now) });
     } catch {
       // Not recorded: the checkpoint does not advance past it, so the next poll reads it again.
       summary.failed += 1;
-      continue;
+      return false;
     }
-    recorded.add(message.id);
     summary.processed += 1;
     if (!effectful) {
       count(classification);
-      continue;
+      return true;
     }
     let settled = false;
     try {
@@ -305,13 +374,6 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
     }
     if (settled) count(classification);
     else summary.pending += 1;
+    return true;
   }
-
-  const next = changes?.nextCheckpoint === undefined || changes?.nextCheckpoint === null
-    ? null : String(changes.nextCheckpoint);
-  if (summary.failed === 0 && next && next !== checkpoint) {
-    summary.checkpointAdvanced = await storage.updateGmailHistoryCheckpoint({ expected: checkpoint,
-      next, now: instantOf(now) });
-  }
-  return summary;
 }

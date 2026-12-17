@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 
 import { getConfig } from '../config.js';
 import { getStorage } from '../storage/index.js';
-import { runPursueCimSender } from './pursueCimSender.js';
+import { BROKER_MAIL_CHECK_FAILED, runPursueCimSender } from './pursueCimSender.js';
 
 export const PURSUE_CIM_SENDER_JOB_NAME = 'pursue-cim-sender';
 const claimStaleMs = 60 * 60 * 1000;
@@ -39,7 +39,7 @@ function runMetadata(result, error) {
     skipped: codes(result?.skipped),
     failed: count(result?.failed),
     ambiguous: count(result?.ambiguous),
-    ...(['provider_quota', 'not_ready'].includes(result?.stoppedFor)
+    ...(['provider_quota', 'not_ready', BROKER_MAIL_CHECK_FAILED].includes(result?.stoppedFor)
       ? { stoppedFor: result.stoppedFor } : {}),
     ...(Array.isArray(result?.notReadyReasons)
       ? { notReadyReasons: result.notReadyReasons.filter((reason) => CODE.test(reason)) } : {}),

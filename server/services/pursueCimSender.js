@@ -6,16 +6,21 @@
 //      through Gmail's own Sent mail (findSent), never sent again (Review Focus 3);
 //   3b. Gmail replies recorded by the reply poller but not yet applied are applied, so a
 //      conversation reopened by step 3 stops before its next follow-up;
+//   3c. when something is due, a full reply poll of its own (pursueCimReplyPoller.js): new mail
+//      from any broker we have emailed stops everything to that broker before anything is sent.
+//      If it fails, nothing is sent in this run, initial emails included;
 //   4. initial emails inside their campaign's weekday 08:00-17:00 local window;
 //   5. due follow-ups, only while reply checking is on and has completed a run in the last
 //      30 minutes (otherwise each is held with reply_poller_off or reply_poller_stale).
 // One broker address gets at most one email per local calendar day, initials and follow-ups
 // together, across every listing (pursueBrokerContact.js). The one due first goes; the others are
-// skipped with recipient_daily_limit, stay scheduled, and go out on a later day.
+// skipped with recipient_daily_limit, stay scheduled, and go out on a later day. A broker who has
+// emailed the owner gets nothing at all (broker_already_replied).
 // Sends go one at a time: prepare, check the prepared email's wording is still the current
-// wording, read the broker's limit again, issue the one-time authorization (only while Live
-// sending is on), the final gate, then Gmail, then finalize or reconcile. A touch whose claim lapsed is
-// picked up again (Ruling L); nothing that may have reached Gmail is ever prepared or sent again.
+// wording, read the broker's record again, issue the one-time authorization (only while Live
+// sending is on), the final gate, then Gmail, then finalize or reconcile. A touch whose claim
+// lapsed is picked up again (Ruling L); nothing that may have reached Gmail is ever prepared or
+// sent again.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { cimProviderUsesGmail, getConfig } from '../config.js';
@@ -36,7 +41,11 @@ import {
   reconcileCimProviderTransmission,
 } from './pursueCimProvider.js';
 import { readPursueCimProviderReadiness } from './pursueCimReadiness.js';
-import { applyPendingPursueCimReplies, readPursueReplyPollerHold } from './pursueCimReplyPoller.js';
+import {
+  applyPendingPursueCimReplies,
+  readPursueReplyPollerHold,
+  runPursueCimReplyPoll,
+} from './pursueCimReplyPoller.js';
 import { pursueCimWordingDigest, pursueCimWordingTagValue } from './pursueCimTemplates.js';
 import { refreshPursueEmailSignature, usablePursueSignature } from './pursueEmailSignature.js';
 
@@ -55,6 +64,8 @@ const LATE_FOLLOW_UP_WINDOW_END_MINUTE = 9 * 60;
 const RUN_STOPPING_GATE_REFUSALS = new Set(['provider_readiness_unavailable', 'central_pause',
   'contact_rule_off', 'capability_inactive', 'profile_mismatch']);
 const CODE = /^[a-z][a-z0-9_]{0,79}$/;
+// Why a run sent nothing: it could not check the owner's mailbox for new broker mail first.
+export const BROKER_MAIL_CHECK_FAILED = 'broker_mail_check_failed';
 // The release reason when prepared emails are re-prepared because the wording changed.
 export const PURSUE_WORDING_CHANGED_RELEASE = 'pursue_wording_changed';
 
@@ -284,7 +295,8 @@ export async function reevaluateWaitingPursuitEnrollments({ storage, now = new D
 
 /**
  * One sender run. Returns `{ sentInitial, sentFollowUps, expired, reconciled, skipped, failed,
- * ambiguous, stoppedFor? }`; `stoppedFor` is 'provider_quota' or 'not_ready'.
+ * ambiguous, stoppedFor? }`; `stoppedFor` is 'provider_quota', 'not_ready' or
+ * 'broker_mail_check_failed'.
  *
  * `clock` returns the current instant on every call; each gate attempt reads its own instant.
  * The authority readers are injectable for tests and default to the production readers.
@@ -380,6 +392,14 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     return summary;
   }
 
+  // 3c. A broker who has emailed since the last reply poll stops before anything is sent. The
+  // check reads the mailbox only when something is due.
+  const somethingDue = (await lapsedPreparations()).length > 0
+    || (await dueInitialTouches()).length > 0 || (await dueFollowUpTouches()).length > 0;
+  if (somethingDue && !(await brokerMailChecked())) {
+    return stop(BROKER_MAIL_CHECK_FAILED, BROKER_MAIL_CHECK_FAILED);
+  }
+
   const chain = await currentChain();
   // Follow-ups (never initial emails) wait while reply checking is off or not running, so a
   // broker's reply always stops the campaign before the next follow-up (Ruling U).
@@ -405,8 +425,7 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     return null;
   };
   // A touch whose claim lapsed while it held a prepared transmission (Ruling L).
-  const recovered = await each(await storage.listLapsedCimPreparedTouches({
-    now: instant().toISOString(), limit: LIST_LIMIT }), recoverLapsedPreparation, 'recovery_failed');
+  const recovered = await each(await lapsedPreparations(), recoverLapsedPreparation, 'recovery_failed');
   if (recovered) return recovered;
   // 4. Initial emails, oldest due first. A broker gets one email a day, so an initial waits
   // for a follow-up to the same broker that has been due longer, and is tried after it.
@@ -427,6 +446,27 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   const waited = await each(dueInitials.filter(waitsForFollowUp), sendDueInitial, 'initial_failed');
   if (waited) return waited;
   return summary;
+
+  /** True when every new broker message was read and recorded. */
+  async function brokerMailChecked() {
+    try {
+      const poll = await runPursueCimReplyPoll({ storage, mailProvider: provider, now: instant,
+        config: resolvedConfig });
+      if (poll.stoppedFor || poll.failed > 0) return false;
+      for (const conversationId of await storage.listGmailPendingReplyConversationIds()) {
+        replyHeldConversationIds.add(conversationId);
+      }
+      return true;
+    } catch (error) {
+      const code = errorCode(error, '');
+      if (code) skip(code);
+      return false;
+    }
+  }
+
+  function lapsedPreparations() {
+    return storage.listLapsedCimPreparedTouches({ now: instant().toISOString(), limit: LIST_LIMIT });
+  }
 
   function dueInitialTouches() {
     return storage.listDueCimInitialTouches({ now: instant().toISOString(), limit: LIST_LIMIT });
