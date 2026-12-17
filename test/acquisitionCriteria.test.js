@@ -7,7 +7,8 @@ process.env.DEAL_HUNTER_SHEET_CSV_URL = '';
 const { scoreDeal } = await import('../server/services/dealHunter.js');
 const { evaluateDealCriteria } = await import('../server/services/dealCriteriaProfile.js');
 const {
-  acquisitionLimits, isSouthernCalifornia, namesTargetIndustry, otherUsStateIn,
+  acquisitionLimits, businessAgeYears, governingMultiple, isSouthernCalifornia, namesTargetIndustry,
+  onlyNamesCustomersOrTools, otherUsStateIn,
 } = await import('../server/services/acquisitionCriteria.js');
 
 const strong = 'Recurring maintenance contracts and service agreements with commercial customers. '
@@ -118,7 +119,40 @@ test('other US states are read from the state field or after a comma, never from
     [{ location: 'Florida' }, 'FL'], [{ location: 'Located in Canada or Mexico' }, ''],
     [{ location: 'Vancouver, BC' }, ''], [{ state: 'ON', location: 'London, OH' }, ''],
     [{ state: 'CA', location: 'Irvine, CA' }, ''], [{}, ''],
+    // Places that share a name with a target state, and counties that share one with another state.
+    [{ location: 'Nevada, MO' }, 'MO'], [{ state: 'MO', location: 'Nevada, Vernon, MO' }, 'MO'],
+    [{ location: 'California, Maryland' }, 'MD'], [{ location: 'Prescott, Nevada County, AR, USA' }, 'AR'],
+    [{ location: 'Hudson Falls, Washington, NY, USA' }, ''], [{ state: 'NY', location: 'Delhi, Delaware, NY' }, ''],
+    [{ location: 'Seattle, Washington' }, 'WA'], [{ location: 'Dallas, TX, Phoenix, AZ' }, 'TX'],
+    [{ state: 'TX, CA' }, 'TX'], [{ state: 'CA / NV' }, ''], [{ location: 'Texas, USA' }, 'TX'],
   ]) assert.equal(otherUsStateIn(deal), code, JSON.stringify(deal));
+});
+
+test('a place named like a target state in another state is never automatic', () => {
+  for (const place of [{ city: 'Nevada', county: 'Vernon', state: 'MO' }, { city: 'California', county: '', state: 'MD' },
+    { city: 'Prescott', county: 'Nevada County', state: 'AR' }, { city: '', county: '', state: 'TX, CA' }]) {
+    assert.equal(judge(place).group, 'review', JSON.stringify(place));
+  }
+  assert.equal(judge({ city: 'Irvine', state: 'CALIFORNIA' }).score, judge({ city: 'Irvine', state: 'CA' }).score);
+});
+
+test('the higher of the stated and worked-out multiple decides', () => {
+  assert.deepEqual(governingMultiple({ profitMultiple: 2, askingPrice: 2000000, annualProfit: 400000 }), { value: 5, stated: false });
+  assert.deepEqual(governingMultiple({ profitMultiple: 3.5, askingPrice: 1500000, annualProfit: 500000 }), { value: 3.5, stated: true });
+  assert.equal(governingMultiple({ profitMultiple: null, askingPrice: 2000000, annualProfit: null }), null);
+  const hidden = judge({ askingPrice: 2000000, annualProfit: 350000, profitMultiple: 2 });
+  assert.equal(hidden.highFit, false);
+  assert.deepEqual(hidden.failed, ['multiple']);
+});
+
+test('a founding year in the age field is read as an age', () => {
+  assert.equal(businessAgeYears(2024, 2026), 2);
+  assert.equal(businessAgeYears(1998, 2026), 28);
+  assert.equal(businessAgeYears(12, 2026), 12);
+  assert.equal(businessAgeYears(0, 2026), 0);
+  for (const unusable of [null, undefined, 900, 2030, 99999]) assert.equal(businessAgeYears(unusable, 2026), null);
+  assert.deepEqual(judge({ yearsEstablished: new Date().getFullYear() - 2 }).failed, ['age']);
+  assert.equal(judge({ yearsEstablished: 1998 }).group, 'auto');
 });
 
 test('Southern California needs a California deal and a Southern California place', () => {
@@ -132,11 +166,13 @@ test('Southern California needs a California deal and a Southern California plac
 test('the approved industries pass in singular and plural', () => {
   for (const industry of ['Healthcare Services', 'Professional Services', 'Landscaping', 'Landscape Service',
     'Pest Control', 'Commercial Cleaning', 'Electricians', 'Electric Contractor', 'Plumbers', 'Home Services',
-    'HVAC', 'Veterinary', 'Pet Care']) {
+    'HVAC', 'Veterinary', 'Pet Care', 'Health Care Services', 'Healthcare', 'Home Health Care', 'Accounting Firm',
+    'Engineering Services', 'Lawn Care', 'Pest Management', 'Exterminators', 'Custodial Services', 'Maid Service',
+    'Tree Services', 'Cleaners']) {
     assert.equal(namesTargetIndustry(industry), true, industry);
     assert.equal(judge({ industry }).group, 'auto', industry);
   }
-  for (const industry of ['Carpet Store', 'Petroleum', 'Wasted Youth Apparel', '']) {
+  for (const industry of ['Carpet Store', 'Petroleum', 'Wasted Youth Apparel', 'Health Care & Fitness', '']) {
     assert.equal(namesTargetIndustry(industry), false, industry);
   }
 });
@@ -147,11 +183,23 @@ test('a trade is judged by what it is, not by who it serves or the software it u
     withText('Uses scheduling software.'),
     { name: 'HVAC Service for Restaurants' },
     { industry: 'Commercial Cleaning', ...withText('Clients include a dental practice and two hotels.') },
+    { name: 'CPA Firm', industry: 'Professional Services', ...withText('Clients include restaurants and retail stores.') },
+    { industry: 'Professional Services', ...withText('Clients include restaurants and retail stores.') },
+    { industry: 'Healthcare Services', ...withText('The team uses scheduling software.') },
+    { industry: 'Home Services', ...withText('Serves retail stores and restaurants.') },
   ]) {
     const result = judge(overrides);
     assert.equal(result.highFit, true, JSON.stringify(overrides));
     assert.equal(result.group, 'review', 'a mention still needs the owner to look');
   }
+});
+
+test('a mention is a customer or a tool only when the sentence says so every time', () => {
+  assert.equal(onlyNamesCustomersOrTools('Clients include restaurants, hotels and a dental practice.', 'dental practice'), true);
+  assert.equal(onlyNamesCustomersOrTools('An established dental practice.', 'dental practice'), false);
+  assert.equal(onlyNamesCustomersOrTools('Serving patients for 20 years, this dental practice is busy.', 'dental practice'), false);
+  assert.equal(onlyNamesCustomersOrTools('Serves restaurants. The restaurant is busy.', 'restaurant'), false);
+  assert.equal(onlyNamesCustomersOrTools('No mention here.', 'restaurant'), false);
 });
 
 test('a business that is itself in an excluded category stays excluded', () => {
@@ -170,27 +218,28 @@ test('a business that is itself in an excluded category stays excluded', () => {
   }
 });
 
-test('lawsuits, turnarounds and falling revenue block a high fit in any phrasing', () => {
-  for (const text of [
-    'Lawsuit pending.', 'The company is being sued.', 'Subject to litigation.', 'There is an active legal dispute.',
-    'A distressed turnaround.', 'Great turnaround opportunity.', 'The company needs a turnaround.',
-    'The seller filed for bankruptcy.', 'Currently unprofitable.',
-    'Declining revenue.', 'Revenue has declined.', 'Revenue has slowly declined since 2022.',
-    'Sales and profits fell last year.', 'Sales are down this year.', 'A decline in annual revenue.',
-    'Revenue grew while profits declined.', 'Sales down 8% year over year.', 'Revenue, however, has declined.',
-  ]) {
+// test/dealHunterRedFlags.test.js has the full list of phrasings; these check what each answer does.
+test('a stated problem blocks a high fit', () => {
+  for (const text of ['With no debt, revenue has declined 15%.', 'Owner does not live locally, a lawsuit is pending.',
+    'Turn around opportunity.', 'Filed for Chapter 11.', 'Revenue of $1.2M declined from $1.5M.']) {
     const result = judge(withText(text));
     assert.equal(result.highFit, false, text);
     assert.equal(result.group, 'below-review', text);
   }
 });
 
+test('wording that may mean a problem goes to the owner, never to automatic outreach', () => {
+  for (const text of ['No debt, lawsuits, or liens.', 'The business has declined since 2022.', 'Reduced revenue.']) {
+    const result = judge(withText(text));
+    assert.equal(result.highFit, true, text);
+    assert.equal(result.group, 'review', text);
+    assert.ok(result.scored.concerns.some((reason) => reason.startsWith('Possible problem to check:')), text);
+  }
+});
+
 test('language that only sounds like a red flag is not one', () => {
-  for (const text of [
-    'No lawsuits or pending litigation.', 'Free of lawsuits.', 'Sales price with 10% down payment.', 'Leaders in litigation support.', 'Known for fast turnaround times.',
-    'Revenue has never declined.', 'There was no decline in revenue.', 'Sales did not drop.',
-    'Revenue grew while costs declined.', 'Sales price with 10% down.', 'Specialists in foreclosure cleanouts.',
-  ]) {
+  for (const text of ['No lawsuits or pending litigation.', 'Known for fast turnaround times.', 'Revenue has never declined.',
+    'Cost of sales decreased.', 'Sales price with 10% down payment.']) {
     assert.equal(judge(withText(text)).group, 'auto', text);
   }
 });

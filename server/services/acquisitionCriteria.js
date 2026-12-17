@@ -2,6 +2,7 @@
 // must-have checks both read these, so a limit cannot differ between the two.
 // Keep this module free of storage and configuration imports.
 
+import { normalizeListingText, sentencesOf } from './listingSentences.js';
 import { stateNameCodes, trustedTargetStates } from './targetStates.js';
 
 export const acquisitionLimits = Object.freeze({
@@ -17,13 +18,17 @@ export const acquisitionLimits = Object.freeze({
 // Trades that say on their own what the business does.
 const specificTradeTerms = Object.freeze([
   'hvac', 'plumbing', 'plumber', 'electrical', 'electrician', 'landscape', 'landscaping',
-  'landscaper', 'pest control', 'cleaning', 'janitorial', 'maintenance', 'repair', 'restoration',
-  'field service', 'commercial service', 'environmental', 'waste', 'property management',
+  'landscaper', 'lawn care', 'lawn service', 'tree service', 'tree care', 'pest control',
+  'pest management', 'exterminator', 'exterminating', 'termite', 'cleaning', 'cleaner',
+  'janitorial', 'janitor', 'custodial', 'housekeeping', 'maid service', 'maintenance', 'repair',
+  'restoration', 'field service', 'commercial service', 'environmental', 'waste',
+  'property management', 'home health', 'home care', 'accounting', 'bookkeeping', 'cpa',
+  'engineering service', 'engineering firm',
 ]);
 // Target industries too broad to say what the business does: a "healthcare services" listing
 // may still be a dental practice, so its description keeps deciding the category gate.
 const broadIndustryTerms = Object.freeze([
-  'electric', 'pet', 'veterinary', 'healthcare service', 'professional service', 'home service',
+  'electric', 'pet', 'veterinary', 'healthcare', 'health care', 'professional service', 'home service',
 ]);
 export const targetIndustryTerms = Object.freeze([...specificTradeTerms, ...broadIndustryTerms]);
 
@@ -34,7 +39,27 @@ function namesTerm(text, terms) {
 
 /** True when the text names a target industry, singular or plural. */
 export function namesTargetIndustry(text = '') {
-  return namesTerm(String(text || ''), targetIndustryTerms);
+  // "Health Care & Fitness" is a marketplace category that is mostly gyms and salons.
+  return namesTerm(String(text || '').replace(/health\s*care\s*(?:&|and)\s*fitness/gi, ' '), targetIndustryTerms);
+}
+
+/**
+ * The profit multiple to judge a deal by: the stated one, or price over profit when that is
+ * higher. A listing that states 2x while asking $2M for $350K of profit is a 5.7x deal.
+ * Returns { value, stated } or null.
+ */
+export function governingMultiple({ profitMultiple, askingPrice, annualProfit } = {}) {
+  const known = (value) => value !== null && value !== undefined;
+  const implied = known(askingPrice) && known(annualProfit) && askingPrice > 0 && annualProfit > 0
+    ? askingPrice / annualProfit : null;
+  if (known(profitMultiple) && (implied === null || profitMultiple >= implied)) return { value: profitMultiple, stated: true };
+  return implied === null ? null : { value: implied, stated: false };
+}
+
+/** Years in business. Some sources put the founding year in that field; null when unusable. */
+export function businessAgeYears(value, thisYear = new Date().getFullYear()) {
+  if (value === null || value === undefined || value <= 250) return value ?? null;
+  return value >= 1750 && value <= thisYear ? thisYear - value : null;
 }
 
 // "HVAC Service for Restaurants" is an HVAC business: drop who a name says it serves.
@@ -50,6 +75,38 @@ export function businessIdentityText({ name, industry } = {}) {
 /** True when the name or industry names a trade specific enough to outweigh description words. */
 export function namesSpecificTrade(deal = {}) {
   return namesTerm(businessIdentityText(deal), specificTradeTerms);
+}
+
+const relationWords = new Set([
+  'client', 'clients', 'customer', 'customers', 'account', 'accounts', 'serve', 'serves', 'served',
+  'serving', 'servicing', 'for', 'use', 'uses', 'used', 'using', 'utilizes', 'utilizing', 'via',
+  'referral', 'referrals', 'supports', 'supporting',
+]);
+
+/**
+ * True when the text has the term and every mention follows a word such as "clients", "serves" or
+ * "uses", so it names a customer or a tool. "This dental practice" names the business.
+ */
+export function onlyNamesCustomersOrTools(text, term) {
+  const normalized = normalizeListingText(text);
+  const target = term.toLowerCase();
+  const wholeWord = /^[a-z0-9]{1,4}$/.test(target);
+  let found = false;
+  for (const words of sentencesOf(normalized)) {
+    const last = words.at(-1).end;
+    for (let at = normalized.indexOf(target, words[0].start); at !== -1 && at < last; at = normalized.indexOf(target, at + 1)) {
+      const end = at + target.length;
+      if (wholeWord && (/[a-z0-9]/.test(normalized[at - 1] || '') || /[a-z0-9]/.test(normalized[end] || ''))) continue;
+      const index = words.findIndex((item) => item.end > at);
+      const before = words.slice(Math.max(0, index - 10), index).map((item) => item.word);
+      if (/^(?:this|our)$/.test(before.at(-1) || '')) return false;
+      const related = before.some((word, position) => relationWords.has(word)
+        || (word === 'with' && /^work/.test(before[position - 1] || '')));
+      if (!related) return false;
+      found = true;
+    }
+  }
+  return found;
 }
 
 // Conditions on who may own the business. They exclude a listing wherever they appear.
@@ -70,23 +127,41 @@ const otherStateNames = Object.freeze({
 });
 const otherStateCodes = new Set(Object.values(otherStateNames));
 
+const countryPattern = /^(?:USA?|U\.S\.(?:A\.)?|UNITED STATES(?: OF AMERICA)?|\d{5}(?:-\d{4})?)$/;
+// Counties and towns in target states that share a name with another state.
+const sharedPlaceNames = new Set(['WASHINGTON', 'DELAWARE', 'WYOMING']);
+
+const otherStateCode = (text) => (otherStateCodes.has(text) ? text : otherStateNames[text] || '');
+
+/** The target state a state field names exactly, as a code, or ''. */
+export function targetStateCode(state) {
+  const text = String(state || '').trim().toUpperCase();
+  return trustedTargetStates.includes(text) ? text : stateNameCodes[text] || '';
+}
+
 /**
- * The US state outside the target list that a deal's state or location names, or ''. A code
- * counts only as the whole state field or after a comma ("Austin, TX"), because codes such as
- * IN, OR and ME are also ordinary words.
+ * The US state outside the target list that a deal's state or location names, or ''. The state
+ * field decides when it names one state. A code in a location counts only after a comma
+ * ("Austin, TX"), because codes such as IN, OR and ME are also ordinary words.
  */
 export function otherUsStateIn({ state, location } = {}) {
   const stateText = String(state || '').trim().toUpperCase();
-  if (otherStateCodes.has(stateText)) return stateText;
-  if (otherStateNames[stateText]) return otherStateNames[stateText];
-  // A state field that names anywhere else (a province, say) is not overruled by the location.
-  if (stateText && !trustedTargetStates.includes(stateText) && !stateNameCodes[stateText]) return '';
-  for (const part of String(location || '').split(/[,|]/).slice(1)) {
-    const text = part.trim().replace(/\s+\d{5}(?:-\d{4})?$/, '').toUpperCase();
-    if (otherStateCodes.has(text)) return text;
-    if (otherStateNames[text]) return otherStateNames[text];
+  if (stateText) {
+    if (targetStateCode(stateText)) return '';
+    const named = stateText.split(/[,/&|;()-]|\bAND\b|\bOR\b/).map((part) => otherStateCode(part.trim())).find(Boolean);
+    // A state field that names anywhere else (a province, say) is not overruled by the location.
+    return otherStateCode(stateText) || named || '';
   }
-  return otherStateNames[String(location || '').trim().toUpperCase()] || '';
+  const parts = String(location || '').split(/[,|/;()]/)
+    .map((part) => part.trim().replace(/\s+\d{5}(?:-\d{4})?$/, '').replace(/\s+USA?$/i, '').toUpperCase())
+    .filter((part) => part && !countryPattern.test(part));
+  if (parts.length === 1) return otherStateNames[parts[0]] || '';
+  for (let index = parts.length - 1; index > 0; index -= 1) {
+    const last = index === parts.length - 1;
+    const code = otherStateCode(parts[index]);
+    if (code && (last || !sharedPlaceNames.has(parts[index]))) return code;
+  }
+  return '';
 }
 
 const southernCaliforniaPlaces = [
@@ -103,6 +178,6 @@ const southernCaliforniaPattern = new RegExp(`(^|[^a-z])(?:${southernCaliforniaP
 
 /** True for a California deal whose city, county or location is in Southern California. */
 export function isSouthernCalifornia({ state, city, county, location } = {}) {
-  return String(state || '').trim().toUpperCase() === 'CA'
+  return targetStateCode(state) === 'CA'
     && [city, county, location].some((value) => southernCaliforniaPattern.test(String(value || '')));
 }

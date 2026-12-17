@@ -9,8 +9,9 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { getConfig } from '../config.js';
 import { getStorage } from '../storage/index.js';
+import { otherUsStateIn } from './acquisitionCriteria.js';
 import { isGenericMailbox } from './cimAutomation.js';
-import { DEAL_CRITERIA_PROFILE_VERSION, evaluateDealCriteria } from './dealCriteriaProfile.js';
+import { DEAL_CRITERIA_PROFILE_VERSION, evaluateDealCriteria, targetStatesIn } from './dealCriteriaProfile.js';
 import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { ownerBusinessDate } from './dealHunterFreshInboxPolicy.js';
 import { recordAcquisitionOwnerCommand } from './dealHunterTriage.js';
@@ -326,9 +327,12 @@ export function autoPursueCriteriaStale(row = {}) {
       || changedAt > scoredAt) return true;
   }
   const observed = (value) => value !== null && value !== undefined && String(value).trim() !== '';
+  // A current location that names a state outranks the score's own, older state.
+  const location = observed(row.location) ? row.location : '';
+  const namesState = targetStatesIn(location).length > 0 || otherUsStateIn({ location }) !== '';
   const current = evaluateDealCriteria({
     name: observed(row.industry) ? row.name : '', industry: row.industry,
-    location: observed(row.location) ? row.location : '', state: observed(row.location) ? row.state : '',
+    location, state: location && !namesState ? row.state : '',
     annualProfit: row.annual_profit, profitMultiple: row.profit_multiple, askingPrice: row.asking_price,
     annualRevenue: row.annual_revenue, fitScore: row.fit_score, gates: row.gates,
   });

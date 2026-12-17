@@ -5,8 +5,8 @@
   "caseCount": 506,
   "distribution": {
     "provisional": 16,
-    "remove": 337,
-    "watchlist": 134,
+    "remove": 344,
+    "watchlist": 127,
     "high-fit": 19
   },
   "cases": [
@@ -154,7 +154,7 @@
     },
     {
       "id": "none-far-below-cheap-multiple",
-      "score": 26,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -170,7 +170,7 @@
     },
     {
       "id": "none-far-below-workable-multiple",
-      "score": 16,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -185,7 +185,7 @@
     },
     {
       "id": "none-far-below-rich-multiple",
-      "score": 7,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -266,14 +266,14 @@
     },
     {
       "id": "none-below-floor-cheap-multiple",
-      "score": 52,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 44,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "medium",
       "completenessScore": 74,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": [
         "industry",
         "description",
@@ -282,7 +282,7 @@
     },
     {
       "id": "none-below-floor-workable-multiple",
-      "score": 34,
+      "score": 26,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -297,7 +297,7 @@
     },
     {
       "id": "none-below-floor-rich-multiple",
-      "score": 31,
+      "score": 23,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -943,7 +943,7 @@
     },
     {
       "id": "bare-far-below-cheap-multiple",
-      "score": 23,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -957,7 +957,7 @@
     },
     {
       "id": "bare-far-below-workable-multiple",
-      "score": 20,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -972,7 +972,7 @@
     },
     {
       "id": "bare-far-below-rich-multiple",
-      "score": 4,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -1062,7 +1062,7 @@
     },
     {
       "id": "bare-below-floor-workable-multiple",
-      "score": 44,
+      "score": 23,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -1077,7 +1077,7 @@
     },
     {
       "id": "bare-below-floor-rich-multiple",
-      "score": 34,
+      "score": 27,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -1696,14 +1696,14 @@
     },
     {
       "id": "recurring-far-below-workable-multiple",
-      "score": 52,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 43,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 84,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": [
         "yearsEstablished",
         "brokerContact"
@@ -1806,7 +1806,7 @@
     },
     {
       "id": "recurring-below-floor-rich-multiple",
-      "score": 74,
+      "score": 71,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -2369,14 +2369,14 @@
     },
     {
       "id": "resilient-far-below-cheap-multiple",
-      "score": 52,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 36,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 84,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": [
         "yearsEstablished",
         "brokerContact"
@@ -2396,7 +2396,7 @@
     },
     {
       "id": "resilient-far-below-rich-multiple",
-      "score": 43,
+      "score": 35,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -2478,7 +2478,7 @@
     },
     {
       "id": "resilient-below-floor-workable-multiple",
-      "score": 74,
+      "score": 64,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3057,7 +3057,7 @@
     },
     {
       "id": "managed-far-below-cheap-multiple",
-      "score": 34,
+      "score": 31,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3069,7 +3069,7 @@
     },
     {
       "id": "managed-far-below-workable-multiple",
-      "score": 42,
+      "score": 21,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3081,7 +3081,7 @@
     },
     {
       "id": "managed-far-below-rich-multiple",
-      "score": 34,
+      "score": 32,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3179,7 +3179,7 @@
     },
     {
       "id": "managed-below-floor-rich-multiple",
-      "score": 57,
+      "score": 49,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3741,7 +3741,7 @@
     },
     {
       "id": "ownerDependent-far-below-cheap-multiple",
-      "score": 27,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3753,7 +3753,7 @@
     },
     {
       "id": "ownerDependent-far-below-workable-multiple",
-      "score": 24,
+      "score": 3,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3768,7 +3768,7 @@
     },
     {
       "id": "ownerDependent-far-below-rich-multiple",
-      "score": 8,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3851,19 +3851,19 @@
     },
     {
       "id": "ownerDependent-below-floor-workable-multiple",
-      "score": 48,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 27,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 100,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": []
     },
     {
       "id": "ownerDependent-below-floor-rich-multiple",
-      "score": 34,
+      "score": 31,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4427,7 +4427,7 @@
     },
     {
       "id": "concentrated-far-below-cheap-multiple",
-      "score": 34,
+      "score": 9,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4442,7 +4442,7 @@
     },
     {
       "id": "concentrated-far-below-workable-multiple",
-      "score": 27,
+      "score": 6,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4456,7 +4456,7 @@
     },
     {
       "id": "concentrated-far-below-rich-multiple",
-      "score": 16,
+      "score": 8,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4525,7 +4525,7 @@
     },
     {
       "id": "concentrated-below-floor-cheap-multiple",
-      "score": 61,
+      "score": 53,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -4551,7 +4551,7 @@
     },
     {
       "id": "concentrated-below-floor-rich-multiple",
-      "score": 42,
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5115,7 +5115,7 @@
     },
     {
       "id": "capexHeavy-far-below-cheap-multiple",
-      "score": 36,
+      "score": 8,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5129,7 +5129,7 @@
     },
     {
       "id": "capexHeavy-far-below-workable-multiple",
-      "score": 31,
+      "score": 10,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5141,7 +5141,7 @@
     },
     {
       "id": "capexHeavy-far-below-rich-multiple",
-      "score": 15,
+      "score": 7,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5225,14 +5225,14 @@
     },
     {
       "id": "capexHeavy-below-floor-workable-multiple",
-      "score": 57,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 36,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 84,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": [
         "yearsEstablished",
         "brokerContact"
@@ -5804,7 +5804,7 @@
     },
     {
       "id": "excluded-far-below-cheap-multiple",
-      "score": 26,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5816,7 +5816,7 @@
     },
     {
       "id": "excluded-far-below-workable-multiple",
-      "score": 16,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5830,7 +5830,7 @@
     },
     {
       "id": "excluded-far-below-rich-multiple",
-      "score": 7,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5914,7 +5914,7 @@
     },
     {
       "id": "excluded-below-floor-workable-multiple",
-      "score": 34,
+      "score": 26,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5926,7 +5926,7 @@
     },
     {
       "id": "excluded-below-floor-rich-multiple",
-      "score": 31,
+      "score": 23,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6490,14 +6490,14 @@
     },
     {
       "id": "financeable-far-below-cheap-multiple",
-      "score": 52,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 42,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 90,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": [
         "brokerContact"
       ]
@@ -6518,14 +6518,14 @@
     },
     {
       "id": "financeable-far-below-rich-multiple",
-      "score": 51,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 43,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 94,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": [
         "yearsEstablished"
       ]
@@ -6600,7 +6600,7 @@
     },
     {
       "id": "financeable-below-floor-workable-multiple",
-      "score": 74,
+      "score": 70,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",

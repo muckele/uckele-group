@@ -514,7 +514,7 @@ test('a reviewed deployed contradiction digest survives an otherwise version-onl
     resolution: 'preserved-canonical',
   };
   const originalDeal = scoredDeal({ fieldConflicts: [contradiction] });
-  const versionOnlyDeal = scoredDeal({ annualProfit: 350000, fieldConflicts: [contradiction] });
+  const versionOnlyDeal = scoredDeal({ annualProfit: 460000, fieldConflicts: [contradiction] });
   const originalResult = scoreOpportunity(originalDeal);
   const versionOnlyResult = scoreOpportunity(versionOnlyDeal);
   assert.notEqual(originalResult.fingerprint, versionOnlyResult.fingerprint);
@@ -651,7 +651,7 @@ test('preview and normal non-force refresh agree across every persistence class'
     {
       name: 'fingerprint-only',
       initial: {},
-      next: { annualProfit: 350000 },
+      next: { annualProfit: 460000 },
       expectedWrites: 1,
       previewField: 'versionOnly',
     },

@@ -459,6 +459,11 @@ test('a criteria group is stale when facts changed after scoring or current fact
     'industry no longer a target');
   assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Austin, TX' }), true,
     'a state the owner decides on is never automatic');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'AZ', location: 'Austin, TX' }), true,
+    'a current location outranks the older state');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Nevada, MO' }), true, 'Nevada, Missouri');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'NY', location: 'Hudson Falls, Washington, NY, USA' }), false,
+    'Washington County, New York');
   assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Toronto, ON' }), true,
     'location no longer a target');
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '  ' }), false, 'blank profit is unknown');

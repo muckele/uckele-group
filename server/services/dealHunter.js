@@ -3,10 +3,15 @@ import { getConfig } from '../config.js';
 import { findCanonicalOpportunityMergeApprovalForException } from '../repairs/canonicalOpportunityMerge.js';
 import {
   acquisitionLimits,
+  businessAgeYears,
   businessIdentityText,
+  governingMultiple,
   isSouthernCalifornia,
   namesSpecificTrade,
+  namesTargetIndustry,
+  onlyNamesCustomersOrTools,
   ownershipConditionTerms,
+  targetStateCode,
 } from './acquisitionCriteria.js';
 import { matchDealNarrative } from './dealHunterSemanticMatcher.js';
 import { trustedTargetStates } from './targetStates.js';
@@ -403,9 +408,6 @@ const profile = {
     'client accounts for',
   ],
   financialRiskKeywords: [
-    'declining revenue',
-    'revenue decline',
-    'sales decline',
     'negative trend',
     'project-based',
     'project based',
@@ -885,17 +887,19 @@ function applyScoreCaps(score, caps, concerns) {
 
 // Excluded-category words in a listing, split by what they say about it. A listing whose name
 // or industry names a specific trade is judged by that: an HVAC company that serves restaurants
-// is an HVAC company. Description words then only hold it back from automatic outreach. Any
-// other listing is still excluded by a word anywhere in its text, because a wrongly excluded
-// listing can be reviewed and a wrongly admitted one gets emailed.
+// is an HVAC company. Other listings ("Healthcare Services") are excluded by a word anywhere in
+// their text, unless each mention reads as a customer or a tool. Listings let through this way
+// are held back from automatic outreach.
 function excludedCategoryMatches(deal) {
   const everywhere = containsAny(deal.fullText, profile.excludedKeywords);
-  if (everywhere.length === 0 || !namesSpecificTrade(deal)
+  if (everywhere.length === 0
     || containsAny(businessIdentityText(deal), profile.excludedKeywords).length > 0
     || containsAny(deal.fullText, ownershipConditionTerms).length > 0) {
     return { excluded: everywhere, mentioned: [] };
   }
-  return { excluded: [], mentioned: everywhere };
+  const aboutOthers = namesSpecificTrade(deal) || (namesTargetIndustry(businessIdentityText(deal))
+    && everywhere.every((term) => onlyNamesCustomersOrTools(deal.description, term)));
+  return aboutOthers ? { excluded: [], mentioned: everywhere } : { excluded: everywhere, mentioned: [] };
 }
 
 function dealFieldPresent(value) {
@@ -963,6 +967,12 @@ export function scoreDeal(deal, ledger = null) {
     addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'excluded-mention.present');
   }
 
+  if (semantic.unclearRedFlags.length > 0) {
+    const reason = `Possible problem to check: ${semantic.unclearRedFlags.slice(0, 3).join('; ')}.`;
+    record?.absent('red-flag-mention.present', { field: 'fullText', terms: semantic.unclearRedFlags });
+    addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'red-flag-mention.present');
+  }
+
   if (isYes(deal.franchiseFlag)) {
     removeReasons.push('Franchise listing, which is outside the current acquisition strategy.');
     record?.gate('gate.franchise', 'Franchise listing, which is outside the current acquisition strategy.', { field: 'franchiseFlag', value: deal.franchiseFlag });
@@ -1003,8 +1013,9 @@ export function scoreDeal(deal, ledger = null) {
     }
   }
 
-  if (deal.yearsEstablished !== null) {
-    if (deal.yearsEstablished >= acquisitionLimits.minimumYearsEstablished) {
+  const businessAge = businessAgeYears(deal.yearsEstablished);
+  if (businessAge !== null) {
+    if (businessAge >= acquisitionLimits.minimumYearsEstablished) {
       score += 6;
       record?.adjust('age.established', 6, { field: 'yearsEstablished', value: deal.yearsEstablished });
       strengths.push('Business age clears the 5+ year preference.');
@@ -1023,7 +1034,8 @@ export function scoreDeal(deal, ledger = null) {
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
   }
 
-  if (deal.profitMultiple !== null) {
+  const multiple = governingMultiple(deal);
+  if (multiple?.stated) {
     if (deal.profitMultiple > 0 && deal.profitMultiple <= 3.25) {
       score += 12;
       record?.adjust('multiple.financeable', 12, { field: 'profitMultiple', value: deal.profitMultiple });
@@ -1042,8 +1054,8 @@ export function scoreDeal(deal, ledger = null) {
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit multiple is too high for a high-fit rating without exceptional structure.', 'multiple.too-high');
       concerns.push('Profit multiple is high for the current buying strategy.');
     }
-  } else if (deal.askingPrice && deal.annualProfit) {
-    const impliedMultiple = deal.askingPrice / deal.annualProfit;
+  } else if (multiple) {
+    const impliedMultiple = multiple.value;
 
     if (impliedMultiple <= 3.25) {
       score += 10;
@@ -1175,14 +1187,15 @@ export function scoreDeal(deal, ledger = null) {
     addScoreCap(scoreCaps, 72, `Financial quality risk language found: ${nonCapexFinancialRisks.slice(0, 3).join(', ')}.`, 'financial-risk.present');
   }
 
+  const stateCode = targetStateCode(deal.state);
   if (isSouthernCalifornia(deal)) {
     score += 6;
     record?.adjust('geography.southern-california', 6, { field: 'location', value: deal.location || deal.city || deal.county });
     strengths.push('Located in Southern California.');
-  } else if (deal.state && profile.targetStates.includes(deal.state)) {
+  } else if (stateCode) {
     score += 3;
-    record?.adjust('geography.target-state', 3, { field: 'state', value: deal.state });
-    strengths.push(`Located in target state ${deal.state}.`);
+    record?.adjust('geography.target-state', 3, { field: 'state', value: stateCode });
+    strengths.push(`Located in target state ${stateCode}.`);
   } else if (/yes/i.test(deal.remoteFlag)) {
     score += 3;
     record?.adjust('geography.remote', 3, { field: 'remoteFlag', value: deal.remoteFlag });

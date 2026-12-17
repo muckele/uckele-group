@@ -1,6 +1,7 @@
 import { getConfig } from '../config.js';
 import {
-  acquisitionLimits, namesTargetIndustry, otherUsStateIn, targetIndustryTerms,
+  acquisitionLimits, businessAgeYears, governingMultiple, namesTargetIndustry, otherUsStateIn,
+  targetIndustryTerms,
 } from './acquisitionCriteria.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
 
@@ -55,14 +56,8 @@ function evaluateProfit(deal, profile) {
 }
 
 function evaluateMultiple(deal, profile) {
-  let observed = finiteNumber(deal.profitMultiple);
-  if (observed === null) {
-    const askingPrice = finiteNumber(deal.askingPrice);
-    const annualProfit = finiteNumber(deal.annualProfit);
-    if (askingPrice !== null && annualProfit !== null && askingPrice > 0 && annualProfit > 0) {
-      observed = askingPrice / annualProfit;
-    }
-  }
+  const observed = governingMultiple({ profitMultiple: finiteNumber(deal.profitMultiple),
+    askingPrice: finiteNumber(deal.askingPrice), annualProfit: finiteNumber(deal.annualProfit) })?.value ?? null;
   const limit = { max: profile.maximumProfitMultiple };
   if (observed === null) return { id: 'multiple', outcome: 'unknown', observed: null, limit };
   const pass = observed > 0 && observed <= profile.maximumProfitMultiple;
@@ -92,7 +87,7 @@ function evaluateRevenue(deal, profile) {
 }
 
 function evaluateAge(deal, profile) {
-  const observed = finiteNumber(deal.yearsEstablished);
+  const observed = businessAgeYears(finiteNumber(deal.yearsEstablished));
   const limit = { min: profile.minimumYearsEstablished };
   if (observed !== null) {
     return { id: 'age', outcome: observed >= limit.min ? 'pass' : 'fail', observed, limit };
@@ -107,12 +102,13 @@ function evaluateGeography(deal, profile) {
   const fields = [deal.location, deal.state].map((value) => String(value || '').trim()).filter(Boolean);
   const targetStates = [...profile.targetStates];
   if (fields.length === 0) return { id: 'geography', outcome: 'unknown', observed: null, targetStates };
-  const pass = fields.some((field) => targetStatesIn(field, profile.targetStates).length > 0);
   const observed = boundedObserved(fields.join(' | '));
-  // A strong deal in another US state is acceptable, but the owner decides on each one.
-  if (!pass && otherUsStateIn(deal)) {
+  // A strong deal in another US state is acceptable, but the owner decides on each one. "Nevada,
+  // MO" names a target state too, so another state is looked for first.
+  if (otherUsStateIn(deal)) {
     return { id: 'geography', outcome: 'pass', observed, targetStates, ownerDecides: true };
   }
+  const pass = fields.some((field) => targetStatesIn(field, profile.targetStates).length > 0);
   return { id: 'geography', outcome: pass ? 'pass' : 'fail', observed, targetStates };
 }
 

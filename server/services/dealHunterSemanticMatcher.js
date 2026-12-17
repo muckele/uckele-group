@@ -11,7 +11,11 @@
 // Everything here is pure and synchronous. There is no model, no configuration,
 // and no I/O.
 
-// v2 adds the red-flag patterns below (lawsuits, turnarounds, falling revenue in any phrasing).
+import { findRedFlags } from './dealHunterRedFlags.js';
+import { denialOf, normalizeListingText, sentencesOf } from './listingSentences.js';
+
+// v2 adds the red flags in dealHunterRedFlags.js, and a comma ends a denied risk: "no debt, one
+// customer is half of revenue" is a risk.
 export const DEAL_SEMANTIC_MATCHER_VERSION = 'deal-semantic-matcher-v2';
 
 // How far back a negator or context marker can reach, in whitespace-delimited
@@ -80,13 +84,6 @@ export const dealSemanticSuppressionReasons = Object.freeze([
   'historical-only',
   'longer-phrase-precedence',
 ]);
-
-function normalizeMatcherText(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[‘’ʼ]/g, "'")
-    .replace(/[–—]/g, '-');
-}
 
 // Tokens keep internal hyphens and apostrophes ("no-price" stays one token and
 // is not the negator "no"; "isn't" survives as a unit) but shed surrounding
@@ -166,6 +163,19 @@ function immediateNonPrefix(text, start) {
   return /(^|[^a-z0-9])non[\s-]$/.test(before);
 }
 
+// Whether a denial before a risk is about that risk, reading only the text close to it.
+function denialReaches(text, { start, end }) {
+  const from = Math.max(0, start - 200);
+  for (const words of sentencesOf(text.slice(from, end + 60))) {
+    const first = words.findIndex((item) => from + item.end > start);
+    if (first === -1) continue;
+    let last = first;
+    while (last + 1 < words.length && from + words[last + 1].start < end) last += 1;
+    return denialOf(words, first, last) !== '';
+  }
+  return false;
+}
+
 // Reasons are checked most-specific first, so the recorded explanation is the
 // most informative one. "low customer concentration" reports the favorable
 // qualifier rather than the generic containment rule, even though both hold.
@@ -191,7 +201,7 @@ function suppressionReasonFor({ text, occurrence, polarity, containers }) {
     return 'negated-positive';
   }
 
-  if (windowHasNegator(window)) {
+  if (windowHasNegator(window) && (polarity === 'positive' || denialReaches(text, occurrence))) {
     return polarity === 'positive' ? 'negated-positive' : 'negated-risk';
   }
   if (polarity === 'positive') {
@@ -265,45 +275,14 @@ const familyKeywordSource = Object.freeze({
   financialRisk: 'financialRiskKeywords',
 });
 
-// A phrase never reaches across these: in "revenue grew while costs declined" costs fell.
-const redFlagStopWords = 'while|as|despite|but|when|and|grew|growing|growth|increased|increasing|rose|rising|up';
-const moneyWords = '(?:revenues?|sales|profits?|profitability|earnings|sde|ebitda|cash flow|income|billings)';
-// Problems the owner will not accept, in the phrasings listings use. A phrase list misses
-// "revenue has slowly declined", so these are patterns.
-const redFlagPatterns = [
-  // Legal trouble of the business itself, not a firm that works in litigation.
-  /\b(?:lawsuits?|being sued|litigation pending|(?:pending|ongoing|active|current|open|unresolved|facing|subject to|involved in|under) (?:litigation|legal (?:action|disputes?|matters?|issues?|proceedings?))|in litigation(?! (?:support|consulting|services)))\b/g,
-  // "Fast turnaround" is a selling point, so a bare "turnaround" never counts.
-  /\b(?:turn-?around (?:opportunity|situation|candidate|project|play)|(?:needs?|requires?|in need of) (?:a )?turn-?around|distressed (?:business|company|sale|asset|turn-?around|situation)|financially distressed|(?:in|filed(?: for)?|facing|under) (?:chapter (?:7|11) )?bankruptcy|in receivership|insolvent|unprofitable|operating at a loss|losing money)\b/g,
-  new RegExp(`\\b${moneyWords},?(?:\\s+(?!(?:${moneyWords}|${redFlagStopWords})\\b)[\\w'%$-]+,?){0,4}?\\s+(?:declin(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|dropp(?:ed|ing)|fell|fallen|falling|shrank|shrunk|shrinking|slipped|slumped|(?:is|are|was|were) down|down \\d+(?:\\.\\d+)?(?:%| percent))(?![a-z0-9])`, 'g'),
-  new RegExp(`\\b(?:(?:declining|decreasing|falling|shrinking|slumping)\\s+|(?:decline|decrease|drop|fall|dip)\\s+in\\s+)(?:\\w+\\s+){0,2}?${moneyWords}\\b`, 'g'),
-];
-
-function matchRedFlags(text) {
-  const matched = [];
-  const suppressed = [];
-  for (const pattern of redFlagPatterns) {
-    for (const match of text.matchAll(pattern)) {
-      const term = match[0].replace(/\s+/g, ' ').slice(0, 80);
-      // "Sales have never dropped" carries its negator inside the match.
-      const before = windowBefore(text, match.index);
-      if (tokenize(match[0]).some((token) => negatorTokens.has(token)) || windowHasNegator(before)
-        || windowHasSequence(before, [['free', 'of'], ['free', 'from'], ['clear', 'of']])) {
-        suppressed.push({ term, reason: 'negated-risk' });
-      } else if (!matched.includes(term)) matched.push(term);
-    }
-  }
-  return { matched, suppressed: suppressed.filter(({ term }) => !matched.includes(term)) };
-}
-
 /**
  * Match every semantic keyword family for one listing.
  *
- * Returns { matches, suppressed, matcherVersion } where `matches` has exactly
+ * Returns { matches, suppressed, unclearRedFlags, matcherVersion } where `matches` has exactly
  * the family -> [terms] shape the scorer's old substring matcher produced.
  */
 export function matchDealNarrative(fullText, profile) {
-  const text = normalizeMatcherText(fullText);
+  const text = normalizeListingText(fullText);
 
   // Opposite-polarity container spans for phrase precedence. Only positive
   // spans need collecting today ("low customer concentration" is a preferred
@@ -334,11 +313,11 @@ export function matchDealNarrative(fullText, profile) {
       suppressed.push({ family, term: item.term, reason: item.reason });
     }
   }
-  const redFlags = matchRedFlags(text);
-  // A keyword and a pattern can find the same words; count them once.
-  matches.financialRisk.push(...redFlags.matched.filter(
+  const redFlags = findRedFlags(text);
+  // A keyword and the red-flag reader can find the same words; count them once.
+  matches.financialRisk.push(...redFlags.blocking.filter(
     (phrase) => !matches.financialRisk.some((term) => phrase.includes(term.toLowerCase())),
   ));
-  for (const item of redFlags.suppressed) suppressed.push({ family: 'financialRisk', ...item });
-  return { matches, suppressed, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
+  for (const term of redFlags.denied) suppressed.push({ family: 'financialRisk', term, reason: 'negated-risk' });
+  return { matches, suppressed, unclearRedFlags: redFlags.unclear, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
 }

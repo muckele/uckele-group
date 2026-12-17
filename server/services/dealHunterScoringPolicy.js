@@ -140,6 +140,7 @@ export const dealScoreRules = Object.freeze({
   'geography.target-state': { dimension: 'strategic-geographic-fit', label: 'Located in a target state', evidenceClass: 'observed' },
   'geography.remote': { dimension: 'strategic-geographic-fit', label: 'Remote, relocatable, or absentee-run', evidenceClass: 'observed' },
 
+  'red-flag-mention.present': { dimension: 'concentration-quality-risk', label: 'Wording that may mean a problem', evidenceClass: 'heuristic' },
   'excluded-mention.present': { dimension: 'strategic-geographic-fit', label: 'Description mentions an excluded category', evidenceClass: 'heuristic' },
   'gate.excluded-category': { dimension: 'strategic-geographic-fit', label: 'Excluded category', evidenceClass: 'heuristic' },
   'gate.franchise': { dimension: 'strategic-geographic-fit', label: 'Franchise listing', evidenceClass: 'observed' },
