@@ -52,13 +52,22 @@
  *     When the checkpoint is missing or expired, `checkpointExpired` is true and `messages` holds
  *     every message of the requested threads; process idempotently by message id.
  *     Throws a code-only error on failure, so the caller never advances its checkpoint.
+ *   listMessagesFrom({ senders: [{ address, after }], recordedIds?, withBodyPrefix? })
+ *     -> { messages: Array<CimThreadMessage & { listMail: boolean }> }
+ *     Every message whose From is exactly one of `senders`, received at or after that sender's
+ *     `after` instant, in any thread or folder. Asks the mailbox for those senders only and never
+ *     for its own address. `recordedIds(ids)` names the messages already handled, which are not
+ *     read. `listMail` marks a mailing-list message (List-Id or List-Unsubscribe); its body is
+ *     never read, so `bodyPrefix` is null. Throws a code-only error when the answer would be
+ *     incomplete, so "nothing new" is never a guess.
  *   readMessageId({ messageId }) -> string (optional) the Message-ID header the provider gave
  *     an accepted message, which may differ from ours; throws a code-only error when unread.
  *   readSignature() -> { ok: true, sendAsEmail, html } | { ok: false, code } (optional) the
  *     owner's signature HTML for the configured send-as address, unsanitized ('' when there is
  *     none); never throws. Pursue emails end with it after emailSignatureHtml.js sanitizes it.
  */
-export const CIM_MAIL_PROVIDER_METHODS = Object.freeze(['readiness', 'send', 'findSent', 'listThreadChanges']);
+export const CIM_MAIL_PROVIDER_METHODS = Object.freeze(['readiness', 'send', 'findSent', 'listThreadChanges',
+  'listMessagesFrom']);
 export const CIM_SEND_OUTCOMES = Object.freeze(['accepted', 'definitive-failure', 'ambiguous', 'quota',
   'not-attempted']);
 export const CIM_THREAD_MESSAGE_HEADERS = Object.freeze({
@@ -94,6 +103,33 @@ export function senderDomain(senderAddress) {
   if (at < 1) return null;
   const domain = address.slice(at + 1).toLowerCase();
   return DOMAIN.test(domain) ? domain : null;
+}
+
+// No space, quote, bracket, colon or comma, and no leading "-": nothing that could widen or
+// change a mailbox search. Enrollment never accepts such an address either.
+const SEARCHABLE_ADDRESS = /^[^\s"(){}[\]<>:;,\\@-][^\s"(){}[\]<>:;,\\@]*@[^\s"(){}[\]<>:;,\\@]+$/;
+
+/**
+ * The senders of listMessagesFrom: address -> the earliest instant (ms) that counts, earliest
+ * first, without the mailbox's own address. Throws `gmail_broker_check_failed` for an address
+ * that is unsafe in a search or has no date bound.
+ */
+export function cimMessageSenders(senders, ownAddress) {
+  const own = String(ownAddress ?? '').trim().toLowerCase();
+  const earliest = new Map();
+  for (const sender of Array.isArray(senders) ? senders : []) {
+    const address = String(sender?.address ?? '').trim().toLowerCase();
+    if (address && address === own) continue;
+    const after = Date.parse(sender?.after ?? '');
+    if (address.length > 320 || !SEARCHABLE_ADDRESS.test(address) || !Number.isFinite(after)) {
+      const error = new Error('gmail_broker_check_failed');
+      error.code = 'gmail_broker_check_failed';
+      throw error;
+    }
+    earliest.set(address, Math.min(after, earliest.get(address) ?? Infinity));
+  }
+  return new Map([...earliest].sort(([leftAddress, left], [rightAddress, right]) =>
+    left - right || leftAddress.localeCompare(rightAddress)));
 }
 
 /** `<{transmissionId}@{sender domain}>`, or null when either part is unsafe in a header. */

@@ -121,3 +121,28 @@ test('fake provider can rewrite Message-IDs as Gmail may: findSent and readMessa
   await assert.rejects(fake.readMessageId({ messageId: sent.messageId }), { code: 'gmail_message_read_failed' });
   await assert.rejects(fake.readMessageId({ messageId: 'unknown' }), { code: 'gmail_message_read_failed' });
 });
+
+test('fake provider lists messages from given senders only, as Gmail does, and can fail that check', async () => {
+  let now = '2026-11-03T15:00:00.000Z';
+  const fake = createFakeCimProvider({ now: () => new Date(now) });
+  const sent = await fake.send(message('tx-1'));
+  const early = fake.injectNewThread({ headers: { from: 'bob@brokerage.com' } });
+  now = '2026-11-03T16:00:00.000Z';
+  const reply = fake.injectReply(sent.threadId, { headers: { from: 'Bob <BOB@brokerage.com>' }, bodyPrefix: 'Hi.' });
+  const fresh = fake.injectNewThread({ headers: { from: 'bob@brokerage.com' }, bodyPrefix: 'No longer available' });
+  const news = fake.injectNewThread({ headers: { from: 'bob@brokerage.com' }, bodyPrefix: 'unsubscribe', listMail: true });
+  fake.injectNewThread({ headers: { from: 'someone@else.com' } });
+  assert.notEqual(fresh.threadId, sent.threadId);
+  const senders = [{ address: 'Bob@brokerage.com', after: '2026-11-03T15:30:00.000Z' }];
+  const { messages } = await fake.listMessagesFrom({ senders, withBodyPrefix: true, recordedIds: async () => [reply.id] });
+  assert.deepEqual(messages.map((item) => [item.id, item.threadId, item.listMail, item.bodyPrefix]),
+    [[fresh.id, fresh.threadId, false, 'No longer available'], [news.id, news.threadId, true, null]]);
+  assert.deepEqual((await fake.listMessagesFrom({ senders: [{ ...senders[0], after: '2026-11-03T14:00:00.000Z' }] }))
+    .messages.map((item) => item.id), [early.id, reply.id, fresh.id, news.id]);
+  assert.deepEqual((await fake.listMessagesFrom({ senders: [{ address: 'owner@domain.com', after: at }] })).messages, []);
+  assert.deepEqual(fake.senderChecks.at(-1), []);
+  assert.deepEqual(fake.senderChecks[0], ['bob@brokerage.com']);
+  fake.failSenderCheckNext();
+  await assert.rejects(fake.listMessagesFrom({ senders }), { code: 'gmail_broker_check_failed' });
+  assert.equal((await fake.listMessagesFrom({ senders })).messages.length, 3);
+});
