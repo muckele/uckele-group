@@ -15,14 +15,13 @@ const {
 } = await import('../server/services/dealHunterScoring.js');
 const {
   DEAL_SCORING_RULES_VERSION,
-  DEAL_SCORING_RULES_VERSION_PREVIOUS,
   dealScoreDimensionIds,
   dealScoreRules,
 } = await import('../server/services/dealHunterScoringPolicy.js');
 const { buildScoringCorpus } = await import('./fixtures/dealHunterScoringCorpus.js');
 
 const baseline = JSON.parse(fs.readFileSync(
-  fileURLToPath(new URL('./fixtures/dealHunterFitV2Baseline.json', import.meta.url)),
+  fileURLToPath(new URL('./fixtures/dealHunterFitV3Baseline.json', import.meta.url)),
   'utf8',
 ));
 
@@ -62,19 +61,13 @@ function baseDeal(overrides = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// v2 compatibility. This is the load-bearing guarantee of Phase 3A: decomposing
-// the scorer into dimensions must not move a single score, status, or gate.
+// Regression baseline: a change that moves a score must come with a new rules version.
 // ---------------------------------------------------------------------------
 
-// The baseline was captured under deal-hunter-fit-v2, before the scorer was
-// decomposed into dimensions and before the semantic matcher landed. Asserting
-// it case by case under the current rules version is the cross-version
-// compatibility claim: v2.1 corrects which keyword occurrences count, and no
-// case in this corpus contains negated or qualified language, so every score
-// must still reproduce exactly.
-test('the frozen deal-hunter-fit-v2 corpus scores identically under the current rules version', () => {
-  assert.equal(baseline.scoringRuleVersion, DEAL_SCORING_RULES_VERSION_PREVIOUS);
-  assert.equal(DEAL_SCORING_RULES_VERSION, 'deal-hunter-fit-v2.1');
+// Recorded under deal-hunter-fit-v3 (the owner's 2026-12-16 criteria).
+test('the frozen deal-hunter-fit-v3 corpus scores identically under the current rules version', () => {
+  assert.equal(baseline.scoringRuleVersion, DEAL_SCORING_RULES_VERSION);
+  assert.equal(DEAL_SCORING_RULES_VERSION, 'deal-hunter-fit-v3');
   const corpus = buildScoringCorpus();
   assert.equal(corpus.length, baseline.caseCount);
   assert.equal(baseline.caseCount, 506);
@@ -95,10 +88,10 @@ test('the frozen deal-hunter-fit-v2 corpus scores identically under the current 
       drift.push({ id: deal.id, expected, actual: { score: scored.score, status: scored.scoreStatus } });
     }
   }
-  assert.deepEqual(drift, [], `v2 scoring drifted on ${drift.length} case(s)`);
+  assert.deepEqual(drift, [], `scoring drifted on ${drift.length} case(s)`);
 });
 
-test('scoreOpportunity reports the v2 score verbatim and reconciles to it', () => {
+test('scoreOpportunity reports the scorer\'s score verbatim and reconciles to it', () => {
   const corpus = buildScoringCorpus();
   for (const deal of corpus) {
     const plain = scoreDeal(deal);

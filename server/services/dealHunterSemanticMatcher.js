@@ -11,7 +11,8 @@
 // Everything here is pure and synchronous. There is no model, no configuration,
 // and no I/O.
 
-export const DEAL_SEMANTIC_MATCHER_VERSION = 'deal-semantic-matcher-v1';
+// v2 adds the red-flag patterns below (lawsuits, turnarounds, falling revenue in any phrasing).
+export const DEAL_SEMANTIC_MATCHER_VERSION = 'deal-semantic-matcher-v2';
 
 // How far back a negator or context marker can reach, in whitespace-delimited
 // tokens, before a matched phrase. The window never crosses a clause boundary.
@@ -264,6 +265,35 @@ const familyKeywordSource = Object.freeze({
   financialRisk: 'financialRiskKeywords',
 });
 
+// A phrase never reaches across these: in "revenue grew while costs declined" costs fell.
+const redFlagStopWords = 'while|as|despite|but|when|and|grew|growing|growth|increased|increasing|rose|rising|up';
+const moneyWords = '(?:revenues?|sales|profits?|profitability|earnings|sde|ebitda|cash flow|income|billings)';
+// Problems the owner will not accept, in the phrasings listings use. A phrase list misses
+// "revenue has slowly declined", so these are patterns.
+const redFlagPatterns = [
+  // Legal trouble of the business itself, not a firm that works in litigation.
+  /\b(?:lawsuits?|being sued|litigation pending|(?:pending|ongoing|active|current|open|unresolved|facing|subject to|involved in|under) (?:litigation|legal (?:action|disputes?|matters?|issues?|proceedings?))|in litigation(?! (?:support|consulting|services)))\b/g,
+  // "Fast turnaround" is a selling point, so a bare "turnaround" never counts.
+  /\b(?:turn-?around (?:opportunity|situation|candidate|project|play)|(?:needs?|requires?|in need of) (?:a )?turn-?around|distressed (?:business|company|sale|asset|turn-?around|situation)|financially distressed|(?:in|filed(?: for)?|facing|under) (?:chapter (?:7|11) )?bankruptcy|in receivership|insolvent|unprofitable|operating at a loss|losing money)\b/g,
+  new RegExp(`\\b${moneyWords}(?:\\s+(?!(?:${moneyWords}|${redFlagStopWords})\\b)[\\w'%$-]+){0,4}?\\s+(?:declin(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|dropp(?:ed|ing)|fell|fallen|falling|shrank|shrunk|shrinking|slipped|slumped|(?:is|are|was|were) down)\\b`, 'g'),
+  new RegExp(`\\b(?:(?:declining|decreasing|falling|shrinking|slumping)\\s+|(?:decline|decrease|drop|fall|dip)\\s+in\\s+)(?:\\w+\\s+){0,2}?${moneyWords}\\b`, 'g'),
+];
+
+function matchRedFlags(text) {
+  const matched = [];
+  const suppressed = [];
+  for (const pattern of redFlagPatterns) {
+    for (const match of text.matchAll(pattern)) {
+      const term = match[0].replace(/\s+/g, ' ').slice(0, 80);
+      // "Sales have never dropped" carries its negator inside the match.
+      if (tokenize(match[0]).some((token) => negatorTokens.has(token)) || windowHasNegator(windowBefore(text, match.index))) {
+        suppressed.push({ term, reason: 'negated-risk' });
+      } else if (!matched.includes(term)) matched.push(term);
+    }
+  }
+  return { matched, suppressed: suppressed.filter(({ term }) => !matched.includes(term)) };
+}
+
 /**
  * Match every semantic keyword family for one listing.
  *
@@ -302,5 +332,11 @@ export function matchDealNarrative(fullText, profile) {
       suppressed.push({ family, term: item.term, reason: item.reason });
     }
   }
+  const redFlags = matchRedFlags(text);
+  // A keyword and a pattern can find the same words; count them once.
+  matches.financialRisk.push(...redFlags.matched.filter(
+    (phrase) => !matches.financialRisk.some((term) => phrase.includes(term.toLowerCase())),
+  ));
+  for (const item of redFlags.suppressed) suppressed.push({ family: 'financialRisk', ...item });
   return { matches, suppressed, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
 }

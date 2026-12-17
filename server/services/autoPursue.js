@@ -309,9 +309,10 @@ function timestampOf(value) {
  * - a material change (profit, revenue, or asking price) was accepted after the score
  *   was written. A change with no usable time, or a score with no usable scored_at
  *   while a change exists, fails closed;
- * - the inbox row's current source facts now fail a must-have (profit, multiple,
- *   geography, industry, or a gate). A rule is re-read only from a current source
- *   observation (industry, location, profit, multiple, asking price); the score's own
+ * - the inbox row's current source facts now fail a must-have (profit, multiple, price,
+ *   revenue, geography, industry, or a gate) or move it to a state the owner decides on. A
+ *   rule is re-read only from a current source observation (industry, location, profit,
+ *   multiple, asking price, revenue); the score's own
  *   name and state only accompany those, so a missing observation never blocks here.
  * latest_accepted_observation_at is deliberately not compared: it advances on every
  * accepted import even when no value changed, and the score refresh skips (and does
@@ -329,9 +330,9 @@ export function autoPursueCriteriaStale(row = {}) {
     name: observed(row.industry) ? row.name : '', industry: row.industry,
     location: observed(row.location) ? row.location : '', state: observed(row.location) ? row.state : '',
     annualProfit: row.annual_profit, profitMultiple: row.profit_multiple, askingPrice: row.asking_price,
-    fitScore: row.fit_score, gates: row.gates,
+    annualRevenue: row.annual_revenue, fitScore: row.fit_score, gates: row.gates,
   });
-  return current.failed.length > 0;
+  return current.failed.length > 0 || current.mustHaves.some((entry) => entry.ownerDecides);
 }
 
 /** True when the caller supplied a fingerprint map (possibly empty) from a refresh just run. */

@@ -1,13 +1,13 @@
 {
-  "scoringRuleVersion": "deal-hunter-fit-v2",
+  "scoringRuleVersion": "deal-hunter-fit-v3",
   "completenessPolicyVersion": "deal-hunter-completeness-v1",
   "generatedFrom": "test/fixtures/dealHunterScoringCorpus.js",
   "caseCount": 506,
   "distribution": {
     "provisional": 16,
-    "remove": 346,
-    "watchlist": 111,
-    "high-fit": 33
+    "remove": 337,
+    "watchlist": 134,
+    "high-fit": 19
   },
   "cases": [
     {
@@ -66,7 +66,7 @@
     },
     {
       "id": "none-missing-rich-multiple",
-      "score": 23,
+      "score": 30,
       "shouldRemove": true,
       "scoreStatus": "provisional",
       "evidenceConfidence": "low",
@@ -137,7 +137,7 @@
     },
     {
       "id": "none-far-below-no-price",
-      "score": 9,
+      "score": 5,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -154,7 +154,7 @@
     },
     {
       "id": "none-far-below-cheap-multiple",
-      "score": 30,
+      "score": 26,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -170,7 +170,7 @@
     },
     {
       "id": "none-far-below-workable-multiple",
-      "score": 20,
+      "score": 16,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -185,7 +185,7 @@
     },
     {
       "id": "none-far-below-rich-multiple",
-      "score": 4,
+      "score": 7,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -218,7 +218,7 @@
     },
     {
       "id": "none-far-below-implied-only",
-      "score": 2,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -233,7 +233,7 @@
     },
     {
       "id": "none-far-below-tiny-price",
-      "score": 13,
+      "score": 9,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -297,7 +297,7 @@
     },
     {
       "id": "none-below-floor-rich-multiple",
-      "score": 24,
+      "score": 31,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -521,14 +521,14 @@
     },
     {
       "id": "none-in-band-high-rich-multiple",
-      "score": 41,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "score": 48,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "medium",
       "completenessScore": 74,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "industry",
         "description",
@@ -583,15 +583,15 @@
       ]
     },
     {
-      "id": "none-above-band-no-price",
-      "score": 27,
-      "shouldRemove": true,
+      "id": "none-in-band-top-no-price",
+      "score": 49,
+      "shouldRemove": false,
       "scoreStatus": "provisional",
       "evidenceConfidence": "low",
       "completenessScore": 54,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "askingPrice",
         "industry",
@@ -601,7 +601,7 @@
       ]
     },
     {
-      "id": "none-above-band-cheap-multiple",
+      "id": "none-in-band-top-cheap-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -616,23 +616,23 @@
       ]
     },
     {
-      "id": "none-above-band-workable-multiple",
-      "score": 38,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "none-in-band-top-workable-multiple",
+      "score": 60,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 80,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "industry",
         "description"
       ]
     },
     {
-      "id": "none-above-band-rich-multiple",
-      "score": 22,
+      "id": "none-in-band-top-rich-multiple",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -648,8 +648,8 @@
       ]
     },
     {
-      "id": "none-above-band-expensive-multiple",
-      "score": 0,
+      "id": "none-in-band-top-expensive-multiple",
+      "score": 19,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -664,7 +664,7 @@
       ]
     },
     {
-      "id": "none-above-band-implied-only",
+      "id": "none-in-band-top-implied-only",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -679,15 +679,15 @@
       ]
     },
     {
-      "id": "none-above-band-tiny-price",
-      "score": 31,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "none-in-band-top-tiny-price",
+      "score": 53,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "medium",
       "completenessScore": 70,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "industry",
         "description",
@@ -696,7 +696,7 @@
     },
     {
       "id": "none-far-above-band-no-price",
-      "score": 22,
+      "score": 18,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -713,7 +713,7 @@
     },
     {
       "id": "none-far-above-band-cheap-multiple",
-      "score": 38,
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -729,7 +729,7 @@
     },
     {
       "id": "none-far-above-band-workable-multiple",
-      "score": 33,
+      "score": 29,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -745,7 +745,7 @@
     },
     {
       "id": "none-far-above-band-rich-multiple",
-      "score": 10,
+      "score": 13,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -776,7 +776,7 @@
     },
     {
       "id": "none-far-above-band-implied-only",
-      "score": 36,
+      "score": 32,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -793,7 +793,7 @@
     },
     {
       "id": "none-far-above-band-tiny-price",
-      "score": 26,
+      "score": 22,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -860,7 +860,7 @@
     },
     {
       "id": "bare-missing-rich-multiple",
-      "score": 25,
+      "score": 32,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -927,7 +927,7 @@
     },
     {
       "id": "bare-far-below-no-price",
-      "score": 11,
+      "score": 7,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -943,7 +943,7 @@
     },
     {
       "id": "bare-far-below-cheap-multiple",
-      "score": 27,
+      "score": 23,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -957,7 +957,7 @@
     },
     {
       "id": "bare-far-below-workable-multiple",
-      "score": 24,
+      "score": 20,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -972,7 +972,7 @@
     },
     {
       "id": "bare-far-below-rich-multiple",
-      "score": 1,
+      "score": 4,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -1016,7 +1016,7 @@
     },
     {
       "id": "bare-far-below-tiny-price",
-      "score": 17,
+      "score": 13,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -1077,7 +1077,7 @@
     },
     {
       "id": "bare-below-floor-rich-multiple",
-      "score": 28,
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -1182,14 +1182,14 @@
     },
     {
       "id": "bare-in-band-low-rich-multiple",
-      "score": 40,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "score": 47,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 88,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "description"
       ]
@@ -1212,7 +1212,7 @@
     },
     {
       "id": "bare-in-band-low-implied-only",
-      "score": 60,
+      "score": 66,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -1346,8 +1346,8 @@
       ]
     },
     {
-      "id": "bare-above-band-no-price",
-      "score": 29,
+      "id": "bare-in-band-top-no-price",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -1361,8 +1361,8 @@
       ]
     },
     {
-      "id": "bare-above-band-cheap-multiple",
-      "score": 45,
+      "id": "bare-in-band-top-cheap-multiple",
+      "score": 67,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -1375,7 +1375,7 @@
       ]
     },
     {
-      "id": "bare-above-band-workable-multiple",
+      "id": "bare-in-band-top-workable-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -1391,23 +1391,23 @@
       ]
     },
     {
-      "id": "bare-above-band-rich-multiple",
-      "score": 19,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "bare-in-band-top-rich-multiple",
+      "score": 48,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 82,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "description",
         "yearsEstablished"
       ]
     },
     {
-      "id": "bare-above-band-expensive-multiple",
-      "score": 0,
+      "id": "bare-in-band-top-expensive-multiple",
+      "score": 21,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -1420,22 +1420,22 @@
       ]
     },
     {
-      "id": "bare-above-band-implied-only",
-      "score": 43,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "bare-in-band-top-implied-only",
+      "score": 65,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "medium",
       "completenessScore": 78,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "description",
         "brokerContact"
       ]
     },
     {
-      "id": "bare-above-band-tiny-price",
+      "id": "bare-in-band-top-tiny-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -1451,7 +1451,7 @@
     },
     {
       "id": "bare-far-above-band-no-price",
-      "score": 19,
+      "score": 15,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -1482,7 +1482,7 @@
     },
     {
       "id": "bare-far-above-band-workable-multiple",
-      "score": 30,
+      "score": 26,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -1496,7 +1496,7 @@
     },
     {
       "id": "bare-far-above-band-rich-multiple",
-      "score": 14,
+      "score": 17,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -1541,7 +1541,7 @@
     },
     {
       "id": "bare-far-above-band-tiny-price",
-      "score": 23,
+      "score": 19,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -1604,7 +1604,7 @@
     },
     {
       "id": "recurring-missing-rich-multiple",
-      "score": 69,
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "medium",
@@ -1668,7 +1668,7 @@
     },
     {
       "id": "recurring-far-below-no-price",
-      "score": 52,
+      "score": 51,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -1723,7 +1723,7 @@
     },
     {
       "id": "recurring-far-below-expensive-multiple",
-      "score": 25,
+      "score": 21,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -1778,13 +1778,13 @@
     },
     {
       "id": "recurring-below-floor-cheap-multiple",
-      "score": 98,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 90,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": [
         "brokerContact"
@@ -1806,7 +1806,7 @@
     },
     {
       "id": "recurring-below-floor-rich-multiple",
-      "score": 72,
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -1834,13 +1834,13 @@
     },
     {
       "id": "recurring-below-floor-implied-only",
-      "score": 78,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
@@ -1888,13 +1888,13 @@
     },
     {
       "id": "recurring-in-band-low-workable-multiple",
-      "score": 100,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
@@ -1998,13 +1998,13 @@
     },
     {
       "id": "recurring-in-band-high-rich-multiple",
-      "score": 82,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
@@ -2050,8 +2050,8 @@
       "missingEvidence": []
     },
     {
-      "id": "recurring-above-band-no-price",
-      "score": 73,
+      "id": "recurring-in-band-top-no-price",
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -2064,7 +2064,7 @@
       ]
     },
     {
-      "id": "recurring-above-band-cheap-multiple",
+      "id": "recurring-in-band-top-cheap-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -2079,8 +2079,8 @@
       ]
     },
     {
-      "id": "recurring-above-band-workable-multiple",
-      "score": 86,
+      "id": "recurring-in-band-top-workable-multiple",
+      "score": 100,
       "shouldRemove": false,
       "scoreStatus": "high-fit",
       "evidenceConfidence": "high",
@@ -2093,7 +2093,7 @@
       ]
     },
     {
-      "id": "recurring-above-band-rich-multiple",
+      "id": "recurring-in-band-top-rich-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -2105,21 +2105,21 @@
       "missingEvidence": []
     },
     {
-      "id": "recurring-above-band-expensive-multiple",
-      "score": 43,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "recurring-in-band-top-expensive-multiple",
+      "score": 65,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 90,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "brokerContact"
       ]
     },
     {
-      "id": "recurring-above-band-implied-only",
+      "id": "recurring-in-band-top-implied-only",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -2133,7 +2133,7 @@
       ]
     },
     {
-      "id": "recurring-above-band-tiny-price",
+      "id": "recurring-in-band-top-tiny-price",
       "score": 66,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
@@ -2189,7 +2189,7 @@
     },
     {
       "id": "recurring-far-above-band-rich-multiple",
-      "score": 58,
+      "score": 61,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -2396,7 +2396,7 @@
     },
     {
       "id": "resilient-far-below-rich-multiple",
-      "score": 40,
+      "score": 43,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -2408,7 +2408,7 @@
     },
     {
       "id": "resilient-far-below-expensive-multiple",
-      "score": 22,
+      "score": 18,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -2423,7 +2423,7 @@
     },
     {
       "id": "resilient-far-below-implied-only",
-      "score": 40,
+      "score": 36,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -2735,7 +2735,7 @@
       "missingEvidence": []
     },
     {
-      "id": "resilient-above-band-no-price",
+      "id": "resilient-in-band-top-no-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -2751,7 +2751,7 @@
       ]
     },
     {
-      "id": "resilient-above-band-cheap-multiple",
+      "id": "resilient-in-band-top-cheap-multiple",
       "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
@@ -2765,7 +2765,7 @@
       ]
     },
     {
-      "id": "resilient-above-band-workable-multiple",
+      "id": "resilient-in-band-top-workable-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -2777,8 +2777,8 @@
       "missingEvidence": []
     },
     {
-      "id": "resilient-above-band-rich-multiple",
-      "score": 58,
+      "id": "resilient-in-band-top-rich-multiple",
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -2791,7 +2791,7 @@
       ]
     },
     {
-      "id": "resilient-above-band-expensive-multiple",
+      "id": "resilient-in-band-top-expensive-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -2805,7 +2805,7 @@
       ]
     },
     {
-      "id": "resilient-above-band-implied-only",
+      "id": "resilient-in-band-top-implied-only",
       "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
@@ -2819,7 +2819,7 @@
       ]
     },
     {
-      "id": "resilient-above-band-tiny-price",
+      "id": "resilient-in-band-top-tiny-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -2834,7 +2834,7 @@
     },
     {
       "id": "resilient-far-above-band-no-price",
-      "score": 58,
+      "score": 54,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -2862,7 +2862,7 @@
     },
     {
       "id": "resilient-far-above-band-workable-multiple",
-      "score": 71,
+      "score": 67,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -2889,7 +2889,7 @@
     },
     {
       "id": "resilient-far-above-band-expensive-multiple",
-      "score": 28,
+      "score": 24,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -2916,7 +2916,7 @@
     },
     {
       "id": "resilient-far-above-band-tiny-price",
-      "score": 64,
+      "score": 60,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -2978,7 +2978,7 @@
     },
     {
       "id": "managed-missing-rich-multiple",
-      "score": 56,
+      "score": 63,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "medium",
@@ -3041,7 +3041,7 @@
     },
     {
       "id": "managed-far-below-no-price",
-      "score": 42,
+      "score": 38,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -3069,14 +3069,14 @@
     },
     {
       "id": "managed-far-below-workable-multiple",
-      "score": 46,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 42,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 100,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": []
     },
     {
@@ -3096,7 +3096,7 @@
     },
     {
       "id": "managed-far-below-expensive-multiple",
-      "score": 12,
+      "score": 8,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3110,7 +3110,7 @@
     },
     {
       "id": "managed-far-below-implied-only",
-      "score": 34,
+      "score": 31,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3122,7 +3122,7 @@
     },
     {
       "id": "managed-far-below-tiny-price",
-      "score": 39,
+      "score": 35,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3179,7 +3179,7 @@
     },
     {
       "id": "managed-below-floor-rich-multiple",
-      "score": 50,
+      "score": 57,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3423,8 +3423,8 @@
       ]
     },
     {
-      "id": "managed-above-band-no-price",
-      "score": 60,
+      "id": "managed-in-band-top-no-price",
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3438,7 +3438,7 @@
       ]
     },
     {
-      "id": "managed-above-band-cheap-multiple",
+      "id": "managed-in-band-top-cheap-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -3450,8 +3450,8 @@
       "missingEvidence": []
     },
     {
-      "id": "managed-above-band-workable-multiple",
-      "score": 64,
+      "id": "managed-in-band-top-workable-multiple",
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3464,7 +3464,7 @@
       ]
     },
     {
-      "id": "managed-above-band-rich-multiple",
+      "id": "managed-in-band-top-rich-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -3478,21 +3478,21 @@
       ]
     },
     {
-      "id": "managed-above-band-expensive-multiple",
-      "score": 30,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "managed-in-band-top-expensive-multiple",
+      "score": 52,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 94,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "yearsEstablished"
       ]
     },
     {
-      "id": "managed-above-band-implied-only",
+      "id": "managed-in-band-top-implied-only",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -3506,8 +3506,8 @@
       ]
     },
     {
-      "id": "managed-above-band-tiny-price",
-      "score": 57,
+      "id": "managed-in-band-top-tiny-price",
+      "score": 66,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3534,7 +3534,7 @@
     },
     {
       "id": "managed-far-above-band-cheap-multiple",
-      "score": 71,
+      "score": 67,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3561,7 +3561,7 @@
     },
     {
       "id": "managed-far-above-band-rich-multiple",
-      "score": 36,
+      "score": 39,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3573,7 +3573,7 @@
     },
     {
       "id": "managed-far-above-band-expensive-multiple",
-      "score": 25,
+      "score": 21,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3588,7 +3588,7 @@
     },
     {
       "id": "managed-far-above-band-implied-only",
-      "score": 69,
+      "score": 65,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -3663,7 +3663,7 @@
     },
     {
       "id": "ownerDependent-missing-rich-multiple",
-      "score": 29,
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -3727,7 +3727,7 @@
     },
     {
       "id": "ownerDependent-far-below-no-price",
-      "score": 15,
+      "score": 11,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3741,7 +3741,7 @@
     },
     {
       "id": "ownerDependent-far-below-cheap-multiple",
-      "score": 31,
+      "score": 27,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3753,7 +3753,7 @@
     },
     {
       "id": "ownerDependent-far-below-workable-multiple",
-      "score": 28,
+      "score": 24,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3768,7 +3768,7 @@
     },
     {
       "id": "ownerDependent-far-below-rich-multiple",
-      "score": 5,
+      "score": 8,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3794,7 +3794,7 @@
     },
     {
       "id": "ownerDependent-far-below-implied-only",
-      "score": 3,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3808,7 +3808,7 @@
     },
     {
       "id": "ownerDependent-far-below-tiny-price",
-      "score": 21,
+      "score": 17,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3863,7 +3863,7 @@
     },
     {
       "id": "ownerDependent-below-floor-rich-multiple",
-      "score": 32,
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -3958,14 +3958,14 @@
     },
     {
       "id": "ownerDependent-in-band-low-rich-multiple",
-      "score": 44,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "score": 51,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 90,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "brokerContact"
       ]
@@ -3986,7 +3986,7 @@
     },
     {
       "id": "ownerDependent-in-band-low-implied-only",
-      "score": 64,
+      "score": 70,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -4109,8 +4109,8 @@
       ]
     },
     {
-      "id": "ownerDependent-above-band-no-price",
-      "score": 33,
+      "id": "ownerDependent-in-band-top-no-price",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4123,8 +4123,8 @@
       ]
     },
     {
-      "id": "ownerDependent-above-band-cheap-multiple",
-      "score": 49,
+      "id": "ownerDependent-in-band-top-cheap-multiple",
+      "score": 71,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -4137,7 +4137,7 @@
       ]
     },
     {
-      "id": "ownerDependent-above-band-workable-multiple",
+      "id": "ownerDependent-in-band-top-workable-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -4151,22 +4151,22 @@
       ]
     },
     {
-      "id": "ownerDependent-above-band-rich-multiple",
-      "score": 23,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "ownerDependent-in-band-top-rich-multiple",
+      "score": 52,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 94,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "yearsEstablished"
       ]
     },
     {
-      "id": "ownerDependent-above-band-expensive-multiple",
-      "score": 3,
+      "id": "ownerDependent-in-band-top-expensive-multiple",
+      "score": 25,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4179,8 +4179,8 @@
       ]
     },
     {
-      "id": "ownerDependent-above-band-implied-only",
-      "score": 47,
+      "id": "ownerDependent-in-band-top-implied-only",
+      "score": 69,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -4191,7 +4191,7 @@
       "missingEvidence": []
     },
     {
-      "id": "ownerDependent-above-band-tiny-price",
+      "id": "ownerDependent-in-band-top-tiny-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -4206,7 +4206,7 @@
     },
     {
       "id": "ownerDependent-far-above-band-no-price",
-      "score": 23,
+      "score": 19,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -4234,7 +4234,7 @@
     },
     {
       "id": "ownerDependent-far-above-band-workable-multiple",
-      "score": 34,
+      "score": 30,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4246,7 +4246,7 @@
     },
     {
       "id": "ownerDependent-far-above-band-rich-multiple",
-      "score": 18,
+      "score": 21,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4287,7 +4287,7 @@
     },
     {
       "id": "ownerDependent-far-above-band-tiny-price",
-      "score": 27,
+      "score": 23,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4350,7 +4350,7 @@
     },
     {
       "id": "concentrated-missing-rich-multiple",
-      "score": 32,
+      "score": 39,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -4413,7 +4413,7 @@
     },
     {
       "id": "concentrated-far-below-no-price",
-      "score": 18,
+      "score": 14,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4442,7 +4442,7 @@
     },
     {
       "id": "concentrated-far-below-workable-multiple",
-      "score": 31,
+      "score": 27,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4456,7 +4456,7 @@
     },
     {
       "id": "concentrated-far-below-rich-multiple",
-      "score": 13,
+      "score": 16,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4482,7 +4482,7 @@
     },
     {
       "id": "concentrated-far-below-implied-only",
-      "score": 13,
+      "score": 9,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4496,7 +4496,7 @@
     },
     {
       "id": "concentrated-far-below-tiny-price",
-      "score": 24,
+      "score": 20,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4551,7 +4551,7 @@
     },
     {
       "id": "concentrated-below-floor-rich-multiple",
-      "score": 35,
+      "score": 42,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4742,7 +4742,7 @@
     },
     {
       "id": "concentrated-in-band-high-rich-multiple",
-      "score": 50,
+      "score": 57,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -4794,22 +4794,22 @@
       "missingEvidence": []
     },
     {
-      "id": "concentrated-above-band-no-price",
-      "score": 36,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "concentrated-in-band-top-no-price",
+      "score": 58,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 80,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "askingPrice",
         "brokerContact"
       ]
     },
     {
-      "id": "concentrated-above-band-cheap-multiple",
+      "id": "concentrated-in-band-top-cheap-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -4823,8 +4823,8 @@
       ]
     },
     {
-      "id": "concentrated-above-band-workable-multiple",
-      "score": 49,
+      "id": "concentrated-in-band-top-workable-multiple",
+      "score": 71,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -4837,8 +4837,8 @@
       ]
     },
     {
-      "id": "concentrated-above-band-rich-multiple",
-      "score": 31,
+      "id": "concentrated-in-band-top-rich-multiple",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4851,8 +4851,8 @@
       ]
     },
     {
-      "id": "concentrated-above-band-expensive-multiple",
-      "score": 6,
+      "id": "concentrated-in-band-top-expensive-multiple",
+      "score": 28,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4863,7 +4863,7 @@
       "missingEvidence": []
     },
     {
-      "id": "concentrated-above-band-implied-only",
+      "id": "concentrated-in-band-top-implied-only",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -4877,15 +4877,15 @@
       ]
     },
     {
-      "id": "concentrated-above-band-tiny-price",
-      "score": 42,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "concentrated-in-band-top-tiny-price",
+      "score": 64,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 84,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": [
         "yearsEstablished",
         "brokerContact"
@@ -4893,7 +4893,7 @@
     },
     {
       "id": "concentrated-far-above-band-no-price",
-      "score": 31,
+      "score": 27,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4907,14 +4907,14 @@
     },
     {
       "id": "concentrated-far-above-band-cheap-multiple",
-      "score": 47,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 43,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 100,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": []
     },
     {
@@ -4934,7 +4934,7 @@
     },
     {
       "id": "concentrated-far-above-band-rich-multiple",
-      "score": 21,
+      "score": 24,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4948,7 +4948,7 @@
     },
     {
       "id": "concentrated-far-above-band-expensive-multiple",
-      "score": 1,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -4960,21 +4960,21 @@
     },
     {
       "id": "concentrated-far-above-band-implied-only",
-      "score": 45,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 41,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 90,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": [
         "brokerContact"
       ]
     },
     {
       "id": "concentrated-far-above-band-tiny-price",
-      "score": 34,
+      "score": 33,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5099,7 +5099,7 @@
     },
     {
       "id": "capexHeavy-far-below-no-price",
-      "score": 24,
+      "score": 20,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -5115,7 +5115,7 @@
     },
     {
       "id": "capexHeavy-far-below-cheap-multiple",
-      "score": 40,
+      "score": 36,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5129,7 +5129,7 @@
     },
     {
       "id": "capexHeavy-far-below-workable-multiple",
-      "score": 34,
+      "score": 31,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5141,7 +5141,7 @@
     },
     {
       "id": "capexHeavy-far-below-rich-multiple",
-      "score": 12,
+      "score": 15,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5169,7 +5169,7 @@
     },
     {
       "id": "capexHeavy-far-below-implied-only",
-      "score": 12,
+      "score": 8,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5183,7 +5183,7 @@
     },
     {
       "id": "capexHeavy-far-below-tiny-price",
-      "score": 28,
+      "score": 24,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5335,7 +5335,7 @@
     },
     {
       "id": "capexHeavy-in-band-low-rich-multiple",
-      "score": 53,
+      "score": 60,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -5363,7 +5363,7 @@
     },
     {
       "id": "capexHeavy-in-band-low-implied-only",
-      "score": 71,
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -5483,7 +5483,7 @@
       ]
     },
     {
-      "id": "capexHeavy-above-band-no-price",
+      "id": "capexHeavy-in-band-top-no-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -5498,8 +5498,8 @@
       ]
     },
     {
-      "id": "capexHeavy-above-band-cheap-multiple",
-      "score": 58,
+      "id": "capexHeavy-in-band-top-cheap-multiple",
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -5512,7 +5512,7 @@
       ]
     },
     {
-      "id": "capexHeavy-above-band-workable-multiple",
+      "id": "capexHeavy-in-band-top-workable-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -5526,20 +5526,20 @@
       ]
     },
     {
-      "id": "capexHeavy-above-band-rich-multiple",
-      "score": 30,
-      "shouldRemove": true,
-      "scoreStatus": "remove",
+      "id": "capexHeavy-in-band-top-rich-multiple",
+      "score": 59,
+      "shouldRemove": false,
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 3,
+      "removeReasonCount": 0,
       "missingEvidence": []
     },
     {
-      "id": "capexHeavy-above-band-expensive-multiple",
-      "score": 12,
+      "id": "capexHeavy-in-band-top-expensive-multiple",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5552,8 +5552,8 @@
       ]
     },
     {
-      "id": "capexHeavy-above-band-implied-only",
-      "score": 56,
+      "id": "capexHeavy-in-band-top-implied-only",
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -5567,7 +5567,7 @@
       ]
     },
     {
-      "id": "capexHeavy-above-band-tiny-price",
+      "id": "capexHeavy-in-band-top-tiny-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -5580,7 +5580,7 @@
     },
     {
       "id": "capexHeavy-far-above-band-no-price",
-      "score": 30,
+      "score": 26,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5609,7 +5609,7 @@
     },
     {
       "id": "capexHeavy-far-above-band-workable-multiple",
-      "score": 43,
+      "score": 39,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5623,7 +5623,7 @@
     },
     {
       "id": "capexHeavy-far-above-band-rich-multiple",
-      "score": 25,
+      "score": 28,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5663,7 +5663,7 @@
     },
     {
       "id": "capexHeavy-far-above-band-tiny-price",
-      "score": 36,
+      "score": 32,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5725,7 +5725,7 @@
     },
     {
       "id": "excluded-missing-rich-multiple",
-      "score": 23,
+      "score": 30,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -5789,7 +5789,7 @@
     },
     {
       "id": "excluded-far-below-no-price",
-      "score": 9,
+      "score": 5,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5804,7 +5804,7 @@
     },
     {
       "id": "excluded-far-below-cheap-multiple",
-      "score": 30,
+      "score": 26,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5816,7 +5816,7 @@
     },
     {
       "id": "excluded-far-below-workable-multiple",
-      "score": 20,
+      "score": 16,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5830,7 +5830,7 @@
     },
     {
       "id": "excluded-far-below-rich-multiple",
-      "score": 4,
+      "score": 7,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5858,7 +5858,7 @@
     },
     {
       "id": "excluded-far-below-implied-only",
-      "score": 2,
+      "score": 0,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5872,7 +5872,7 @@
     },
     {
       "id": "excluded-far-below-tiny-price",
-      "score": 13,
+      "score": 9,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -5926,7 +5926,7 @@
     },
     {
       "id": "excluded-below-floor-rich-multiple",
-      "score": 24,
+      "score": 31,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6171,8 +6171,8 @@
       ]
     },
     {
-      "id": "excluded-above-band-no-price",
-      "score": 27,
+      "id": "excluded-in-band-top-no-price",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6186,7 +6186,7 @@
       ]
     },
     {
-      "id": "excluded-above-band-cheap-multiple",
+      "id": "excluded-in-band-top-cheap-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -6200,7 +6200,7 @@
       ]
     },
     {
-      "id": "excluded-above-band-workable-multiple",
+      "id": "excluded-in-band-top-workable-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -6212,8 +6212,8 @@
       "missingEvidence": []
     },
     {
-      "id": "excluded-above-band-rich-multiple",
-      "score": 22,
+      "id": "excluded-in-band-top-rich-multiple",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6226,8 +6226,8 @@
       ]
     },
     {
-      "id": "excluded-above-band-expensive-multiple",
-      "score": 0,
+      "id": "excluded-in-band-top-expensive-multiple",
+      "score": 19,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6241,7 +6241,7 @@
       ]
     },
     {
-      "id": "excluded-above-band-implied-only",
+      "id": "excluded-in-band-top-implied-only",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -6253,8 +6253,8 @@
       "missingEvidence": []
     },
     {
-      "id": "excluded-above-band-tiny-price",
-      "score": 31,
+      "id": "excluded-in-band-top-tiny-price",
+      "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6266,7 +6266,7 @@
     },
     {
       "id": "excluded-far-above-band-no-price",
-      "score": 22,
+      "score": 18,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "medium",
@@ -6296,7 +6296,7 @@
     },
     {
       "id": "excluded-far-above-band-workable-multiple",
-      "score": 33,
+      "score": 29,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6308,7 +6308,7 @@
     },
     {
       "id": "excluded-far-above-band-rich-multiple",
-      "score": 10,
+      "score": 13,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6336,7 +6336,7 @@
     },
     {
       "id": "excluded-far-above-band-implied-only",
-      "score": 34,
+      "score": 32,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6350,7 +6350,7 @@
     },
     {
       "id": "excluded-far-above-band-tiny-price",
-      "score": 26,
+      "score": 22,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6518,7 +6518,7 @@
     },
     {
       "id": "financeable-far-below-rich-multiple",
-      "score": 48,
+      "score": 51,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -6532,7 +6532,7 @@
     },
     {
       "id": "financeable-far-below-expensive-multiple",
-      "score": 28,
+      "score": 24,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -6546,14 +6546,14 @@
     },
     {
       "id": "financeable-far-below-implied-only",
-      "score": 46,
-      "shouldRemove": false,
-      "scoreStatus": "watchlist",
+      "score": 42,
+      "shouldRemove": true,
+      "scoreStatus": "remove",
       "evidenceConfidence": "high",
       "completenessScore": 100,
       "highFit": false,
       "cimRequest": false,
-      "removeReasonCount": 0,
+      "removeReasonCount": 3,
       "missingEvidence": []
     },
     {
@@ -6572,13 +6572,13 @@
     },
     {
       "id": "financeable-below-floor-no-price",
-      "score": 80,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "medium",
       "completenessScore": 74,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": [
         "askingPrice",
@@ -6600,13 +6600,13 @@
     },
     {
       "id": "financeable-below-floor-workable-multiple",
-      "score": 91,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
@@ -6710,13 +6710,13 @@
     },
     {
       "id": "financeable-in-band-low-rich-multiple",
-      "score": 82,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
@@ -6763,13 +6763,13 @@
     },
     {
       "id": "financeable-in-band-high-no-price",
-      "score": 95,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 90,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": [
         "askingPrice"
@@ -6859,7 +6859,7 @@
       ]
     },
     {
-      "id": "financeable-above-band-no-price",
+      "id": "financeable-in-band-top-no-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -6874,19 +6874,19 @@
       ]
     },
     {
-      "id": "financeable-above-band-cheap-multiple",
-      "score": 92,
+      "id": "financeable-in-band-top-cheap-multiple",
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
     {
-      "id": "financeable-above-band-workable-multiple",
+      "id": "financeable-in-band-top-workable-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -6900,8 +6900,8 @@
       ]
     },
     {
-      "id": "financeable-above-band-rich-multiple",
-      "score": 66,
+      "id": "financeable-in-band-top-rich-multiple",
+      "score": 74,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -6915,7 +6915,7 @@
       ]
     },
     {
-      "id": "financeable-above-band-expensive-multiple",
+      "id": "financeable-in-band-top-expensive-multiple",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -6927,19 +6927,19 @@
       "missingEvidence": []
     },
     {
-      "id": "financeable-above-band-implied-only",
-      "score": 90,
+      "id": "financeable-in-band-top-implied-only",
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
     {
-      "id": "financeable-above-band-tiny-price",
+      "id": "financeable-in-band-top-tiny-price",
       "score": 34,
       "shouldRemove": true,
       "scoreStatus": "remove",
@@ -6955,7 +6955,7 @@
     },
     {
       "id": "financeable-far-above-band-no-price",
-      "score": 66,
+      "score": 62,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -6982,7 +6982,7 @@
     },
     {
       "id": "financeable-far-above-band-workable-multiple",
-      "score": 74,
+      "score": 73,
       "shouldRemove": false,
       "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
@@ -7010,7 +7010,7 @@
     },
     {
       "id": "financeable-far-above-band-expensive-multiple",
-      "score": 36,
+      "score": 32,
       "shouldRemove": true,
       "scoreStatus": "remove",
       "evidenceConfidence": "high",
@@ -7163,13 +7163,13 @@
     },
     {
       "id": "edge-age-young-target-state",
-      "score": 100,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 90,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": [
         "brokerContact"
@@ -7177,25 +7177,25 @@
     },
     {
       "id": "edge-age-young-other-state",
-      "score": 100,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 100,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": []
     },
     {
       "id": "edge-age-young-remote",
-      "score": 100,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 90,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": [
         "brokerContact"
@@ -7203,13 +7203,13 @@
     },
     {
       "id": "edge-age-young-no-location",
-      "score": 100,
+      "score": 74,
       "shouldRemove": false,
-      "scoreStatus": "high-fit",
+      "scoreStatus": "watchlist",
       "evidenceConfidence": "high",
       "completenessScore": 92,
-      "highFit": true,
-      "cimRequest": true,
+      "highFit": false,
+      "cimRequest": false,
       "removeReasonCount": 0,
       "missingEvidence": [
         "location"

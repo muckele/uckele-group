@@ -1,6 +1,6 @@
 // Deterministic synthetic corpus for Deal Hunter scoring compatibility.
 //
-// This corpus is the regression harness for `deal-hunter-fit-v2`. It is
+// This corpus is the regression harness for `deal-hunter-fit-v3`. It is
 // generated from a fixed cross-product of the inputs the scorer actually
 // branches on, so that decomposing the scorer into explainable dimensions can be
 // proven not to move a single score. Every case is synthetic; no real listing,
@@ -62,9 +62,9 @@ const profitCases = [
   { key: 'missing', annualProfit: null },
   { key: 'far-below', annualProfit: 120000 },
   { key: 'below-floor', annualProfit: 250000 },
-  { key: 'in-band-low', annualProfit: 320000 },
+  { key: 'in-band-low', annualProfit: 380000 },
   { key: 'in-band-high', annualProfit: 720000 },
-  { key: 'above-band', annualProfit: 900000 },
+  { key: 'in-band-top', annualProfit: 1200000 },
   { key: 'far-above-band', annualProfit: 1400000 },
 ];
 

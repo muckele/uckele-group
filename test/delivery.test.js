@@ -666,7 +666,17 @@ test('production Stage 1 CIM copy remains byte-for-byte unchanged by controlled 
     requestedBy: 'Mathew Uckele', cimRequestId: 'direct' });
   assert.equal(sha256(stableCanonicalJson({ subject: message.subject,
     text: message.text, html: message.html })),
-  '8179d56aa22ae37dab80e03a13a1f8b0680c926f772ab0d12aa92c602ccfda94');
+  'bac2574bd6a09add5a5821e6c618170d21022a5c7d8337faf0c20d970ea8723f');
+});
+
+test('the Stage 1 CIM copy names the owner\'s current company and keeps the former one in the past', () => {
+  const message = buildDealHunterCimRequestEmail({ to: 'broker@example.com', deal: sampleDeal,
+    requestedBy: 'Mathew Uckele' });
+  for (const body of [message.text, message.html]) {
+    assert.match(body, /currently founder and engineer at Built and Kept, which builds software and websites for small and medium-sized businesses\./);
+    assert.match(body, /previously co-founded and ran Golden Behavior Connection/);
+    assert.doesNotMatch(body, /President/);
+  }
 });
 
 test('CIM request email tags are safe for Resend when deal keys contain punctuation', () => {

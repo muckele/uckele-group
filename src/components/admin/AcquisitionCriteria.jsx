@@ -20,6 +20,9 @@ const blockerReasons = {
 const missedLabels = {
   profit: 'the profit range',
   multiple: 'the multiple limit',
+  price: 'the price limit',
+  revenue: 'the revenue range',
+  age: 'the 5-year minimum',
   geography: 'the target geography',
   industry: 'the target industries',
   gates: 'a deal gate',
@@ -38,6 +41,12 @@ function number(value) {
 function compactMoney(value) {
   if (value >= 1_000_000) return `$${(Math.round(value / 100_000) / 10).toString()}M`;
   return `$${Math.round(value / 1000)}K`;
+}
+
+// A value just past a limit must not round to the limit ("$2M (max $2M)").
+function preciseMoney(value) {
+  if (value < 1_000_000) return compactMoney(value);
+  return `$${Number((value / 1_000_000).toFixed(value % 10_000 === 0 ? 2 : 3))}M`;
 }
 
 function multiple(value, digits = 1) {
@@ -63,9 +72,9 @@ function mustHavePhrase(entry, row) {
       const min = number(entry.limit?.min);
       const max = number(entry.limit?.max);
       let rule = '';
-      if (min !== null && value < min) rule = ` (min ${compactMoney(min)})`;
-      else if (max !== null && value > max) rule = ` (max ${compactMoney(max)})`;
-      return `Profit ${compactMoney(value)}${rule}`;
+      if (min !== null && value < min) rule = ` (min ${preciseMoney(min)})`;
+      else if (max !== null && value > max) rule = ` (max ${preciseMoney(max)})`;
+      return `Profit ${preciseMoney(value)}${rule}`;
     }
     case 'multiple': {
       const value = number(observed);
@@ -74,9 +83,36 @@ function mustHavePhrase(entry, row) {
       const max = number(entry.limit?.max);
       return `Multiple ${multiple(value)}${max !== null ? ` (max ${multiple(max)})` : ''}`;
     }
+    // Profit and multiple already lead the line, so these three show only when they matter.
+    case 'price': {
+      const value = number(observed);
+      if (pass) return '';
+      if (unknown || value === null) return 'Price not disclosed';
+      const max = number(entry.limit?.max);
+      return `Price ${preciseMoney(value)}${max !== null ? ` (max ${preciseMoney(max)})` : ''}`;
+    }
+    case 'revenue': {
+      const value = number(observed);
+      if (pass) return '';
+      if (unknown || value === null) return 'Revenue not disclosed';
+      const min = number(entry.limit?.min);
+      const max = number(entry.limit?.max);
+      let rule = '';
+      if (min !== null && value < min) rule = ` (min ${preciseMoney(min)})`;
+      else if (max !== null && value > max) rule = ` (max ${preciseMoney(max)})`;
+      return `Revenue ${preciseMoney(value)}${rule}`;
+    }
+    case 'age': {
+      const value = number(observed);
+      if (pass) return '';
+      if (unknown) return 'Years in business not disclosed';
+      const min = number(entry.limit?.min) ?? 5;
+      return value === null ? `Under ${min} years in business` : `${value} years in business (min ${min})`;
+    }
     case 'geography': {
       const code = stateCode(observed);
       if (unknown) return 'Location not disclosed';
+      if (pass && entry.ownerDecides) return `${code || 'Another state'} (outside your target states)`;
       if (pass) return `${code || 'Target state'} ✓`;
       const states = Array.isArray(entry.targetStates) ? entry.targetStates.filter((state) => typeof state === 'string' && state) : [];
       return `Location ${code || 'unknown'}${states.length > 0 ? ` (target: ${states.join(', ')})` : ''}`;

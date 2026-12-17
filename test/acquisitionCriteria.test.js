@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+process.env.DEAL_HUNTER_AIRTABLE_ENABLED = 'false';
+process.env.DEAL_HUNTER_SHEET_CSV_URL = '';
+
+const { scoreDeal } = await import('../server/services/dealHunter.js');
+const { evaluateDealCriteria } = await import('../server/services/dealCriteriaProfile.js');
+const {
+  acquisitionLimits, isSouthernCalifornia, namesTargetIndustry, otherUsStateIn,
+} = await import('../server/services/acquisitionCriteria.js');
+
+const strong = 'Recurring maintenance contracts and service agreements with commercial customers. '
+  + 'Field technicians, trained staff and a general manager in place.';
+
+function listing(overrides = {}) {
+  const deal = {
+    name: 'Example Services Co', industry: 'HVAC', description: strong, city: 'Irvine', county: 'Orange',
+    state: 'CA', country: 'USA', annualProfit: 500000, annualRevenue: 1800000, askingPrice: 1500000,
+    profitMultiple: null, yearsEstablished: 14, fiveYearsFlag: '', remoteFlag: '', franchiseFlag: '',
+    brokerName: 'Pat Example', brokerEmail: 'pat@example.invalid', brokerContact: '',
+    listingUrl: 'https://listings.example.invalid/1', ...overrides,
+  };
+  deal.location ??= [deal.city, deal.state].filter(Boolean).join(', ');
+  deal.fullText = [deal.name, deal.industry, deal.description, deal.city, deal.county, deal.state].join(' ');
+  return deal;
+}
+
+/** The group the owner would see, from the real score and the real must-haves. */
+function judge(overrides) {
+  const deal = listing(overrides);
+  const scored = scoreDeal(deal);
+  const gates = scored.removeReasons.filter((reason) => /^(Excluded|Franchise)/.test(reason));
+  const criteria = evaluateDealCriteria({ ...deal, fitScore: scored.score, gates });
+  return { ...criteria, score: scored.score, highFit: scored.actionEligibility.highFit, scored };
+}
+const withText = (text) => ({ description: `${strong} ${text}` });
+
+test('the owner limits are the ones approved on 2026-12-16', () => {
+  assert.deepEqual({ ...acquisitionLimits }, {
+    minimumAnnualProfit: 350000, maximumAnnualProfit: 1250000, maximumAskingPrice: 2000000,
+    maximumProfitMultiple: 4, minimumYearsEstablished: 5, minimumAnnualRevenue: 1000000,
+    maximumAnnualRevenue: 5000000,
+  });
+});
+
+test('asking price: exactly $2M is accepted, one dollar more is not a high fit', () => {
+  const at = judge({ askingPrice: 2000000, annualProfit: 600000 });
+  assert.equal(at.highFit, true);
+  assert.equal(at.group, 'auto');
+  const over = judge({ askingPrice: 2000001, annualProfit: 600000 });
+  assert.equal(over.highFit, false);
+  assert.deepEqual(over.failed, ['price']);
+  assert.ok(over.scored.concerns.includes('Asking price is above the $2M maximum.'));
+});
+
+test('an undisclosed price is worked out from the multiple before it is trusted', () => {
+  const implied = judge({ askingPrice: null, profitMultiple: 3, annualProfit: 750000 });
+  assert.equal(implied.group, 'near-miss');
+  assert.deepEqual(implied.failed, ['price']);
+  assert.equal(implied.mustHaves.find((entry) => entry.id === 'price').observed, 2250000);
+  const unknown = judge({ askingPrice: null });
+  assert.equal(unknown.group, 'needs-info');
+  assert.deepEqual(unknown.unknown, ['multiple', 'price']);
+});
+
+test('each numeric limit holds at its edge and blocks a high fit just past it', () => {
+  for (const [inside, outside, id] of [
+    [{ annualProfit: 350000, askingPrice: 1000000 }, { annualProfit: 349999, askingPrice: 1000000 }, 'profit'],
+    [{ annualProfit: 1250000, askingPrice: 2000000 }, { annualProfit: 1250001, askingPrice: 2000000 }, 'profit'],
+    [{ annualProfit: 400000, askingPrice: 1600000 }, { annualProfit: 400000, askingPrice: 1600001 }, 'multiple'],
+    [{ profitMultiple: 4 }, { profitMultiple: 4.1 }, 'multiple'],
+    [{ annualRevenue: 1000000 }, { annualRevenue: 999999 }, 'revenue'],
+    [{ annualRevenue: 5000000 }, { annualRevenue: 5000001 }, 'revenue'],
+    [{ yearsEstablished: 5 }, { yearsEstablished: 4 }, 'age'],
+    [{ yearsEstablished: null, fiveYearsFlag: 'Yes' }, { yearsEstablished: null, fiveYearsFlag: 'No' }, 'age'],
+  ]) {
+    assert.equal(judge(inside).group, 'auto', JSON.stringify(inside));
+    const past = judge(outside);
+    assert.equal(past.highFit, false, JSON.stringify(outside));
+    assert.deepEqual(past.failed, [id], JSON.stringify(outside));
+  }
+});
+
+test('undisclosed revenue or age asks for information instead of counting against the deal', () => {
+  for (const [overrides, id] of [[{ annualRevenue: null }, 'revenue'], [{ yearsEstablished: null }, 'age']]) {
+    const result = judge(overrides);
+    assert.equal(result.highFit, true, id);
+    assert.equal(result.group, 'needs-info', id);
+    assert.deepEqual(result.unknown, [id]);
+  }
+});
+
+test('location: Southern California ranks first, then target states, then the rest of the US', () => {
+  const thin = { description: 'Repair work for local homeowners.', yearsEstablished: 6, askingPrice: 400000 };
+  const scoreIn = (city, county, state) => judge({ ...thin, city, county, state }).score;
+  const socal = scoreIn('Irvine', 'Orange', 'CA');
+  const target = scoreIn('Sacramento', 'Sacramento', 'CA');
+  const elsewhere = scoreIn('Austin', 'Travis', 'TX');
+  assert.ok(socal < 100, 'the comparison is not flattened by the 100-point ceiling');
+  assert.equal(socal - target, 3);
+  assert.equal(target - elsewhere, 3);
+});
+
+test('a strong deal in another US state is the owner\'s call, never automatic', () => {
+  const texas = judge({ city: 'Austin', county: '', state: 'TX' });
+  assert.ok(texas.score >= 90);
+  assert.equal(texas.group, 'review');
+  assert.equal(texas.mustHaves.find((entry) => entry.id === 'geography').ownerDecides, true);
+  const canada = judge({ city: 'Toronto', county: '', state: 'ON', country: 'Canada' });
+  assert.deepEqual(canada.failed, ['geography']);
+});
+
+test('other US states are read from the state field or after a comma, never from ordinary words', () => {
+  for (const [deal, code] of [
+    [{ state: 'TX' }, 'TX'], [{ state: 'texas' }, 'TX'], [{ location: 'Austin, TX' }, 'TX'],
+    [{ location: 'Austin, TX 78701' }, 'TX'], [{ location: 'Portland, Oregon' }, 'OR'],
+    [{ location: 'Florida' }, 'FL'], [{ location: 'Located in Canada or Mexico' }, ''],
+    [{ location: 'Vancouver, BC' }, ''], [{ state: 'ON', location: 'London, OH' }, ''],
+    [{ state: 'CA', location: 'Irvine, CA' }, ''], [{}, ''],
+  ]) assert.equal(otherUsStateIn(deal), code, JSON.stringify(deal));
+});
+
+test('Southern California needs a California deal and a Southern California place', () => {
+  assert.equal(isSouthernCalifornia({ state: 'CA', city: 'Long Beach' }), true);
+  assert.equal(isSouthernCalifornia({ state: 'CA', county: 'San Diego County' }), true);
+  assert.equal(isSouthernCalifornia({ state: 'CA', city: 'San Francisco' }), false);
+  assert.equal(isSouthernCalifornia({ state: 'NJ', city: 'Orange' }), false);
+  assert.equal(isSouthernCalifornia({ state: 'NY', city: 'Riverside' }), false);
+});
+
+test('the approved industries pass in singular and plural', () => {
+  for (const industry of ['Healthcare Services', 'Professional Services', 'Landscaping', 'Landscape Service',
+    'Pest Control', 'Commercial Cleaning', 'Electricians', 'Electric Contractor', 'Plumbers', 'Home Services',
+    'HVAC', 'Veterinary', 'Pet Care']) {
+    assert.equal(namesTargetIndustry(industry), true, industry);
+    assert.equal(judge({ industry }).group, 'auto', industry);
+  }
+  for (const industry of ['Carpet Store', 'Petroleum', 'Wasted Youth Apparel', '']) {
+    assert.equal(namesTargetIndustry(industry), false, industry);
+  }
+});
+
+test('a trade is judged by what it is, not by who it serves or the software it uses', () => {
+  for (const overrides of [
+    withText('Serves restaurants, retail stores and hotels.'),
+    withText('Uses scheduling software.'),
+    { name: 'HVAC Service for Restaurants' },
+    { industry: 'Commercial Cleaning', ...withText('Clients include a dental practice and two hotels.') },
+  ]) {
+    const result = judge(overrides);
+    assert.equal(result.highFit, true, JSON.stringify(overrides));
+    assert.equal(result.group, 'review', 'a mention still needs the owner to look');
+  }
+});
+
+test('a business that is itself in an excluded category stays excluded', () => {
+  for (const overrides of [
+    { name: 'Italian Restaurant', industry: 'Restaurants' },
+    { name: 'Great Opportunity', industry: 'Other', ...withText('A busy restaurant.') },
+    { name: 'Landscaping Software Company', industry: 'Software' },
+    { industry: 'Healthcare Services', ...withText('An established dental practice.') },
+    { industry: 'Professional Services', ...withText('A digital marketing agency.') },
+    withText('Buyer must be a physician.'),
+    { franchiseFlag: 'Yes' },
+  ]) {
+    const result = judge(overrides);
+    assert.equal(result.scored.shouldRemove, true, JSON.stringify(overrides));
+    assert.ok(result.score <= 34);
+  }
+});
+
+test('lawsuits, turnarounds and falling revenue block a high fit in any phrasing', () => {
+  for (const text of [
+    'Lawsuit pending.', 'The company is being sued.', 'Subject to litigation.', 'There is an active legal dispute.',
+    'A distressed turnaround.', 'Great turnaround opportunity.', 'The company needs a turnaround.',
+    'The seller filed for bankruptcy.', 'Currently unprofitable.',
+    'Declining revenue.', 'Revenue has declined.', 'Revenue has slowly declined since 2022.',
+    'Sales and profits fell last year.', 'Sales are down this year.', 'A decline in annual revenue.',
+    'Revenue grew while profits declined.',
+  ]) {
+    const result = judge(withText(text));
+    assert.equal(result.highFit, false, text);
+    assert.equal(result.group, 'below-review', text);
+  }
+});
+
+test('language that only sounds like a red flag is not one', () => {
+  for (const text of [
+    'No lawsuits or pending litigation.', 'Leaders in litigation support.', 'Known for fast turnaround times.',
+    'Revenue has never declined.', 'There was no decline in revenue.', 'Sales did not drop.',
+    'Revenue grew while costs declined.', 'Sales price with 10% down.', 'Specialists in foreclosure cleanouts.',
+  ]) {
+    assert.equal(judge(withText(text)).group, 'auto', text);
+  }
+});

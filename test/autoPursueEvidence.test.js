@@ -52,7 +52,7 @@ async function seed(opportunityId, { criteriaGroup = 'auto' } = {}) {
     semantic_digest: 'evidence-digest', engine_version: 'evidence-test', rules_version: 'evidence-test',
     profile_version: 'evidence-test', completeness_policy_version: 'evidence-test', dimensions: [],
     gates: [], applied_caps: [], missing_evidence: [], confidence_reasons: [], summary: {},
-    criteria_profile_version: 'uckele-criteria-v1', criteria_group: criteriaGroup,
+    criteria_profile_version: 'uckele-criteria-v2', criteria_group: criteriaGroup,
     criteria_result: { mustHaves: [], failed: [], unknown: [] },
   });
   await storage.reconcileDealHunterCurrentScoreEligibility([opportunityId]);
@@ -83,7 +83,7 @@ test('pursue writes warm-up evidence with the criteria group', async () => {
   const rows = await evidenceFor(id);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].criteria_group, 'auto');
-  assert.equal(rows[0].criteria_profile_version, 'uckele-criteria-v1');
+  assert.equal(rows[0].criteria_profile_version, 'uckele-criteria-v2');
   assert.equal(rows[0].action, 'pursue');
   assert.equal(rows[0].policy_version, 'owner-decision-v1');
 });

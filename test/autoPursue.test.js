@@ -37,7 +37,7 @@ function freshStorage() {
 
 async function seedAuto(storage, opportunityId, {
   email = `pat.${opportunityId}@brokerfirm.test`, fitScore = 93, criteriaGroup = 'auto',
-  criteriaProfileVersion = 'uckele-criteria-v1', brokerEmail = true,
+  criteriaProfileVersion = 'uckele-criteria-v2', brokerEmail = true,
 } = {}) {
   const at = '2026-10-30T09:00:00.000Z';
   await storage.upsertDealHunterOpportunity({
@@ -80,7 +80,7 @@ async function seedWarmup(storage, { auto = 30, autoChanged = 0, other = 0 } = {
     await storage.insertAutoPursueDecisionEvidence({
       decision_event_id: `warmup-event-${index}`, opportunity_id: `warmup-opp-${index}`, action,
       policy_version: 'owner-decision-v1', criteria_group: criteriaGroup,
-      criteria_profile_version: 'uckele-criteria-v1', recipient_unchanged: unchanged,
+      criteria_profile_version: 'uckele-criteria-v2', recipient_unchanged: unchanged,
       created_at: new Date(Date.UTC(2026, 9, 1, 0, 0, index)).toISOString(),
     });
   };
@@ -450,12 +450,16 @@ test('a criteria group is stale when facts changed after scoring or current fact
   assert.equal(autoPursueCriteriaStale({ ...base, scored_at: null }), false, 'no change, no scored_at');
   // Current facts that now fail a must-have make the stored auto group stale.
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '400000' }), false, 'profit still in range');
-  assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '900000' }), true, 'profit out of range');
+  assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '1300000' }), true, 'profit out of range');
+  assert.equal(autoPursueCriteriaStale({ ...base, asking_price: '2000001' }), true, 'price above the maximum');
+  assert.equal(autoPursueCriteriaStale({ ...base, annual_revenue: '900000' }), true, 'revenue out of range');
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '400000', asking_price: '2400000' }), true,
     'multiple out of range');
   assert.equal(autoPursueCriteriaStale({ ...base, name: 'Corner Bakery', industry: 'Bakery' }), true,
     'industry no longer a target');
   assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Austin, TX' }), true,
+    'a state the owner decides on is never automatic');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Toronto, ON' }), true,
     'location no longer a target');
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '  ' }), false, 'blank profit is unknown');
   // Without a current source observation the score's own name and state never block.
@@ -486,7 +490,7 @@ test('the runner blocks a stale criteria group as criteria_stale and still pursu
   await storage.upsertDealHunterOpportunitySourceObservation({
     id: 'opp-stale-profit-annual_profit', opportunity_id: 'opp-stale-profit', source_id: 'sheet-0',
     source_name: 'Synthetic Sheet', source_record_id: 'row-opp-stale-profit', field: 'annual_profit',
-    value: '900000', observed_at: '2026-10-31T09:00:00.000Z', created_at: '2026-10-31T09:00:00.000Z',
+    value: '1300000', observed_at: '2026-10-31T09:00:00.000Z', created_at: '2026-10-31T09:00:00.000Z',
     updated_at: '2026-10-31T09:00:00.000Z',
   });
   const result = await runAutoPursue({ storage });
@@ -736,7 +740,7 @@ test('the runner records nothing in canary when warm-up has since fallen below t
   for (let index = 0; index < 5; index += 1) {
     await storage.insertAutoPursueDecisionEvidence({ decision_event_id: `fell-${index}`,
       opportunity_id: `fell-opp-${index}`, action: 'pursue', policy_version: 'owner-decision-v1',
-      criteria_group: 'auto', criteria_profile_version: 'uckele-criteria-v1', recipient_unchanged: false,
+      criteria_group: 'auto', criteria_profile_version: 'uckele-criteria-v2', recipient_unchanged: false,
       created_at: new Date(Date.UTC(2026, 9, 2, 0, 0, index)).toISOString() });
   }
   const result = await runAutoPursue({ storage });

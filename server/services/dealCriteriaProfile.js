@@ -1,14 +1,15 @@
 import { getConfig } from '../config.js';
-import { containsTrustedIndustryTerm, trustedIndustryTerms } from './cimAutomation.js';
+import {
+  acquisitionLimits, namesTargetIndustry, otherUsStateIn, targetIndustryTerms,
+} from './acquisitionCriteria.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
 
 export { stateNameCodes, targetStatesIn };
 
-export const DEAL_CRITERIA_PROFILE_VERSION = 'uckele-criteria-v1';
+// The inbox query names this version too: a new one needs a migration that replaces
+// list_deal_hunter_fresh_inbox_v1.
+export const DEAL_CRITERIA_PROFILE_VERSION = 'uckele-criteria-v2';
 
-const MINIMUM_ANNUAL_PROFIT = 300000;
-const MAXIMUM_ANNUAL_PROFIT = 750000;
-const MAXIMUM_PROFIT_MULTIPLE = 4.0;
 const REVIEW_FLOOR = 75;
 const AUTOMATIC_FLOOR_MINIMUM = 90;
 
@@ -35,11 +36,9 @@ export function getDealCriteriaProfile(config = getConfig()) {
   const configured = finiteNumber(config?.dealHunter?.criteria?.automaticFloor);
   return Object.freeze({
     version: DEAL_CRITERIA_PROFILE_VERSION,
-    minimumAnnualProfit: MINIMUM_ANNUAL_PROFIT,
-    maximumAnnualProfit: MAXIMUM_ANNUAL_PROFIT,
-    maximumProfitMultiple: MAXIMUM_PROFIT_MULTIPLE,
+    ...acquisitionLimits,
     targetStates: trustedTargetStates,
-    trustedIndustryTerms,
+    targetIndustryTerms,
     reviewFloor: REVIEW_FLOOR,
     automaticFloor: Math.max(AUTOMATIC_FLOOR_MINIMUM, configured ?? AUTOMATIC_FLOOR_MINIMUM),
   });
@@ -70,19 +69,57 @@ function evaluateMultiple(deal, profile) {
   return { id: 'multiple', outcome: pass ? 'pass' : 'fail', observed, limit };
 }
 
+function evaluatePrice(deal, profile) {
+  let observed = finiteNumber(deal.askingPrice);
+  if (observed === null) {
+    const multiple = finiteNumber(deal.profitMultiple);
+    const annualProfit = finiteNumber(deal.annualProfit);
+    if (multiple !== null && annualProfit !== null && multiple > 0 && annualProfit > 0) {
+      observed = Math.round(multiple * annualProfit);
+    }
+  }
+  const limit = { max: profile.maximumAskingPrice };
+  if (observed === null || observed <= 0) return { id: 'price', outcome: 'unknown', observed: null, limit };
+  return { id: 'price', outcome: observed <= limit.max ? 'pass' : 'fail', observed, limit };
+}
+
+function evaluateRevenue(deal, profile) {
+  const observed = finiteNumber(deal.annualRevenue);
+  const limit = { min: profile.minimumAnnualRevenue, max: profile.maximumAnnualRevenue };
+  if (observed === null || observed <= 0) return { id: 'revenue', outcome: 'unknown', observed: null, limit };
+  const pass = observed >= limit.min && observed <= limit.max;
+  return { id: 'revenue', outcome: pass ? 'pass' : 'fail', observed, limit };
+}
+
+function evaluateAge(deal, profile) {
+  const observed = finiteNumber(deal.yearsEstablished);
+  const limit = { min: profile.minimumYearsEstablished };
+  if (observed !== null) {
+    return { id: 'age', outcome: observed >= limit.min ? 'pass' : 'fail', observed, limit };
+  }
+  // Some sources only answer "5+ years?" yes or no.
+  const flag = String(deal.fiveYearsFlag ?? '').trim();
+  if (/^(yes|true|y|1)$/i.test(flag)) return { id: 'age', outcome: 'pass', observed: null, limit };
+  return { id: 'age', outcome: /^(no|false|n|0)$/i.test(flag) ? 'fail' : 'unknown', observed: null, limit };
+}
+
 function evaluateGeography(deal, profile) {
   const fields = [deal.location, deal.state].map((value) => String(value || '').trim()).filter(Boolean);
   const targetStates = [...profile.targetStates];
   if (fields.length === 0) return { id: 'geography', outcome: 'unknown', observed: null, targetStates };
   const pass = fields.some((field) => targetStatesIn(field, profile.targetStates).length > 0);
-  return { id: 'geography', outcome: pass ? 'pass' : 'fail', observed: boundedObserved(fields.join(' | ')), targetStates };
+  const observed = boundedObserved(fields.join(' | '));
+  // A strong deal in another US state is acceptable, but the owner decides on each one.
+  if (!pass && otherUsStateIn(deal)) {
+    return { id: 'geography', outcome: 'pass', observed, targetStates, ownerDecides: true };
+  }
+  return { id: 'geography', outcome: pass ? 'pass' : 'fail', observed, targetStates };
 }
 
-function evaluateIndustry(deal, profile) {
+function evaluateIndustry(deal) {
   const observed = `${deal.name || ''} ${deal.industry || ''}`.replace(/\s+/g, ' ').trim();
   if (!observed) return { id: 'industry', outcome: 'unknown', observed: null };
-  const pass = profile.trustedIndustryTerms.some((term) => containsTrustedIndustryTerm(observed.toLowerCase(), term));
-  return { id: 'industry', outcome: pass ? 'pass' : 'fail', observed: boundedObserved(observed) };
+  return { id: 'industry', outcome: namesTargetIndustry(observed) ? 'pass' : 'fail', observed: boundedObserved(observed) };
 }
 
 function evaluateGates(deal) {
@@ -94,8 +131,11 @@ export function evaluateDealCriteria(deal = {}, { profile = getDealCriteriaProfi
   const mustHaves = [
     evaluateProfit(deal, profile),
     evaluateMultiple(deal, profile),
+    evaluatePrice(deal, profile),
+    evaluateRevenue(deal, profile),
+    evaluateAge(deal, profile),
     evaluateGeography(deal, profile),
-    evaluateIndustry(deal, profile),
+    evaluateIndustry(deal),
     evaluateGates(deal),
   ];
   const failed = mustHaves.filter((entry) => entry.outcome === 'fail').map((entry) => entry.id);
@@ -106,7 +146,7 @@ export function evaluateDealCriteria(deal = {}, { profile = getDealCriteriaProfi
   if (score < profile.reviewFloor) group = 'below-review';
   else if (failed.length > 0) group = 'near-miss';
   else if (unknown.length > 0) group = 'needs-info';
-  else if (score >= profile.automaticFloor) group = 'auto';
+  else if (score >= profile.automaticFloor && !mustHaves.some((entry) => entry.ownerDecides)) group = 'auto';
   else group = 'review';
 
   return { profileVersion: profile.version, group, mustHaves, failed, unknown };

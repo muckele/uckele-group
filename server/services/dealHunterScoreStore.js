@@ -186,6 +186,9 @@ function machineScoreRow(deal, result) {
     annualProfit: deal.annualProfit,
     profitMultiple: deal.profitMultiple,
     askingPrice: deal.askingPrice,
+    annualRevenue: deal.annualRevenue,
+    yearsEstablished: deal.yearsEstablished,
+    fiveYearsFlag: deal.fiveYearsFlag,
     fitScore: result.fitScore,
     gates: result.gates,
   });

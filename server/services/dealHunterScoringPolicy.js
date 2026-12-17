@@ -11,9 +11,12 @@ export const DEAL_SCORING_ENGINE_VERSION = 'deal-scoring-engine-v1';
 // favorable qualifiers no longer draw risk penalties. No weight, threshold,
 // gate, band or arithmetic changed. A result produced under v2 and one produced
 // under v2.1 are distinguishable in storage, which is why the version moves.
-export const DEAL_SCORING_RULES_VERSION = 'deal-hunter-fit-v2.1';
-export const DEAL_SCORING_RULES_VERSION_PREVIOUS = 'deal-hunter-fit-v2';
-export const DEAL_SCORING_PROFILE_VERSION = 'deal-hunter-profile-v1';
+// v3 applies the owner's 2026-12-16 criteria (acquisitionCriteria.js): new earnings, price,
+// revenue and age limits, Southern California first, category gates that judge the business
+// rather than its customers, and red flags in any phrasing.
+export const DEAL_SCORING_RULES_VERSION = 'deal-hunter-fit-v3';
+export const DEAL_SCORING_RULES_VERSION_PREVIOUS = 'deal-hunter-fit-v2.1';
+export const DEAL_SCORING_PROFILE_VERSION = 'deal-hunter-profile-v2';
 export const DEAL_COMPLETENESS_POLICY_VERSION = 'deal-hunter-completeness-v1';
 
 // The one absent-evidence rule, stated once and enforced by tests.
@@ -90,6 +93,7 @@ export const dealScoreRules = Object.freeze({
   'profit.below-floor': { dimension: 'financial-fit', label: 'Annual profit below the target floor', evidenceClass: 'observed' },
   'profit.well-below': { dimension: 'financial-fit', label: 'Annual profit well below target', evidenceClass: 'observed' },
   'profit.far-above-band': { dimension: 'financial-fit', label: 'Annual profit far above the target band', evidenceClass: 'observed' },
+  // Not produced since v3; kept so stored v2 scores still have a label.
   'profit.above-band': { dimension: 'financial-fit', label: 'Annual profit above the target band', evidenceClass: 'observed' },
   'profit.missing': { dimension: 'financial-fit', label: 'Annual profit not disclosed', evidenceClass: 'missing' },
   'multiple.financeable': { dimension: 'financial-fit', label: 'Profit multiple is financeable', evidenceClass: 'observed' },
@@ -100,9 +104,11 @@ export const dealScoreRules = Object.freeze({
   'implied-multiple.workable': { dimension: 'financial-fit', label: 'Implied multiple may be workable', evidenceClass: 'calculated' },
   'implied-multiple.above-preferred': { dimension: 'financial-fit', label: 'Implied multiple above the preferred range', evidenceClass: 'calculated' },
   'implied-multiple.too-high': { dimension: 'financial-fit', label: 'Implied multiple too high', evidenceClass: 'calculated' },
-  'asking.in-band': { dimension: 'financial-fit', label: 'Asking price within a plausible structure', evidenceClass: 'observed' },
-  'asking.too-large': { dimension: 'financial-fit', label: 'Asking price likely needs outside equity', evidenceClass: 'observed' },
+  'asking.in-band': { dimension: 'financial-fit', label: 'Asking price inside the target range', evidenceClass: 'observed' },
+  'asking.too-large': { dimension: 'financial-fit', label: 'Asking price above the maximum', evidenceClass: 'observed' },
   'asking.too-small': { dimension: 'financial-fit', label: 'Asking price suggests a small owner-operator business', evidenceClass: 'observed' },
+  'revenue.below-band': { dimension: 'financial-fit', label: 'Annual revenue below the target range', evidenceClass: 'observed' },
+  'revenue.above-band': { dimension: 'financial-fit', label: 'Annual revenue above the target range', evidenceClass: 'observed' },
   'financeable.signals': { dimension: 'financial-fit', label: 'Financing support signals', evidenceClass: 'heuristic' },
 
   'recurring.present': { dimension: 'revenue-durability', label: 'Recurring or repeat revenue signals', evidenceClass: 'heuristic' },
@@ -130,9 +136,11 @@ export const dealScoreRules = Object.freeze({
   'age.established': { dimension: 'strategic-geographic-fit', label: 'Business age clears the 5+ year preference', evidenceClass: 'observed' },
   'age.young': { dimension: 'strategic-geographic-fit', label: 'Business is younger than the 5+ year preference', evidenceClass: 'observed' },
   'age.flagged': { dimension: 'strategic-geographic-fit', label: 'Source marks the business as 5+ years old', evidenceClass: 'observed' },
+  'geography.southern-california': { dimension: 'strategic-geographic-fit', label: 'Located in Southern California', evidenceClass: 'observed' },
   'geography.target-state': { dimension: 'strategic-geographic-fit', label: 'Located in a target state', evidenceClass: 'observed' },
   'geography.remote': { dimension: 'strategic-geographic-fit', label: 'Remote, relocatable, or absentee-run', evidenceClass: 'observed' },
 
+  'excluded-mention.present': { dimension: 'strategic-geographic-fit', label: 'Description mentions an excluded category', evidenceClass: 'heuristic' },
   'gate.excluded-category': { dimension: 'strategic-geographic-fit', label: 'Excluded category', evidenceClass: 'heuristic' },
   'gate.franchise': { dimension: 'strategic-geographic-fit', label: 'Franchise listing', evidenceClass: 'observed' },
   'gate.removed-floor': { dimension: null, label: 'Score floored because the listing is disqualified', evidenceClass: 'calculated' },

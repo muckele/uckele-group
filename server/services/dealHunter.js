@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { getConfig } from '../config.js';
 import { findCanonicalOpportunityMergeApprovalForException } from '../repairs/canonicalOpportunityMerge.js';
+import {
+  acquisitionLimits,
+  businessIdentityText,
+  isSouthernCalifornia,
+  namesSpecificTrade,
+  ownershipConditionTerms,
+} from './acquisitionCriteria.js';
 import { matchDealNarrative } from './dealHunterSemanticMatcher.js';
+import { trustedTargetStates } from './targetStates.js';
 import { getStorage } from '../storage/index.js';
 import { sha256, signPayload, verifySignedPayload } from '../utils/security.js';
 import { createEventLoopSlicer, mapInSlices, runSteps, runStepsInSlices } from '../utils/eventLoopSlices.js';
@@ -86,6 +94,7 @@ const scoredSetAuthority = new WeakMap();
 const cimRequestScoreThreshold = 75;
 const highFitScoreThreshold = 75;
 const watchlistScoreThreshold = 60;
+const automaticFitScoreThreshold = 90;
 const cimRequestSentStatuses = ['sent', 'logged'];
 const cimRequestActiveStatuses = ['sent', 'logged', 'failed', 'ambiguous', 'follow_up_failed', 'follow_up_pending', 'follow_up_ambiguous'];
 const cimRequestTerminalStatuses = ['sent', 'logged', 'responded', 'delivery_issue', 'ambiguous', 'follow_up_failed', 'follow_up_pending', 'follow_up_ambiguous'];
@@ -114,7 +123,7 @@ const dealHunterCrmUserNotesHeading = 'User notes';
 const dealHunterCrmGeneratedStartMarker = 'Deal Hunter generated notes';
 const dealHunterCrmGeneratedEndMarker = 'End Deal Hunter generated notes';
 const dealHunterCrmImportPendingStaleMinutes = 30;
-const dealHunterScoringRuleVersion = 'deal-hunter-fit-v2';
+const dealHunterScoringRuleVersion = 'deal-hunter-fit-v3';
 const dealHunterCompletenessPolicyVersion = 'deal-hunter-completeness-v1';
 const dealOsParserVersion = 'deal-os-export-v2';
 const dealHunterManagedFields = [
@@ -126,9 +135,9 @@ const dealHunterManagedFields = [
 ];
 
 const profile = {
-  minAnnualProfit: 300000,
-  maxAnnualProfit: 750000,
-  targetStates: ['NY', 'CA', 'NJ', 'AZ', 'NV', 'CT'],
+  minAnnualProfit: acquisitionLimits.minimumAnnualProfit,
+  maxAnnualProfit: acquisitionLimits.maximumAnnualProfit,
+  targetStates: trustedTargetStates,
   preferredKeywords: [
     'recurring revenue',
     'recurring maintenance',
@@ -817,6 +826,10 @@ function isYes(value = '') {
   return /^(yes|true|y|1)$/i.test(normalizeText(value, 40));
 }
 
+function isNo(value = '') {
+  return /^(no|false|n|0)$/i.test(normalizeText(value, 40));
+}
+
 function buildQuestions(deal, matches, concerns) {
   const questions = [];
 
@@ -870,6 +883,21 @@ function applyScoreCaps(score, caps, concerns) {
   return cappedScore;
 }
 
+// Excluded-category words in a listing, split by what they say about it. A listing whose name
+// or industry names a specific trade is judged by that: an HVAC company that serves restaurants
+// is an HVAC company. Description words then only hold it back from automatic outreach. Any
+// other listing is still excluded by a word anywhere in its text, because a wrongly excluded
+// listing can be reviewed and a wrongly admitted one gets emailed.
+function excludedCategoryMatches(deal) {
+  const everywhere = containsAny(deal.fullText, profile.excludedKeywords);
+  if (everywhere.length === 0 || !namesSpecificTrade(deal)
+    || containsAny(businessIdentityText(deal), profile.excludedKeywords).length > 0
+    || containsAny(deal.fullText, ownershipConditionTerms).length > 0) {
+    return { excluded: everywhere, mentioned: [] };
+  }
+  return { excluded: [], mentioned: everywhere };
+}
+
 function dealFieldPresent(value) {
   return value !== null && value !== undefined && (typeof value !== 'string' || value.trim() !== '');
 }
@@ -907,11 +935,12 @@ export function scoreDeal(deal, ledger = null) {
   // directly as an array callback cannot corrupt scoring.
   const record = ledger && typeof ledger.baseline === 'function' ? ledger : null;
   const completeness = dealCompleteness(deal);
+  const category = excludedCategoryMatches(deal);
   const matches = {
     // Category gates keep raw substring matching. Suppressing a gate would
     // admit a disqualified listing, which is the expensive error; a false gate
     // is merely reviewable.
-    excluded: containsAny(deal.fullText, profile.excludedKeywords),
+    excluded: category.excluded,
     // Every other family is matched semantically: a term still matches wherever
     // it matched before unless a documented rule suppresses that occurrence.
     ...semantic.matches,
@@ -928,6 +957,12 @@ export function scoreDeal(deal, ledger = null) {
     record?.gate('gate.excluded-category', `Excluded category match: ${matches.excluded.slice(0, 4).join(', ')}`, { field: 'fullText', terms: matches.excluded });
   }
 
+  if (category.mentioned.length > 0) {
+    const reason = `Mentions ${category.mentioned.slice(0, 4).join(', ')}; confirm these are customers or tools, not the business itself.`;
+    record?.absent('excluded-mention.present', { field: 'fullText', terms: category.mentioned });
+    addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'excluded-mention.present');
+  }
+
   if (isYes(deal.franchiseFlag)) {
     removeReasons.push('Franchise listing, which is outside the current acquisition strategy.');
     record?.gate('gate.franchise', 'Franchise listing, which is outside the current acquisition strategy.', { field: 'franchiseFlag', value: deal.franchiseFlag });
@@ -937,25 +972,20 @@ export function scoreDeal(deal, ledger = null) {
     if (deal.annualProfit >= profile.minAnnualProfit && deal.annualProfit <= profile.maxAnnualProfit) {
       score += 18;
       record?.adjust('profit.in-band', 18, { field: 'annualProfit', value: deal.annualProfit });
-      strengths.push('Annual profit is inside the target $300k-$750k range.');
+      strengths.push('Annual profit is inside the target $350K-$1.25M range.');
     } else if (deal.annualProfit >= 200000 && deal.annualProfit < profile.minAnnualProfit) {
       score += 2;
       record?.adjust('profit.below-floor', 2, { field: 'annualProfit', value: deal.annualProfit });
-      concerns.push('Profit is below the target floor; review only if recurring revenue and management depth are unusually strong.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is below the $350K target floor.', 'profit.below-floor');
     } else if (deal.annualProfit < 200000) {
       score -= 22;
       record?.adjust('profit.well-below', -22, { field: 'annualProfit', value: deal.annualProfit });
       addScoreCap(scoreCaps, 52, 'Profit is well below the current acquisition target and should not qualify as a high-fit deal.', 'profit.well-below');
       concerns.push('Profit is well below the current acquisition target.');
-    } else if (deal.annualProfit > 1000000) {
+    } else {
       score -= 12;
       record?.adjust('profit.far-above-band', -12, { field: 'annualProfit', value: deal.annualProfit });
-      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is materially above the target band and likely requires a different capital structure.', 'profit.far-above-band');
-      concerns.push('Profit is materially above the current target band and likely needs a larger equity check.');
-    } else {
-      score -= 4;
-      record?.adjust('profit.above-band', -4, { field: 'annualProfit', value: deal.annualProfit });
-      concerns.push('Profit is above the current target band and may require a larger equity check.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is above the $1.25M target maximum.', 'profit.far-above-band');
     }
   } else {
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Annual profit is missing, so the listing cannot qualify as high fit yet.', 'profit.missing');
@@ -963,20 +993,34 @@ export function scoreDeal(deal, ledger = null) {
     concerns.push('Annual profit is missing.');
   }
 
+  if (deal.annualRevenue) {
+    const below = deal.annualRevenue < acquisitionLimits.minimumAnnualRevenue;
+    if (below || deal.annualRevenue > acquisitionLimits.maximumAnnualRevenue) {
+      const ruleId = below ? 'revenue.below-band' : 'revenue.above-band';
+      score -= 4;
+      record?.adjust(ruleId, -4, { field: 'annualRevenue', value: deal.annualRevenue });
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, `Annual revenue is ${below ? 'below' : 'above'} the $1M-$5M target range.`, ruleId);
+    }
+  }
+
   if (deal.yearsEstablished !== null) {
-    if (deal.yearsEstablished >= 5) {
+    if (deal.yearsEstablished >= acquisitionLimits.minimumYearsEstablished) {
       score += 6;
       record?.adjust('age.established', 6, { field: 'yearsEstablished', value: deal.yearsEstablished });
       strengths.push('Business age clears the 5+ year preference.');
     } else {
       score -= 8;
       record?.adjust('age.young', -8, { field: 'yearsEstablished', value: deal.yearsEstablished });
-      concerns.push('Business appears younger than the 5+ year preference.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
     }
   } else if (isYes(deal.fiveYearsFlag)) {
     score += 5;
     record?.adjust('age.flagged', 5, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
     strengths.push('Source marks this as 5+ years in business.');
+  } else if (isNo(deal.fiveYearsFlag)) {
+    score -= 8;
+    record?.adjust('age.young', -8, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
+    addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
   }
 
   if (deal.profitMultiple !== null) {
@@ -991,8 +1035,7 @@ export function scoreDeal(deal, ledger = null) {
     } else if (deal.profitMultiple > 4 && deal.profitMultiple <= 5) {
       score -= 8;
       record?.adjust('multiple.above-preferred', -8, { field: 'profitMultiple', value: deal.profitMultiple });
-      addScoreCap(scoreCaps, 82, 'Profit multiple is above the preferred range; require strong financing and growth evidence.', 'multiple.above-preferred');
-      concerns.push('Profit multiple is above the preferred range for the current buying strategy.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit multiple is above the 4x maximum.', 'multiple.above-preferred');
     } else if (deal.profitMultiple > 5) {
       score -= 16;
       record?.adjust('multiple.too-high', -16, { field: 'profitMultiple', value: deal.profitMultiple });
@@ -1013,8 +1056,7 @@ export function scoreDeal(deal, ledger = null) {
     } else if (impliedMultiple <= 5) {
       score -= 8;
       record?.adjust('implied-multiple.above-preferred', -8, { field: 'impliedMultiple', value: impliedMultiple });
-      addScoreCap(scoreCaps, 82, 'Implied multiple is above the preferred range; require stronger diligence before advancing.', 'implied-multiple.above-preferred');
-      concerns.push('Implied asking-price-to-profit multiple is above the preferred range.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Implied asking-price-to-profit multiple is above the 4x maximum.', 'implied-multiple.above-preferred');
     } else if (impliedMultiple > 5) {
       score -= 16;
       record?.adjust('implied-multiple.too-high', -16, { field: 'impliedMultiple', value: impliedMultiple });
@@ -1024,15 +1066,14 @@ export function scoreDeal(deal, ledger = null) {
   }
 
   if (deal.askingPrice) {
-    if (deal.askingPrice >= 500000 && deal.askingPrice <= 1500000) {
+    if (deal.askingPrice >= 500000 && deal.askingPrice <= acquisitionLimits.maximumAskingPrice) {
       score += 7;
       record?.adjust('asking.in-band', 7, { field: 'askingPrice', value: deal.askingPrice });
       strengths.push('Asking price is within a plausible range for ROBS cash plus SBA, seller note, or investors.');
-    } else if (deal.askingPrice > 2000000) {
+    } else if (deal.askingPrice > acquisitionLimits.maximumAskingPrice) {
       score -= 14;
       record?.adjust('asking.too-large', -14, { field: 'askingPrice', value: deal.askingPrice });
-      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Asking price likely requires outside equity or unusually favorable seller financing.', 'asking.too-large');
-      concerns.push('Asking price likely needs outside equity or unusually favorable seller financing.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Asking price is above the $2M maximum.', 'asking.too-large');
     } else if (deal.askingPrice < 250000) {
       score -= 5;
       record?.adjust('asking.too-small', -5, { field: 'askingPrice', value: deal.askingPrice });
@@ -1134,7 +1175,11 @@ export function scoreDeal(deal, ledger = null) {
     addScoreCap(scoreCaps, 72, `Financial quality risk language found: ${nonCapexFinancialRisks.slice(0, 3).join(', ')}.`, 'financial-risk.present');
   }
 
-  if (deal.state && profile.targetStates.includes(deal.state)) {
+  if (isSouthernCalifornia(deal)) {
+    score += 6;
+    record?.adjust('geography.southern-california', 6, { field: 'location', value: deal.location || deal.city || deal.county });
+    strengths.push('Located in Southern California.');
+  } else if (deal.state && profile.targetStates.includes(deal.state)) {
     score += 3;
     record?.adjust('geography.target-state', 3, { field: 'state', value: deal.state });
     strengths.push(`Located in target state ${deal.state}.`);
