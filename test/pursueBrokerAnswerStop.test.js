@@ -260,8 +260,8 @@ for (const [name, body, headers] of [
   ['an Outlook out-of-office', 'I am away until Monday.',
     { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated', xAutoResponseSuppress: 'All',
       xMsExchangeInboxRulesLoop: 'broker@example.test' }],
-  ['an out-of-office with only the Exchange organization header', 'I am away until Monday.',
-    { subject: 'Away: Acme Plumbing', xMsExchangeAutoResponse: 'true' }],
+  ['an Exchange out-of-office with an Away: subject', 'I am away until Monday.',
+    { subject: 'Away: Acme Plumbing', autoSubmitted: 'auto-generated', xMsExchangeAutoResponse: 'true' }],
   // R8: a read receipt.
   ['a read receipt', 'Your message was read.',
     { subject: 'Read: Acme Plumbing', contentType: 'multipart/report; report-type=disposition-notification; boundary=x' }],

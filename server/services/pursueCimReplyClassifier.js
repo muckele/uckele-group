@@ -63,16 +63,16 @@ function isBounce(from, contentType) {
 
 // The start of an out-of-office reply's or a read receipt's subject, as Outlook, Exchange, Gmail
 // and common vacation responders write it.
-const OUT_OF_OFFICE_SUBJECT = /^\s*(?:automatic\s+reply\s*:|auto\s*:|auto[-\s]?reply|away\s*:|out\s+of\s+(?:the\s+)?office|ooo(?![\p{L}\p{N}])|read\s*:)/iu;
+const OUT_OF_OFFICE_SUBJECT = /^\s*(?:automatic\s+reply\s*:|auto[-\s]?reply|away\s*:|out\s+of\s+(?:the\s+)?office|ooo(?![\p{L}\p{N}])|read\s*:)/iu;
 
 /**
  * An out-of-office or vacation reply, or a read receipt. Some marks say so alone: RFC 3834
  * auto-replied, X-Autoreply, X-Autorespond, Precedence auto_reply, a disposition-notification
- * report. Exchange's X-MS-Exchange-Organization-AutoResponse* headers are only an automatic
- * marker: the family includes AutoResponseSuppress, which Exchange may put on any message. A subject
- * that says so counts only on mail that is also marked automatic (hasAutomaticMarker): a person
- * may type "OOO until Monday" above a real answer, and a missed reply is worse than a false stop.
- * Exchange marks its out-of-office auto-generated, so these are read before other automatic mail.
+ * report. A subject that says so counts only on mail stamped Auto-Submitted (other than "no"),
+ * as Outlook and Exchange stamp their out-of-office "auto-generated". Nothing weaker will do: a
+ * person may type "OOO until Monday" above a real answer, Outlook may add X-Auto-Response-Suppress
+ * to typed mail, and a broker's newsletter is bulk; a missed reply is worse than a false stop.
+ * These are read before other automatic mail.
  */
 function isOutOfOffice(headers) {
   const autoSubmitted = headerText(headers.autoSubmitted).toLowerCase();
@@ -80,21 +80,7 @@ function isOutOfOffice(headers) {
   if (['xAutoreply', 'xAutorespond'].some((key) => headerText(headers[key]))) return true;
   if (headerText(headers.precedence).toLowerCase() === 'auto_reply') return true;
   if (reportType(headers.contentType) === 'disposition-notification') return true;
-  return OUT_OF_OFFICE_SUBJECT.test(headerText(headers.subject)) && hasAutomaticMarker(headers);
-}
-
-/**
- * Marked as sent by a system, not typed: Auto-Submitted other than "no", Outlook's
- * X-Auto-Response-Suppress, Exchange's X-MS-Exchange-Inbox-Rules-Loop, Precedence bulk / junk /
- * list. Only an out-of-office subject reads it (isOutOfOffice); on its own it makes nothing an
- * auto-reply.
- */
-function hasAutomaticMarker(headers) {
-  const autoSubmitted = headerText(headers.autoSubmitted).toLowerCase();
-  if (autoSubmitted && autoSubmitted !== 'no') return true;
-  if (['xAutoResponseSuppress', 'xMsExchangeInboxRulesLoop', 'xMsExchangeAutoResponse']
-    .some((key) => headerText(headers[key]))) return true;
-  return ['bulk', 'junk', 'list'].includes(headerText(headers.precedence).toLowerCase());
+  return OUT_OF_OFFICE_SUBJECT.test(headerText(headers.subject)) && Boolean(autoSubmitted) && autoSubmitted !== 'no';
 }
 
 /** Any other automatic mail: generated or notified by a system, or bulk. */

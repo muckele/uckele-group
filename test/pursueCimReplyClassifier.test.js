@@ -101,18 +101,15 @@ test('out-of-office replies and read receipts are never a broker\'s reply', () =
     { xAutorespond: 'Out of office' },
     { precedence: 'auto_reply' },
     { contentType: 'multipart/report; report-type=disposition-notification; boundary="b"' },
-    // An out-of-office or read-receipt subject, with an automatic marker.
+    // An out-of-office or read-receipt subject on mail stamped Auto-Submitted.
     { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' },
     { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated', xAutoResponseSuppress: 'All',
       xMsExchangeInboxRulesLoop: 'broker@example.test' },
-    { subject: 'Auto: Acme Plumbing', xAutoResponseSuppress: 'All' },
-    { subject: 'AutoReply: Acme Plumbing', xMsExchangeInboxRulesLoop: 'broker@example.test' },
-    { subject: 'Auto-Reply: Acme Plumbing', precedence: 'bulk' },
-    { subject: 'Out of Office: back Monday', precedence: 'junk' },
-    { subject: 'Out of the office', precedence: 'list' },
+    { subject: 'AutoReply: Acme Plumbing', autoSubmitted: 'auto-generated' },
+    { subject: 'Out of Office: back Monday', autoSubmitted: 'auto-generated' },
     { subject: 'OOO until 11/4', autoSubmitted: 'auto-notified' },
     { subject: 'Read: Acme Plumbing', autoSubmitted: 'auto-generated' },
-    { subject: 'Away: Acme Plumbing', xMsExchangeAutoResponse: 'true' },
+    { subject: 'Away: Acme Plumbing', autoSubmitted: 'auto-generated', xMsExchangeAutoResponse: 'true' },
   ];
   for (const headers of outOfOffice) {
     for (const fromBroker of [true, false]) {
@@ -133,6 +130,10 @@ test('a subject or an Outlook header alone never hides a reply a person may have
     { subject: 'NDA attached', xMsExchangeInboxRulesLoop: 'broker@example.test' },
     // Exchange's AutoResponse* family includes AutoResponseSuppress, which a typed reply may carry.
     { subject: 'Re: Acme Plumbing', xMsExchangeAutoResponse: 'All' },
+    // Without the Auto-Submitted stamp, no other mark makes an out-of-office subject an auto-reply.
+    { subject: 'Out of office Friday - CIM attached', xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    { subject: 'AutoReply: Acme Plumbing', xAutoResponseSuppress: 'All' },
+    { subject: 'Away: Acme Plumbing', xMsExchangeAutoResponse: 'true' },
   ]) {
     for (const fromBroker of [true, false]) {
       assert.equal(classify(message({ headers }), { fromBroker }), 'reply', JSON.stringify({ headers, fromBroker }));
@@ -143,6 +144,12 @@ test('a subject or an Outlook header alone never hides a reply a person may have
     xMsExchangeInboxRulesLoop: 'broker@example.test' };
   assert.equal(classify(message({ headers: inboxRule }), { fromBroker: true }), 'reply');
   assert.equal(classify(message({ headers: inboxRule }), { fromBroker: false }), 'auto-reply');
+  // A broker's bulk newsletter is their reply, whatever its subject; from anyone else it is not.
+  for (const precedence of ['bulk', 'junk']) {
+    const newsletter = { subject: 'Auto: body shop CIM', precedence };
+    assert.equal(classify(message({ headers: newsletter }), { fromBroker: true }), 'reply', precedence);
+    assert.equal(classify(message({ headers: newsletter }), { fromBroker: false }), 'auto-reply', precedence);
+  }
   // A subject that only mentions those words later is the broker's own, whatever marks it.
   for (const subject of ['Re: Automatic reply settings', 'Ready: NDA attached', 'Oooh, good timing',
     'Autumn listings', 'Re: Out of Office']) {
