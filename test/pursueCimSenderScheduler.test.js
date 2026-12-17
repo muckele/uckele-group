@@ -115,6 +115,15 @@ test('one Job history row per run carries the counts and no secrets or bodies', 
   assert.equal(JSON.stringify(job).includes('Hi Jordan'), false);
 });
 
+test('a run that could not check for new broker mail says so in Job history and the log', async (t) => {
+  const h = harness(t);
+  const scheduler = h.start({ run: async () => summary({ sentInitial: 0, sentFollowUps: 0, expired: 0,
+    skipped: { broker_mail_check_failed: 1 }, stoppedFor: 'broker_mail_check_failed' }) });
+  await scheduler.tick();
+  assert.equal((await h.jobs())[0].metadata.stoppedFor, 'broker_mail_check_failed');
+  assert.ok(h.logs.some((line) => line.includes('stoppedFor=broker_mail_check_failed')), h.logs.join('\n'));
+});
+
 test('the run log line names the sanitized skip codes, and only when there are any', async (t) => {
   const h = harness(t);
   const results = [
