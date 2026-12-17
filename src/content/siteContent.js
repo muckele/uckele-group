@@ -114,13 +114,13 @@ export const homePage = {
     eyebrow: 'Operating Experience',
     title: 'Experience grounded in real operating responsibility',
     description:
-      'My background combines hands-on leadership in a growing healthcare services business with earlier operating and commercial roles inside scaled organizations.',
+      'My background combines building software and websites for small and medium-sized businesses, hands-on leadership of a healthcare services business, and earlier operating and commercial roles inside scaled organizations.',
     items: [
       {
-        label: 'Current operating role',
-        title: 'Co-founder and President',
+        label: 'Current role',
+        title: 'Founder and engineer, Built and Kept',
         description:
-          'At Golden Behavior Connection, I work directly across operations, staffing, compliance, revenue cycle management, sales execution, and financial performance.',
+          'Built and Kept builds software and websites for small and medium-sized businesses. Previously, I co-founded and ran Golden Behavior Connection, working directly across operations, staffing, compliance, revenue cycle management, sales execution, and financial performance.',
       },
       {
         label: 'Hands-on scope',
@@ -231,9 +231,9 @@ export const homePage = {
     items: [
       {
         label: 'Operating leadership',
-        title: 'Golden Behavior Connection',
+        title: 'Built and Kept · Golden Behavior Connection',
         description:
-          'Current co-founder and President of an ABA healthcare services practice, with direct exposure to the operational and financial responsibilities of company leadership.',
+          'Founder and engineer at Built and Kept, which builds software and websites for small and medium-sized businesses. Previously co-founded and ran Golden Behavior Connection, an ABA healthcare services practice, with direct exposure to the operational and financial responsibilities of company leadership.',
       },
       {
         label: 'Professional background',
@@ -301,7 +301,7 @@ export const aboutPage = {
   shortBio: {
     title: 'Short Bio',
     body: [
-      'I am the co-founder and President of Golden Behavior Connection, an ABA healthcare services practice. That work has given me direct experience with operations, staffing, compliance, revenue cycle management, sales execution, and financial performance.',
+      'I am the founder and engineer at Built and Kept, which builds software and websites for small and medium-sized businesses. Previously, I co-founded and ran Golden Behavior Connection, an ABA healthcare services practice. That work gave me direct experience with operations, staffing, compliance, revenue cycle management, sales execution, and financial performance.',
       'Earlier in my career, I held senior operating and commercial roles at Tripadvisor, Better Mortgage, and Wayfair, where I worked on scaling teams, improving processes, training, and growth initiatives.',
       'I launched Uckele Group as my acquisition platform to buy and operate a durable, cash-flowing service business where I can bring disciplined management, operational support, and long-term ownership.',
     ],

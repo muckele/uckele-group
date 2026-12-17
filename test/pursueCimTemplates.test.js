@@ -20,7 +20,7 @@ const signatureHtml = sanitizeEmailSignatureHtml(GMAIL_SIGNATURE_FIXTURE_HTML).h
 // The stored snapshot shape: sanitized HTML, its text, and its digest.
 const signature = { html: signatureHtml, text: signatureHtmlToText(signatureHtml), digest: sha256(signatureHtml) };
 const sampleDeal = { name: 'Sample Plumbing Co.', brokerName: 'Jordan Lee' };
-const PINNED_DIGEST = '71ae9bf33377a4001b8bdb42a0f5de903776ab92cd9230c8612452410b76177f';
+const PINNED_DIGEST = '80627b9da82d0923fd14b7f0507f31e21d415951e25b11d53964ec10186a12ea';
 
 // Copied from docs/superpowers/specs/2026-11-03-gmail-send-runners-design.md section 8.2,
 // with the sample deal and the test Gmail signature filled in. A business name that already
@@ -30,7 +30,7 @@ const INITIAL_FIXTURE = `Hi Jordan,
 
 I'm interested in Sample Plumbing Co. and would like to review the CIM. If you need an NDA first, please send it over and I'll sign it right away.
 
-I'm an owner-operator looking to potentially acquire a service business that I'd run myself. My current company is Built and Kept. I previously co-founded and ran Golden Behavior Connection, an ABA therapy company launched in 2023, where I oversaw operations, staffing, compliance and finances.
+I'm an owner-operator looking to potentially acquire a service business that I'd run myself. I'm currently founder and engineer at Built and Kept, which builds software and websites for small and medium-sized businesses. I previously co-founded and ran Golden Behavior Connection, an ABA therapy company launched in 2023, where I oversaw operations, staffing, compliance and finances.
 
 I can provide proof of funds, I'm working with an SBA 7(a) lender, and I'm ready to move forward quickly once I've reviewed the financials.
 
