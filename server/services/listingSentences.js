@@ -9,21 +9,21 @@
 export function normalizeListingText(text) {
   return String(text || '')
     .replace(/\r\n?/g, '\n')
-    // A heading and its bullet points are one list: "Free and clear of:\n- Liens\n- Lawsuits".
-    .replace(/(^|\n)([^\s.!?;](?:[^\n.!?;]{0,58}[^\s.!?;:])?)[^\S\n]*:?[^\S\n]*\n((?:[^\S\n]*[-*•‣◦·][^\S\n]+[^\n]*(?:\n|$))+)/g,
-      (all, start, heading, items) => `${start}${heading}: ${items.split('\n').map((item) => item.replace(/^[^\S\n]*[-*•‣◦·][^\S\n]+/, '').trim()).filter(Boolean).join(', ')}\n`)
     // A tab separates a label from its value: "Pending Litigation\tNone".
     .replace(/[^\S\n]*\t+[^\S\n]*/g, ': ')
-    // "Litigation (pending or threatened): None" is a label too.
-    .replace(/\(([^()\n]{1,40})\)[^\S\n]*:/g, ' $1:')
+    // "Litigation (pending or threatened): None" is the label "Litigation".
+    .replace(/[^\S\n]*\([^()\n]{1,40}\)[^\S\n]*:/g, ':')
     // "ABC Inc. Litigation is pending" is two sentences; "Acme Inc. has" is one.
     .replace(/\b(inc|co|corp|ltd|llc|etc|blvd|ave)\.(?=[^\S\n]+(\S))/gi, (all, word, next) => (/[A-Z]/.test(next) ? `${word}.\n` : all))
-    // A line that goes on with a lowercase word or a number is the same sentence, wrapped
-    // ("Revenue has\ndeclined"); a numbered or capitalized line is a new one.
-    .replace(/([^\n.!?;:])\n(?=[a-z]|\$?\d(?![\d,]*[.)](?:\s|$)))/g, '$1 ')
-    // A label runs into its answer: "Lawsuits:\nNone", and "Pending lawsuits\nNone".
-    .replace(/:\n/g, ': ')
-    .replace(/([^\n.!?;:])\n(?=(?:none|no|n\/a|nil|yes|not applicable|not aware of any)\.?[^\S\n]*(?:\n|$))/gi, '$1: ')
+    // A line that stops mid-thought goes on: it is hard-wrapped ("Revenue has\ndeclined",
+    // "$2.8M in 2022 and\n$2.3M in 2024"). A line that ends a field or a bullet ("Asking Price:
+    // $1,600,000\n2023 Revenue: $2,500,000") stays its own sentence.
+    .replace(/([^\n.!?;:])\n(?=[a-z])/g, '$1 ')
+    .replace(/\b(and|or|nor|of|to|the|a|an|was|were|is|are|has|have|had|with|from|by|in|for|at|than|but|versus)\n(?=[^\s\-*•‣◦·])/gi, '$1 ')
+    // A short label runs into its answer: "Lawsuits:\nNone", and "Pending lawsuits\nNone".
+    .replace(/:\n(?=[^\s\-*•‣◦·])/g, ': ')
+    // The label is the last four words or fewer before the line break, after any full stop.
+    .replace(/(^|\n|[.!?;][^\S\n]*)([^\s.!?;:]+(?:[^\S\n]+[^\s.!?;:]+){0,3})[^\S\n]*\n(?=(?:none|no|n\/a|nil|yes|not applicable|not aware of any)\.?[^\S\n]*(?:\n|$))/gi, '$1$2: ')
     .toLowerCase()
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[–—]/g, '-');
@@ -41,7 +41,8 @@ const abbreviations = new Set([
  * The sentences of already normalized text, each a list of words:
  * { word, start, end, breakAfter }. `start`/`end` are offsets into the text, and `breakAfter`
  * is true when a comma, colon, bracket or dash separates the word from the next one, and
- * `colonAfter` when a colon or dash does ("Lawsuits: none"), `commaAfter` when a comma does,
+ * `colonAfter` when a colon does ("Lawsuits: none"), `dashAfter` when a lone dash does
+ * ("Litigation - none"), `commaAfter` when a comma does,
  * `questionAfter` when the word ends a question, `minus` when a number is negative, and
  * `inParens` when the word opens a bracket ("$2.1M (2023)"). A dot inside a number ("$1.2M") or after a
  * common abbreviation ("vs.", "Inc.") does not end a sentence.
@@ -66,7 +67,8 @@ export function sentencesOf(text) {
       const word = piece.replace(/^[^a-z0-9$]+|[^a-z0-9%]+$/g, '').replace(/'s$/, '');
       if (word === '') {
         if (words.length > 0 && /[-,:()]/.test(piece)) words[words.length - 1].breakAfter = true;
-        if (words.length > 0 && /^[:-]+$/.test(piece)) words[words.length - 1].colonAfter = true;
+        if (words.length > 0 && piece.includes(':')) words[words.length - 1].colonAfter = true;
+        if (words.length > 0 && /^-+$/.test(piece)) words[words.length - 1].dashAfter = true;
         if (words.length > 0 && piece.includes(',')) words[words.length - 1].commaAfter = true;
       } else {
         if (/^[([]/.test(piece) && words.length > 0) words[words.length - 1].breakAfter = true;
@@ -130,6 +132,24 @@ const definiteWords = new Set(['the', 'this', 'that', 'these', 'those', 'its', '
 const listTailWords = new Set([
   'issues', 'issue', 'risk', 'risks', 'concerns', 'problems', 'claims', 'needed', 'required', 'included',
 ]);
+
+/**
+ * True when a sentence is a heading that denies the list below it: "Free and clear of:",
+ * "No:", "None of the following:".
+ */
+export function deniesListBelow(words) {
+  const last = words.at(-1);
+  if (!last?.colonAfter) return false;
+  const pair = `${words.at(-2)?.word || ''} ${last.word}`;
+  return ofPhrases.has(pair) || noWords.has(last.word)
+    || (last.word === 'following' && words.some((item) => item.word === 'none'));
+}
+
+/** True when a short bullet only names problems: "Liens", "Back taxes", "Pending lawsuits". */
+export function namesOnlyProblems(words) {
+  return words.length > 0 && words.length <= 3
+    && words.every((item) => listNouns.has(item.word) || modifiers.has(item.word) || /^(?:back|unpaid|and|or)$/.test(item.word));
+}
 
 export function isNegator(word) {
   return notWords.has(word) || noWords.has(word) || word === 'nor';

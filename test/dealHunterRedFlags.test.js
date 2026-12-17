@@ -363,3 +363,62 @@ test('a clean label answer clears the keyword lists too', () => {
   });
   assert.deepEqual(stated.concentrationRisk, ['customer concentration']);
 });
+
+// Fourth scoring review, 2026-12-16: joined bullets and a lone dash had let problems through, and
+// wide rules held clean wording.
+test('the fourth review cases read as the owner wants', () => {
+  const cases = {
+    blocking: [
+      'Revenue dipped 12% in 2024, and every crew lost hours.',
+      'Sales dipped in 2024 as they usually do not.',
+      'One lawsuit is pending - no trial date has been set.',
+      'The company filed Chapter 11 in 2023 - no other filings since.',
+      'Why sell after a lawsuit? No succession plan in the family.',
+      'Operations run smoothly.\n- One open lawsuit\n- No liens or judgments',
+    ],
+    unclear: [
+      'Revenue 2022: $3.1M | 2023: $2.8M | 2024: $2.5M',
+      'Asking Price: $1,600,000\n2023 Revenue: $2,500,000\n2024 Revenue: $2,100,000',
+      'Revenue for 2024 came in below plan and below 2023.',
+      'Revenue came in lower than anticipated in 2024.',
+    ],
+    none: [
+      'Priced at 3.5x EBITDA, lower than the 2024 average for the sector.',
+      'Overhead as a share of revenue is less than the 2023 industry benchmark.',
+      'SDE add-backs total less than $40K, all documented in the 2024 tax return.',
+      'Priced at less than 3.1x SDE, lower than area competitors.',
+      'Revenue dipped in December, as it does every year.',
+      'Sales dipped during the winter months, which is normal for HVAC.',
+      'Revenue dipped in January and February, as it typically does.',
+      'Demand continues to outpace capacity, and winter is the only slower season.',
+      "Competitors' total revenue fell during COVID while this company grew 6%.",
+      'Revenue grew 9% in 2024 while the industry declined.',
+      'Revenue +11%, overhead -4% after the new routing software.',
+      'No litigation, and no debt other than two truck loans paid off at closing.',
+      'Compressed air system service contracts.',
+      'Units that shut down in summer heat get priority service.',
+      'Handles billing disputes for property managers.',
+      'Response times dropped 40% after the dispatch upgrade.',
+      'No accounts were lost when prices rose.',
+      'Accounts payable decreased in 2024.',
+      'There is a deficit of licensed technicians in the region.',
+      'Located in the Red Hills area.',
+      'Three complaints with the BBB, all resolved.',
+      'Customers renew under 2025 pricing.',
+      'Diversified customer base\n- Pending litigation: none',
+    ],
+  };
+  for (const [want, list] of Object.entries(cases)) {
+    for (const text of list) {
+      const found = findRedFlags(text);
+      const got = found.blocking.length > 0 ? 'blocking' : found.unclear.length > 0 ? 'unclear' : 'none';
+      assert.equal(got, want, `${text} -> ${JSON.stringify(found)}`);
+    }
+  }
+});
+
+test('a dash answers a label only when the answer ends the line', () => {
+  const profile = { ownerDependencyRiskKeywords: ['owner operated'] };
+  assert.deepEqual(matchDealNarrative('Owner operated - no managers or lead techs in place.', profile).matches.ownerDependency, ['owner operated']);
+  assert.deepEqual(matchDealNarrative('Owner operated - no.', profile).matches.ownerDependency, []);
+});

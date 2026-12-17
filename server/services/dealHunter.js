@@ -514,10 +514,27 @@ function yearTable(body) {
   return null;
 }
 
+/** Each <table>…</table> of yearly figures as sentences (yearTable); found in one pass. */
+function convertYearTables(html) {
+  const lower = html.toLowerCase();
+  let result = '';
+  let from = 0;
+  for (;;) {
+    const open = lower.indexOf('<table', from);
+    if (open === -1) break;
+    const close = lower.indexOf('</table>', open);
+    if (close === -1) break;
+    const table = html.slice(open, close + 8);
+    result += html.slice(from, open) + (table.length <= 20_000 ? yearTable(table) ?? table : table);
+    from = close + 8;
+  }
+  return result + html.slice(from);
+}
+
 function normalizeMultilineText(value = '', maxLength = 5000) {
   if (Array.isArray(value) || (value && typeof value === 'object')) return normalizeText(value, maxLength);
-  return String(value || '')
-    .replace(/<table\b[^<>]{0,200}>([\s\S]{0,20000}?)<\/table>/gi, (table, body) => yearTable(body) ?? table)
+  // The raw cell is capped too, so markup cannot make the patterns below slow.
+  return convertYearTables(String(value || '').slice(0, maxLength * 3))
     // A table or definition row reads as "label: value".
     .replace(/<\/(?:td|th|dt)>\s*<(?:td|th|dd)\b[^<>]{0,200}>/gi, ': ')
     .replace(/<\/?(?:br|p|li|div|tr|h[1-6]|ul|ol|table|dt|dd)\b[^<>]{0,200}>/gi, '\n')
@@ -526,8 +543,10 @@ function normalizeMultilineText(value = '', maxLength = 5000) {
     .replace(/&#x([0-9a-f]{1,6});/gi, (entity, code) => codePoint(Number.parseInt(code, 16), entity))
     .replace(/&([a-z]+);/gi, (entity, name) => htmlEntities[name.toLowerCase()] ?? entity)
     .replace(/\r\n?/g, '\n')
-    .replace(/[^\S\n]+/g, ' ')
-    .replace(/ ?\n[\s]*/g, '\n')
+    // A tab between a label and its value stays, for the reader: "Pending Litigation<tab>None".
+    .replace(/[^\S\n\t]+/g, ' ')
+    .replace(/ *\t[\t ]*/g, '\t')
+    .replace(/[ \t]?\n\s*/g, '\n')
     .trim()
     .slice(0, maxLength);
 }
@@ -536,6 +555,10 @@ function normalizeMultilineText(value = '', maxLength = 5000) {
 function parseYearsEstablished(value, thisYear = new Date().getFullYear()) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   const text = normalizeText(value, 100).toLowerCase().replace(/,/g, '');
+  // "3 years under current owner; established 1998": the founding year decides.
+  const founded = /\b(?:established|founded|est\.?|started|opened|incorporated|since)\s*(?:in\s+)?'?(1[7-9]\d{2}|20\d{2})(?!\d)/.exec(text);
+  const ownerSince = founded && /\b(?:owner|owners|ownership|owned|acquired|purchased|bought)\b[^;(),]{0,12}$/.test(text.slice(0, founded.index));
+  if (founded && !ownerSince && Number(founded[1]) <= thisYear) return Number(founded[1]);
   // "30 (current owner since 2023)" is 30 years; "3/1/2023" is a date.
   const leading = /^\s*(\d+(?:\.\d+)?)(?![\d/.-])/.exec(text);
   if (leading && Number(leading[1]) <= 250 && !/^\s*\d+(?:\.\d+)?\s*(?:months?|mos?)\b/.test(text)) return Number(leading[1]);
@@ -1011,17 +1034,18 @@ function categoryText(deal) {
 }
 
 const franchiseWord = /(^|[^a-z])franchis(?:e|ed|ee|ees|es|ing|or)([^a-z]|$)/i;
-// "Independently owned and operated" is the standard franchise disclaimer, so it is not here.
-const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise|never (?:been )?a franchise|formerly a franchise|former franchise(?:e)?|no longer a franchise|left the franchise)([^a-z]|$)/i;
-const franchiseStated = /(^|[^a-z])(?:franchise (?:resale|location|unit|territory|agreement|system)|franchisee|resale of an? (?:existing )?franchise|royalt(?:y|ies) (?:fee|fees|to|of))([^a-z]|$)/i;
+const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise|never (?:been )?a franchise|formerly a franchise|former franchise(?:e)?|no longer a franchise|left the franchise|independent(?:ly)? (?:owned|operated))([^a-z]|$)/i;
+// The business itself is a franchise: read before the denials, since a franchise resale often adds
+// the "independently owned and operated" disclaimer. A franchise the business serves is only a mention.
+const franchiseStated = /(^|[^a-z])(?:franchise resale|resale of an? (?:existing )?franchise|(?:business|company) is an? (?:[a-z-]+ )?franchise|this is an? (?:[a-z-]+ )?franchise|operates? as an? (?:[a-z-]+ )?franchise|royalt(?:y|ies)(?: fees?)? (?:paid )?to (?:the )?franchisor)(?![a-z])(?! (?:consult|develop|law|attorney|marketing|broker|sales|services))/i;
 
 /** 'named' when the flag, the name and industry or a plain statement say franchise; 'mentioned' otherwise. */
 function franchiseEvidence(deal) {
   const identity = businessIdentityText(deal);
   if (isYes(deal.franchiseFlag) || (franchiseWord.test(identity) && !notFranchise.test(identity))) return 'named';
   const text = categoryText(deal);
-  if (notFranchise.test(text) || !franchiseWord.test(text)) return '';
-  return franchiseStated.test(text) ? 'named' : 'mentioned';
+  if (franchiseStated.test(text)) return 'named';
+  return franchiseWord.test(text) && !notFranchise.test(text) ? 'mentioned' : '';
 }
 
 // A store or boutique in the name or industry is retail.

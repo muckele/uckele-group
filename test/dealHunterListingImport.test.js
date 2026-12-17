@@ -141,3 +141,29 @@ test('the years field reads founding dates and months', () => {
   assert.deepEqual(imported({ 'Years Established': '18 months' }).failed, ['age']);
   assert.deepEqual(imported({ 'Years Established': '3/1/2023' }).failed, ['age']);
 });
+
+// Fourth scoring review, 2026-12-16.
+test('the fourth review cases import as the owner wants', () => {
+  assert.equal(imported({ Description: `${strong}\nPending Litigation\tNone` }).group, 'auto');
+  assert.equal(imported({ Description: `${strong} Pending Lawsuits\nNone` }).group, 'auto');
+  assert.equal(imported({ Description: `${strong}\n- One open lawsuit\n- No liens or judgments` }).group, 'below-review');
+  assert.equal(imported({ Description: `${strong}\nAsking Price: $1,600,000\n2023 Revenue: $2,500,000\n2024 Revenue: $2,100,000` }).group, 'review');
+  for (const years of ['3 years under current owner; established 1998', '2 (current owner), founded 1990']) {
+    assert.equal(imported({ 'Years Established': years }).group, 'auto', years);
+  }
+  for (const text of [
+    'Serves every franchise location of a regional gym chain.',
+    'Holds an exclusive franchise agreement with the City of Glendale for commercial waste collection.',
+  ]) {
+    assert.equal(imported({ Description: `${strong} ${text}` }).group, 'review', text);
+  }
+  assert.equal(imported({ Description: `${strong} Independently owned and operated; competes with national franchises.` }).group, 'auto');
+  for (const country of ['Brazil', 'México']) assert.equal(imported({ Country: country }).group, 'near-miss', country);
+});
+
+test('a very large cell imports quickly', () => {
+  const started = performance.now();
+  imported({ Description: `${strong} ${'<table><tr><td>x</td>'.repeat(10_000)}` });
+  imported({ Description: `${strong} ${'Serves commercial accounts under contract. '.repeat(5_000)}` });
+  assert.ok(performance.now() - started < 2_000, `${Math.round(performance.now() - started)} ms`);
+});

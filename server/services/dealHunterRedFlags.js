@@ -8,7 +8,9 @@
 // When adding a word, prefer `unclear` if it has an innocent meaning in listings: a clean deal held
 // for the owner costs a minute, a hidden good deal or a missed problem costs more.
 
-import { denialOf, isNegator, normalizeListingText, sentencesOf } from './listingSentences.js';
+import {
+  denialOf, deniesListBelow, isNegator, namesOnlyProblems, normalizeListingText, sentencesOf,
+} from './listingSentences.js';
 
 const set = (words) => new Set(words.split(/\s+/).filter(Boolean));
 
@@ -134,12 +136,22 @@ function fallingKind(words, index) {
  */
 function comparedTo(words, at) {
   const after = words[at]?.word || '';
-  if (/^\d+(?:\.\d+)?%$/.test(after) || after === 'percent' || words[at + 1]?.word === 'percent') return '';
-  // "Lower than a year ago", "less than half of 2021 levels", "lower than the $2.6M posted in 2023".
-  const past = words.slice(at, at + 6).some(({ word }) => /^(?:19|20)\d{2}$/.test(word)
-    || /^(?:ago|last|prior|previous|before|pre-covid|pre-pandemic|peak|levels?)$/.test(word));
-  if (past || /^(?:it|they|its|their)$/.test(after)) return 'falling';
-  if (/^(?:\$?\d[\d,.]*[km]?|one|two|three|four|five|six|seven|eight|nine|ten|half|a|an|the|average|industry|normal|typical|most|many|other|others|competitors|market|comparable|similar|usual|national|local)$/.test(after)) return '';
+  const ahead = words.slice(at, at + 6).map((item) => item.word);
+  const pastWord = (word = '') => /^(?:19|20)\d{2}$/.test(word)
+    || /^(?:ago|last|prior|previous|before|pre-covid|pre-pandemic|peak|levels?)$/.test(word);
+  const normWord = (word = '') => /^(?:average|averages|industry|benchmarks?|sector|market|median|norm|normal|typical|typically|usual|usually|comparable|similar|national|local|area|regional|peers?|competitors?|others?|most|many|any)$/.test(word);
+  if (/^\d+(?:\.\d+)?%$/.test(after) || after === 'percent' || ahead[1] === 'percent' || normWord(after)) return '';
+  // "Lower than the $2.6M posted in 2023"; not "less than $40K, all documented in the 2024 return".
+  if (/^\$\d/.test(after)) return ahead.slice(1, 4).some(pastWord) ? 'falling' : '';
+  // "A year ago", "three years ago", "half of 2021 levels", "the prior year", "at its peak";
+  // not "the 2024 average", "a third of revenue" or "3.1x".
+  if (/^(?:\d[\d,.]*[kmx]?|one|two|three|four|five|six|seven|eight|nine|ten|half|a|an|the|at)$/.test(after)) {
+    const window = ahead.slice(1, 5);
+    if (window.some(normWord)) return '';
+    if (/^\$\d/.test(window[0] || '')) return ahead.slice(2, 5).some(pastWord) ? 'falling' : '';
+    return window.some(pastWord) ? 'falling' : '';
+  }
+  if (pastWord(after) || /^(?:it|they|its|their|in|during)$/.test(after)) return 'falling';
   return 'maybe';
 }
 
@@ -187,9 +199,9 @@ function negatedFall(words, from, index) {
 /** True when the subject belongs to someone else: "competitors saw their sales fall". */
 function rivalSubject(words, at) {
   const near = (count) => (words.slice(Math.max(0, at - count), at).some((item) => item.breakAfter) ? '' : words[at - count]?.word || '');
-  // "Industry revenue fell", "competitors' sales", "competitors saw their sales fall"; not "like
-  // many competitors, our revenue declined".
-  return rivalWords.has(near(1))
+  // "Industry revenue fell", "competitors' total revenue", "competitors saw their sales fall";
+  // not "like many competitors, our revenue declined".
+  return rivalWords.has(near(1)) || rivalWords.has(near(2))
     || (near(1) === 'their' && [near(2), near(3), near(4)].some((item) => rivalWords.has(item)));
 }
 
@@ -199,7 +211,23 @@ function comparativeAfter(words, index) {
     && /^(?:much|sharply|fast|quickly|badly|steeply|far|significantly|severely|dramatically|hard)$/.test(words[index + 2]?.word || '');
 }
 
+/**
+ * Read once per sentence: `normal` when it says the dip is the usual season ("as it does every
+ * year", "which is normal for HVAC"; not "every crew lost hours" or "as they usually do not"),
+ * `lasting` when it says the dip stayed ("have not recovered", "still down").
+ */
+function seasonOf(words) {
+  const normal = words.some((item, at) => (/^(?:seasonal|seasonally|typically|typical|usually|usual|normally|normal|annually|always|predictable)$/.test(item.word)
+    || (/^(?:each|every)$/.test(item.word) && (/^(?:years?|seasons?|months?)$/.test(words[at + 1]?.word || '') || seasonWords.has(words[at + 1]?.word || ''))))
+    && !words.slice(at + 1, at + 3).some((next) => isNegator(next.word)));
+  const lasting = words.some((item, at) => (/^(?:recovered|recover|rebounded|rebound)$/.test(item.word)
+      && words.slice(Math.max(0, at - 3), at).some((back) => isNegator(back.word) || back.word === 'yet'))
+    || (item.word === 'still' && /^(?:down|lower|below|declining|soft|weak|off)$/.test(words[at + 1]?.word || '')));
+  return { normal, lasting };
+}
+
 function fallingMoney(words, report) {
+  const season = seasonOf(words);
   for (let index = 0; index < words.length; index += 1) {
     const falling = fallingKind(words, index);
     if (!falling) continue;
@@ -207,9 +235,8 @@ function fallingMoney(words, report) {
     // "A small dip each January" and "sales dip in winter" are the season; "sales dipped 15% last
     // winter and have not recovered" is not.
     const around = words.slice(Math.max(0, index - 3), index + 5);
-    if (/^(?:dip|dips|dipped|dipping|slowdown|slows|slower)$/.test(fallWord)
-      && (around.some((item) => /^(?:each|every|seasonal|seasonally|typically|usually|normally|annually|always)$/.test(item.word))
-        || (/^(?:dip|dips|slowdown|slows|slower)$/.test(fallWord) && around.some((item) => seasonWords.has(item.word))))) continue;
+    if (/^(?:dip|dips|dipped|dipping|slowdown|slows|slower)$/.test(fallWord) && !season.lasting
+      && (season.normal || around.some((item) => seasonWords.has(item.word)))) continue;
     const after = subjectAfter(words, index);
     if (after) {
       if (after.kind === 'other' || rivalSubject(words, after.at)) continue;
@@ -220,6 +247,8 @@ function fallingMoney(words, report) {
     }
     const before = subjectBefore(words, index);
     if (!before || before.kind === 'other' || rivalSubject(words, before.at)) continue;
+    // "Revenue grew 9% while the industry declined": the industry is what declined.
+    if (rivalSubject(words, index)) continue;
     // The subject carries across a comma or "but" ("revenue grew until 2022 but has declined
     // since"), unless something else is named in between.
     const start = clauseStart(words, before.at, index);
@@ -319,8 +348,18 @@ function yearOf(words, index) {
   return words[last].commaAfter || after?.colonAfter ? null : yearIn(after?.word);
 }
 
-/** Yearly amounts the text states: { family, year, amount, phrase }. */
-function yearlyAmounts(words) {
+/** 'revenue' or 'profit' when the sentence is only a heading: "Revenue", "Annual Revenue", "SDE:". */
+function headingFamily(words) {
+  if (words.length === 0 || words.length > 3) return '';
+  if (!words.slice(0, -1).every((item) => /^(?:annual|gross|net|total|yearly|historical|historic)$/.test(item.word))) return '';
+  return familyAt(words, words.length - 1);
+}
+
+/**
+ * Yearly amounts the text states: { family, year, amount, phrase }. `heading` is the family of a
+ * heading line just above ("Revenue\n2022: $2.6M\n2023: $2.3M").
+ */
+function yearlyAmounts(words, heading = '') {
   const points = [];
   for (let index = 0; index < words.length; index += 1) {
     const amount = amountAt(words, index);
@@ -330,6 +369,7 @@ function yearlyAmounts(words) {
     let family = '';
     for (let at = index - 1; at >= Math.max(0, index - 12) && !family; at -= 1) family = familyAt(words, at);
     for (let at = index + 1; at < Math.min(words.length, index + 4) && !family; at += 1) family = familyAt(words, at);
+    if (!family && words.length <= 4) family = heading;
     if (family) points.push({ family, year, amount, phrase: `${words[index].word} in ${year}` });
   }
   return points;
@@ -447,7 +487,7 @@ const unclear = (from, to) => ({ blocking: false, from, to });
 // "A wrongful termination claim was settled in 2015": over and done.
 function settledAfter(after) {
   const at = after.findIndex((item) => /^(?:settled|resolved|dismissed|withdrawn|closed|dropped)$/.test(item));
-  return at > 0 && /^(?:was|were|been|is|are)$/.test(after[at - 1]);
+  return at > 0 && !after.slice(Math.max(0, at - 2), at).some(isNegator);
 }
 
 function possibleTrouble(words, index, { back, ahead, previous, next }) {
@@ -542,14 +582,14 @@ function possibleTrouble(words, index, { back, ahead, previous, next }) {
   if (word === 'sue' && /^(?:threatened|threatening|threatens|plans|planning|intends|intending|may|might|could|will)$/.test(back(2))) return unclear(index - 2);
   if (/^(?:defendant|defendants|litigating|litigated|plaintiff|plaintiffs)$/.test(word)) return unclear();
   if (word === 'action' && previous === 'class') return unclear(index - 1);
+  if (/^(?:complaint|complaints|mediation|eeoc|grievance|grievances|disputes?|wrongful|charges?)$/.test(word) && settledAfter(following(8))) return null;
   if (/^(?:complaint|complaints)$/.test(word)
     && ([previous, back(2), back(3)].some((item) => /^(?:served|filed|file|filing|received|legal|formal|civil|pending|open|active|outstanding|unresolved)$/.test(item))
       || /^(?:against|before|with)$/.test(next))) return unclear();
-  if (/^(?:complaint|complaints|mediation|eeoc|grievance|grievances|disputes?|wrongful|charges?)$/.test(word) && settledAfter(following(8))) return null;
   if (/^(?:mediation|eeoc|grievance|grievances)$/.test(word) && !serviceWords.has(next) && !/^(?:services?|firm|firms|practice)$/.test(next)) return unclear();
   if (/^disputes?$/.test(word) && !/^(?:resolution|services?)$/.test(next)
-    && (/^(?:payment|billing|contract|legal|pending|ongoing|open|active|unresolved|fee|wage|lease|boundary|partnership|ownership)$/.test(previous)
-      || /^(?:with|over|against|between)$/.test(next))) return unclear();
+    && (/^(?:contract|legal|pending|ongoing|open|active|unresolved|wage|lease|partnership|ownership)$/.test(previous)
+      || /^(?:with|against|between)$/.test(next))) return unclear();
   if (/^charges?$/.test(word) && next === 'against') return unclear(index, index + 1);
   if (word === 'wrongful' && /^(?:termination|death|discharge|dismissal|eviction|firing)$/.test(next)) return unclear(index, index + 1);
   if (word === 'infusion' && /^(?:capital|cash|equity)$/.test(previous)) return unclear(index - 1);
@@ -557,7 +597,7 @@ function possibleTrouble(words, index, { back, ahead, previous, next }) {
   if (word === 'lights' && previous === 'the' && /^(?:keep|keeping)$/.test(back(2)) && next === 'on') return unclear(index - 2, index + 1);
   if (/^recovery$/.test(word) && /^(?:play|opportunity|story|situation|candidate|project|mode)$/.test(next)) return unclear(index, index + 1);
   if (word === 'pace' && /^(?:off|behind|below)$/.test(previous)) return unclear(index - 1);
-  if (word === 'pressure' && following(4).some((item) => /^(?:bank|lender|lenders|creditors?|landlord|irs|sba)$/.test(item))) return unclear();
+  if (word === 'pressure' && following(4).some((item) => /^(?:banks?|lenders?|creditors?|landlords?|irs|sba)$/.test(item))) return unclear();
   // "Revenue has not recovered to its 2021 level".
   if (/^(?:recovered|rebounded|recover|rebound|returned)$/.test(word) && [back(1), back(2), back(3)].some(isNegator)
     && words.slice(Math.max(0, index - 6), index).some((item) => moneyWords.has(item.word) || businessWords.has(item.word) || item.word === 'it' || item.word === 'they')) {
@@ -568,28 +608,36 @@ function possibleTrouble(words, index, { back, ahead, previous, next }) {
   if (/^(?:down|negative|declining|decreasing|falling|lower|shrinking)$/.test(word) && words[index - 1]?.colonAfter
     && words.slice(Math.max(0, index - 4), index).some((item) => moneyWords.has(item.word))) return unclear();
   // "Gross margins compressed from 42% to 31%", "revenues have contracted by a quarter".
+  // Only as a verb about the money: not "compressed air" or "85% of revenue is contracted".
   if (/^(?:compressed|compressing|narrowed|narrowing|shrunk|shrank|shrinking|contracted|contracting|eroded|eroding|squeezed|thinned|thinning)$/.test(word)
-    // "85% of revenue is contracted" means under contract.
-    && (!/^contract/.test(word) || /^(?:have|has|had|been)$/.test(previous) || /^(?:by|from|sharply|significantly|slightly|meaningfully)$/.test(next))
+    && (/^(?:have|has|had|been|was|were|is|are|continued|continue|continues)$/.test(previous) || /^(?:margins?|revenues?|sales|profits?|earnings|ebitda|sde)$/.test(previous))
+    && (!/^contract/.test(word) || /^(?:by|from|sharply|significantly|slightly|meaningfully|steadily)$/.test(next) || /^(?:have|has|had|been)$/.test(previous))
     && words.slice(Math.max(0, index - 5), index).some((item) => moneyWords.has(item.word) || /^margins?$/.test(item.word))) return unclear();
   // "The active customer count has fallen from 1,400 to 950".
-  if (/^(?:fallen|fell|dropped|declined|decreased|shrunk|shrank|dwindled|lost)$/.test(word) && next !== 'to'
-    && words.slice(Math.max(0, index - 4), index).some((item) => /^(?:customers?|clients?|accounts?|count|membership|members|subscribers?|contracts?|agreements?|backlog)$/.test(item.word))
-    && !words.slice(Math.max(0, index - 4), index + 2).some((item) => /^(?:complaints?|churn|turnover|cancellations?|callbacks?|costs?|claims?|returns?|errors?|defects?|delinquencies|receivables?)$/.test(item.word))) {
-    return unclear();
+  if (/^(?:fallen|fell|dropped|declined|decreased|shrunk|shrank|dwindled|lost)$/.test(word) && next !== 'to') {
+    // The phrase starts at the count, so "no accounts were lost" reads as denied.
+    const counted = [1, 2, 3, 4].map((count) => index - count)
+      .find((at) => at >= 0 && /^(?:customers?|clients?|accounts?|count|membership|subscribers?|contracts?|agreements?|backlog)$/.test(words[at].word));
+    const other = words.slice(Math.max(0, index - 4), index + 2).some((item) => /^(?:complaints?|churn|turnover|cancellations?|callbacks?|costs?|claims?|returns?|errors?|defects?|delinquencies|receivables?|payables?|payable|receivable|times?|response|wait)$/.test(item.word));
+    if (counted !== undefined && !other) return unclear(counted, index);
   }
   if (word === 'breach' && /^of$/.test(next) && /^(?:contract|warranty|duty|lease)$/.test(ahead(2))) return unclear(index, index + 2);
-  if (word === 'red' && previous === 'the' && back(2) === 'in') return unclear(index - 2);
+  if (word === 'red' && previous === 'the' && back(2) === 'in'
+    && (words[index].breakAfter || index === words.length - 1 || /^(?:for|since|in|during|last|this|again|every|most|several|two|three|each)$/.test(next))) return unclear(index - 2);
   if (word === 'negative' && /^(?:turned|went|was|were|is|are|became|been|gone|running|trending)$/.test(previous)
     && words.slice(Math.max(0, index - 6), index).some((item) => moneyWords.has(item.word))) return unclear();
-  if (/^deficits?$/.test(word) && /^(?:a|at|in|operating|running|annual|budget)$/.test(previous)) return unclear();
+  if (/^deficits?$/.test(word) && /^(?:a|at|in|operating|running|annual|budget)$/.test(previous) && next !== 'of') return unclear();
   if (word === 'down' && previous === 'to' && back(2) === 'flat') return unclear(index - 2);
-  if (/^(?:under|below)$/.test(word) && /^(?:19|20)\d{2}$/.test(next)) return unclear(index, index + 1);
+  // "15% under 2023", "revenue is below 2023"; not "renew under 2025 pricing".
+  if (/^(?:under|below)$/.test(word) && /^(?:19|20)\d{2}$/.test(next)
+    && (/^(?:\d+(?:\.\d+)?%|\$\d.*)$/.test(previous)
+      || (words.slice(Math.max(0, index - 12), index).some((item) => moneyWords.has(item.word))
+        && (words[index + 1].breakAfter || index + 2 >= words.length || /^(?:levels?|by|and|in)$/.test(ahead(2)))))) return unclear(index, index + 1);
   if (/^(?:restore|restoring|regain|regaining|return)$/.test(word) && /^(?:profitability|profits?|growth)$/.test(ahead(next === 'to' ? 2 : 1))) return unclear();
   if (word === 'around' && [back(1), back(2), back(3), back(4)].some((item) => /^(?:turn|turning|turned)$/.test(item))
     && [back(1), back(2), back(3)].some((item) => /^(?:things|it|business|company|operation|operations|sales|revenue)$/.test(item))) return unclear();
   if (/^(?:lender|bank|court|receiver|creditor)-(?:directed|ordered|required|mandated|driven|forced)$/.test(word)) return unclear();
-  if (/^(?:ceased|cease|ceasing|suspended|halted|shut)$/.test(word) && /^(?:operations|operating|business|down)$/.test(next)) return unclear(index, index + 1);
+  if (/^(?:ceased|cease|ceasing|suspended|halted)$/.test(word) && /^(?:operations|operating|business)$/.test(next)) return unclear(index, index + 1);
   if (word === 'fewer' && /^(?:jobs|customers|clients|contracts|accounts|orders|calls|projects|deals|units|members|patients|students|leads|installs|installations|sales|visits|routes|stops|homes)$/.test(next)) {
     return unclear(index, index + 1);
   }
@@ -598,8 +646,10 @@ function possibleTrouble(words, index, { back, ahead, previous, next }) {
 
 /** 'no' for "Lawsuits: none", 'yes' for "Pending lawsuit: Yes", '' otherwise. */
 function keyValueAnswer(words, to) {
-  for (let at = to; at <= to + 4 && at < words.length; at += 1) {
+  for (let at = to; at <= to + 2 && at < words.length; at += 1) {
     if (words[at].colonAfter) return answerAt(words, at + 1);
+    // "Litigation - none." answers; "a lawsuit is pending - no trial date has been set" does not.
+    if (words[at].dashAfter) return at + 2 === words.length ? answerAt(words, at + 1) : '';
     if (words[at].breakAfter) return '';
   }
   return '';
@@ -616,19 +666,29 @@ function answerAt(words, at) {
 
 // "No lawsuits except one that is still pending" denies nothing.
 function exceptionAfter(words, to) {
-  return words.slice(to + 1, to + 6).some((item, offset, list) => /^(?:except|besides|excluding|save)$/.test(item.word)
-    || (/^(?:other|aside|apart)$/.test(item.word) && /^(?:than|from)$/.test(list[offset + 1]?.word || '')));
+  for (let at = to + 1; at < Math.min(words.length, to + 6); at += 1) {
+    const { word } = words[at];
+    // "No litigation, and no debt other than two truck loans": the exception is about the debt.
+    if (/^(?:and|or|nor)$/.test(word) || isNegator(word)) return false;
+    if (/^(?:except|besides|excluding|save)$/.test(word)
+      || (/^(?:other|aside|apart)$/.test(word) && /^(?:than|from)$/.test(words[at + 1]?.word || ''))) return true;
+    if (words[at].breakAfter && !words[at].colonAfter) return false;
+  }
+  return false;
 }
 
 /** A negative change next to revenue or profit: "Revenue vs. 2023: -9%", "YoY revenue change: -12%". */
 function negativeChange(words, report) {
   for (let index = 0; index < words.length; index += 1) {
     if (!words[index].minus || !/%$/.test(words[index].word)) continue;
-    for (let at = index - 1; at >= Math.max(0, index - 6); at -= 1) {
+    // The nearest subject before it, within the same item: in "revenue +11%, overhead -4%" the
+    // minus belongs to overhead.
+    for (let at = index - 1; at >= Math.max(0, index - 4) && !words[at].commaAfter; at -= 1) {
       if (subjectKind(words, at) === 'money') {
         report(words, at, index, false, '');
         break;
       }
+      if (subjectKind(words, at) === 'other') break;
     }
   }
 }
@@ -664,23 +724,35 @@ export function findRedFlags(fullText) {
   };
   const points = [];
   const sentences = sentencesOf(text);
+  let heading = '';
+  // Bullets under "Free and clear of:" are denied while each only names a problem.
+  let deniedList = false;
   for (const [position, words] of sentences.entries()) {
+    const deniedItem = deniedList && namesOnlyProblems(words);
+    deniedList = deniesListBelow(words) || deniedItem;
     fallingMoney(words, report);
     fallingAmounts(words, report);
     comparedAmounts(words, report);
     negativeChange(words, report);
     notProfitable(words, report);
-    points.push(...yearlyAmounts(words));
-    // "Any pending litigation? No."
-    const questionAnswer = words.at(-1).questionAfter ? answerAt(sentences[position + 1] || [], 0) : '';
+    const yearly = yearlyAmounts(words, heading);
+    points.push(...yearly);
+    // A heading carries down its list of years, and ends with the first line that is not one:
+    // "Revenue\n2022: $2.6M\n2023: $2.3M", and "Revenue 2022: $3.1M | 2023: $2.8M".
+    heading = headingFamily(words) || (yearly.length > 0 && words.length <= 4 ? yearly[0].family || heading : '');
+    // "Any pending litigation? No." A longer sentence after a question is not its answer.
+    const answerSentence = sentences[position + 1] || [];
+    const questionAnswer = words.at(-1).questionAfter && answerSentence.length <= 3 ? answerAt(answerSentence, 0) : '';
     for (let index = 0; index < words.length; index += 1) {
       const trouble = troubleAt(words, index);
       if (!trouble) continue;
       const from = trouble.from ?? index;
       const to = trouble.to ?? index;
       const answer = keyValueAnswer(words, to) || questionAnswer;
-      let denial = answer === 'no' ? 'denied' : answer === 'yes' ? '' : denialOf(words, from, to);
-      if (denial === 'denied' && (exceptionAfter(words, to) || (answer === 'no' && exceptionAfter(words, to + 2)))) denial = 'unclear';
+      let denial = answer === 'no' || deniedItem ? 'denied' : answer === 'yes' ? '' : denialOf(words, from, to);
+      // "Litigation: none, other than a small claims matter": the exception follows the answer.
+      const answered = answer === 'no' ? words.findIndex((item, at) => at > to && (words[at - 1].colonAfter || words[at - 1].dashAfter)) : -1;
+      if (denial === 'denied' && (exceptionAfter(words, to) || (answered !== -1 && exceptionAfter(words, answered)))) denial = 'unclear';
       report(words, from, to, trouble.blocking || answer === 'yes', denial);
     }
   }

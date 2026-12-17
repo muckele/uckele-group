@@ -163,6 +163,8 @@ const foreignCountries = new Set([
   'CANADA', 'MEXICO', 'UK', 'UNITED KINGDOM', 'ENGLAND', 'SCOTLAND', 'WALES', 'IRELAND', 'AUSTRALIA',
   'NEW ZEALAND', 'CAN', 'MEX', 'GBR', 'AUS', 'NZL', 'GERMANY', 'FRANCE', 'SPAIN', 'ITALY', 'NETHERLANDS', 'INDIA', 'PHILIPPINES',
   'COSTA RICA', 'DOMINICAN REPUBLIC', 'BAHAMAS', 'JAMAICA', 'BAJA CALIFORNIA', 'BAJA CALIFORNIA SUR',
+  'BRAZIL', 'ARGENTINA', 'CHILE', 'COLOMBIA', 'PERU', 'CHINA', 'JAPAN', 'SOUTH AFRICA', 'ISRAEL',
+  'UNITED ARAB EMIRATES', 'UAE', 'PORTUGAL', 'GREECE', 'BELIZE', 'PANAMA', 'GUATEMALA', 'HONDURAS',
 ]);
 
 /**
@@ -174,7 +176,7 @@ const foreignCountries = new Set([
  */
 export function foreignPlaceIn({ state, location, country } = {}) {
   // Only a country known to be foreign counts: "U.S.", "America", "N/A" or "-" are not.
-  const countryText = String(country || '').trim().toUpperCase();
+  const countryText = String(country || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
   if (foreignCountries.has(countryText) || foreignCountries.has(countryText.replace(/\./g, ''))) return countryText;
   const stateText = String(state || '').trim().toUpperCase();
   if (canadianProvinces[stateText] || provinceNames.has(stateText) || foreignCountries.has(stateText)) return stateText;
