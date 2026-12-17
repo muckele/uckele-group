@@ -434,6 +434,49 @@ test('an address the mailbox search cannot take is never emailed, and holds no o
   assert.equal(w.touchStates('a')[0][1], 'scheduled');
 });
 
+test('a broker who writes after the run\'s mail check is caught by the check right before authorization', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800)]);
+  assert.equal((await w.run()).sentInitial, 1);
+  w.clock.set(TUESDAY_0805);
+  // The broker's email arrives while b is being prepared, after the run's own check.
+  const storage = intercepting(w.storage, 'prepareCimTransmission', (call) => {
+    if (call === 1) w.writes('It is under LOI.');
+  });
+  const run = await w.run({ storage });
+  assert.equal(run.sentInitial, 0, JSON.stringify(run));
+  assert.equal(run.skipped.broker_already_replied, 1, JSON.stringify(run));
+  assert.equal(w.mailProvider.attempts.length, 1);
+  assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+    [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+  assert.deepEqual(w.database.prepare('SELECT state FROM deal_hunter_cim_transmissions WHERE conversation_id = ?')
+    .all(w.campaigns.b.conversationId).map(({ state }) => state), ['cancelled-before-provider']);
+  // That check asked Gmail about this one broker only.
+  assert.deepEqual(w.mailProvider.senderChecks.at(-1), [BROKER]);
+  await nothingMoreTo(w);
+});
+
+for (const [name, breakCheck] of [
+  ['cannot search this broker\'s mail', (w) => w.mailProvider.failSenderCheckFor(BROKER)],
+  ['cannot reach the mailbox', (w) => w.mailProvider.failSenderCheckNext()],
+]) {
+  test(`when the check right before authorization ${name}, only that broker\'s email waits`, async (t) => {
+    // a (BROKER) is due first, then c (another broker).
+    const w = await world(t, [listing('a', '2030-10-28T14:59:00.000Z'), listing('c', MONDAY_0800, OTHER)]);
+    const storage = intercepting(w.storage, 'prepareCimTransmission', (call) => {
+      if (call === 1) breakCheck(w);
+    });
+    const run = await w.run({ storage });
+    assert.equal(run.stoppedFor, undefined, JSON.stringify(run));
+    assert.equal(run.skipped.broker_mail_unchecked, 1, JSON.stringify(run));
+    assert.equal(run.sentInitial, 1, JSON.stringify(run));
+    assert.deepEqual(w.sentTo(), [OTHER]);
+    // a keeps its prepared email, and goes once its claim lapses and the broker is checked.
+    w.clock.set('2030-10-28T15:20:00.000Z');
+    assert.equal((await w.run()).sentInitial, 1);
+    assert.deepEqual(w.sentTo(), [OTHER, BROKER]);
+  });
+}
+
 test('an answer recorded after an email was prepared is caught right before authorization', async (t) => {
   const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800)]);
   assert.equal((await w.run()).sentInitial, 1);

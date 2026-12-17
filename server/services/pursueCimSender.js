@@ -20,8 +20,9 @@
 // skipped with recipient_daily_limit, stay scheduled, and go out on a later day. A broker who has
 // emailed the owner gets nothing at all (broker_already_replied).
 // Sends go one at a time: prepare, check the prepared email's wording is still the current
-// wording, read the broker's record again, issue the one-time authorization (only while Live
-// sending is on), the final gate, then Gmail, then finalize or reconcile. A touch whose claim
+// wording, ask Gmail about this broker's new mail once more and read their records again (a
+// failed check holds only this broker: broker_mail_unchecked), issue the one-time authorization
+// (only while Live sending is on), the final gate, then Gmail, then finalize or reconcile. A touch whose claim
 // lapsed is picked up again (Ruling L); nothing that may have reached Gmail is ever prepared or
 // sent again.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -47,6 +48,7 @@ import {
 import { readPursueCimProviderReadiness } from './pursueCimReadiness.js';
 import {
   applyPendingPursueCimReplies,
+  checkPursueBrokerMail,
   readPursueReplyPollerHold,
   runPursueCimReplyPoll,
 } from './pursueCimReplyPoller.js';
@@ -535,6 +537,28 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     return Boolean(hold);
   }
 
+  /**
+   * True when this broker's new mail was just checked in full (checkPursueBrokerMail). Otherwise
+   * the broker gets nothing more in this run: skipped with broker_mail_unchecked.
+   */
+  async function brokerMailCheckedFor(address) {
+    const key = normalizeBrokerAddress(address);
+    let checked = false;
+    if (!uncheckedBrokers.has(key)) {
+      try {
+        checked = await checkPursueBrokerMail({ storage, mailProvider: provider, now: instant,
+          config: resolvedConfig, address });
+      } catch {
+        checked = false;
+      }
+    }
+    if (!checked) {
+      uncheckedBrokers.add(key);
+      skip(BROKER_MAIL_UNCHECKED);
+    }
+    return checked;
+  }
+
   async function liveSendingOn() {
     const controls = await storage.getPursueSendControls();
     return controls?.liveSending?.enabled === true;
@@ -611,8 +635,11 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
       skip(wording === 'changed' ? 'wording_changed' : 'signature_unavailable');
       return null;
     }
-    // Read again at the last moment: an email refused here keeps its prepared transmission and
-    // is picked up again once its claim lapses.
+    // At the last moment: the broker's records, this broker's own new mail, then their records
+    // again. An email refused here keeps its prepared transmission and is picked up again once
+    // its claim lapses.
+    if (await brokerHeld(broker)) return null;
+    if (!(await brokerMailCheckedFor(broker.address))) return null;
     if (await brokerHeld(broker)) return null;
     const { authorization, reason } = await issueAuthorization({ transmission, capability,
       writerPath, activation, recipientFingerprint });

@@ -299,17 +299,11 @@ export async function applyPendingPursueCimReplies({ storage, now } = {}) {
 export async function runPursueCimReplyPoll({ storage, mailProvider, now, config,
   uncheckedBrokers = new Set() } = {}) {
   if (!storage) throw new Error('Pursue reply poller storage is unavailable');
-  const summary = { processed: 0, responded: 0, ownerReplied: 0, bounced: 0, autoReplies: 0,
-    stopped: 0, stoppedElsewhere: 0, pending: 0, failed: 0, brokersUnchecked: 0,
-    checkpointExpired: false, checkpointAdvanced: false };
-  const count = (classification) => {
-    if (COUNTER[classification]) summary[COUNTER[classification]] += 1;
-  };
-
-  let signatureText;
+  const summary = emptySummary();
   const connection = await storage.getGmailConnection();
   if (!connection) return { ...summary, stoppedFor: 'gmail_not_connected' };
   const provider = mailProvider || createGmailCimProvider({ storage, config: config || getConfig() });
+  const recorder = messageRecorder({ storage, connection, now, summary });
 
   const earlier = await applyPendingPursueCimReplies({ storage, now });
   for (const [counter, value] of Object.entries(earlier.counts)) summary[counter] += value;
@@ -350,7 +344,7 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
 
   for (const message of messages) {
     if (recorded.has(message.id)) continue;
-    if (await recordAndApply(message, byThread.get(message.threadId).conversationId, known)) {
+    if (await recorder.recordAndApply(message, byThread.get(message.threadId).conversationId, known)) {
       recorded.add(message.id);
     }
   }
@@ -363,20 +357,60 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
   }
 
   try {
-    await readNewBrokerMail();
+    await recorder.readBrokerMail({ provider, contacts: await storage.listPursueBrokerContacts(),
+      uncheckedBrokers });
+    summary.brokersUnchecked = uncheckedBrokers.size;
   } finally {
     // Also after a failed read: what is already recorded stops the broker's other listings now.
     summary.stoppedElsewhere = await stopAnsweredBrokerCampaigns({ storage, now: instantOf(now),
       actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
   }
   return summary;
+}
+
+/**
+ * One broker's new mail, checked right before an email to them is authorized (the sender): the
+ * mailbox is asked about that broker alone, from firstContactAt, what it finds is recorded and
+ * applied, and every listing of a broker who has answered stops. Returns true when the broker's
+ * mail was read completely and every new message recorded, false otherwise (the caller then holds
+ * the email). Throws when the records or the mailbox cannot be read.
+ */
+export async function checkPursueBrokerMail({ storage, mailProvider, now, config, address } = {}) {
+  if (!storage) throw new Error('Pursue reply poller storage is unavailable');
+  const connection = await storage.getGmailConnection();
+  if (!connection) return false;
+  const provider = mailProvider || createGmailCimProvider({ storage, config: config || getConfig() });
+  const summary = emptySummary();
+  const unchecked = new Set();
+  await messageRecorder({ storage, connection, now, summary }).readBrokerMail({ provider,
+    contacts: await storage.listPursueBrokerContacts({ recipientAddress: address }),
+    uncheckedBrokers: unchecked });
+  await stopAnsweredBrokerCampaigns({ storage, now: instantOf(now), actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
+  return unchecked.size === 0 && summary.failed === 0;
+}
+
+function emptySummary() {
+  return { processed: 0, responded: 0, ownerReplied: 0, bounced: 0, autoReplies: 0, stopped: 0,
+    stoppedElsewhere: 0, pending: 0, failed: 0, brokersUnchecked: 0, checkpointExpired: false,
+    checkpointAdvanced: false };
+}
+
+/**
+ * Records and applies new messages for one poll or one broker check, counting into `summary`.
+ */
+function messageRecorder({ storage, connection, now, summary }) {
+  let signatureText;
+  const count = (classification) => {
+    if (COUNTER[classification]) summary[COUNTER[classification]] += 1;
+  };
+  return { readBrokerMail, recordAndApply };
 
   /**
-   * Step 7: what each broker with an open campaign wrote, in any thread, since the listing was
-   * pursued or the app first emailed them, whichever came first (firstContactAt).
+   * Step 7: what each of `contacts` with an open campaign wrote, in any thread, since the listing
+   * was pursued or the app first emailed them, whichever came first (firstContactAt). A broker
+   * whose mail could not be searched or read completely is added to `uncheckedBrokers`.
    */
-  async function readNewBrokerMail() {
-    const contacts = await storage.listPursueBrokerContacts();
+  async function readBrokerMail({ provider, contacts, uncheckedBrokers }) {
     const senders = contacts.filter((contact) => contact.openCampaigns.length > 0
       && !brokerAnswered(contact))
       .map((contact) => ({ address: contact.address, after: contact.firstContactAt,
@@ -384,10 +418,8 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
     if (senders.length === 0) return;
     const found = await provider.listMessagesFrom({ senders, withBodyPrefix: true,
       recordedIds: (ids) => recordedIds(storage, ids) });
-    // A broker whose mail could not be searched or read completely is not called checked: the
-    // sender holds that broker's email; everyone else's answer is complete.
+    // Not called checked: the sender holds that broker's email; everyone else's answer is complete.
     for (const address of Array.isArray(found?.failed) ? found.failed : []) uncheckedBrokers.add(address);
-    summary.brokersUnchecked = uncheckedBrokers.size;
     const ofThread = new Map(contacts.flatMap((contact) => contact.conversations)
       .filter((conversation) => conversation.gmailThreadId)
       .map((conversation) => [conversation.gmailThreadId, conversation.conversationId]));
