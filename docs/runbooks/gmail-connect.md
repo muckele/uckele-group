@@ -397,23 +397,46 @@ and contact your engineer. Don't go on to step 6.
 - **Once a broker emails you, the app stops emailing them, for good.** It doesn't matter what they
   say ("It's under LOI", "No longer available"), which listing it is about, or whether they reply
   or start a new email. Every campaign to that address stops, and scheduled emails are cancelled.
-  - The listing they answered shows as responded. Their other listings show **This broker has
-    already emailed you**. After that it's between you and the broker, in Gmail.
+  - The listing they answered shows as responded. Their other listings show **This broker
+    emailed you, so emails stopped**. After that it's between you and the broker, in Gmail.
+  - A new email that doesn't show which listing it answers (it isn't a reply to one of the app's
+    emails) is credited to none of them: every listing of theirs shows that same line.
   - **Request SIM** on another of their listings starts nothing and says: "This broker has already
     emailed you, so the app won't email them. Write to them yourself." Automatic Pursue skips them.
-  - Emails from before the app first wrote to that broker don't count.
-  - An out-of-office reply or a delivery failure doesn't stop their other listings. A newsletter
-    from the broker's own address does, unless it is marked as bulk mail.
+  - Their email counts from when you started pursuing the listing, or from the app's first email
+    to that address if that came earlier: a Pursue email, a Request CIM email Gmail or the mail
+    provider accepted, or another email the app logged as sent to them. Email from before all of
+    those doesn't count.
+  - An automatic email from the broker's own address counts as them writing: an NDA their system
+    sends, or their newsletter. An out-of-office or vacation reply that says so in its headers,
+    and a delivery failure (bounce), don't stop their other listings. An out-of-office Gmail
+    can't tell from a normal email does.
+  - `bob+deals@firm.com` and `bob@firm.com` are the same broker, for the one-a-day limit and for
+    stopping. Emails still go to the exact address on the listing.
   - If they answer with a stop word ("stop", "remove me"), their address is also suppressed for
     other outreach, as before.
+  - After you reply yourself in one listing's thread, the app keeps reading that thread while the
+    broker has other listings in a campaign: a reply there from anyone but you stops the others.
   - A broker who starts a new email from an address the app never wrote to isn't recognized.
     Replies in a campaign's thread count from any address.
+- **An address the app can't search for isn't emailed.** Gmail can't search for a few unusual
+  addresses (one that starts with `-`, or contains `{` or `}`). **Request SIM** on such a listing
+  starts nothing and says: "The app can't check your inbox for mail from this broker's address,
+  so it won't email them. Write to them yourself."
 - **The app checks before it sends.** Besides the check every 5 minutes, the sender looks for new
-  broker email itself whenever something is due. If it can't check, nothing is sent in that run,
-  first emails included. **Last runs** then shows `stopped early: broker_mail_check_failed`, and
-  the next run, 15 minutes later, tries again.
-- The first check after installing this release looks back to the app's first email to each
-  broker, so campaigns to brokers who already wrote to you stop then.
+  broker email itself whenever something is due, and again for that one broker right before each
+  email goes out.
+  - If the whole check fails, nothing is sent in that run, first emails included. **Last runs**
+    then says "Couldn't check your inbox, so nothing was sent.", and the next run, 15 minutes
+    later, tries again.
+  - If only one broker's email can't be searched or read, only that broker's emails wait; the
+    others go out. That broker is tried again in the next run.
+- The first check after installing this release looks back to that start for each broker with a
+  campaign running, so campaigns to brokers who already wrote to you stop then. One thing it
+  doesn't look back for: a reply from a colleague's address in the thread of a listing that had
+  already ended before this release.
+- **Only one machine may run the sender.** Fly runs exactly one machine, the one with the data
+  volume; don't add machines while Live sending is on.
 
 ## Stopping and troubleshooting
 
@@ -426,8 +449,8 @@ and contact your engineer. Don't go on to step 6.
   `DEAL_HUNTER_PURSUE_REPLY_POLLER_ENABLED=false`. Follow-ups are held while reply checking is off or
   hasn't run in the last 30 minutes. First emails would still go out if Live sending stayed on,
   after the sender's own check for new broker email.
-- **"stopped early: broker_mail_check_failed" in Last runs.** The sender couldn't check Gmail for
-  new broker email, so it sent nothing. It tries again every 15 minutes. If the card
+- **"Couldn't check your inbox, so nothing was sent." in Last runs.** The sender couldn't check
+  Gmail for new broker email, so it sent nothing. It tries again every 15 minutes. If the card
   offers **Reconnect Gmail**, click it; if it keeps happening, contact your engineer.
 - **To disconnect Gmail:** click **Disconnect** and confirm. Sending and reply checks stop until
   you connect again. You can also remove the app's access at
