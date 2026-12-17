@@ -73,7 +73,7 @@ test('the Gmail signature migration is mirrored exactly at the end of the fresh 
   const start = schema.indexOf(migration);
   assert.ok(start >= 0, 'the fresh schema must contain the exact Gmail signature block');
   // Only later migrations' blocks follow it.
-  const later = fs.readFileSync(path.join(root, 'supabase/migrations/20261216120000_pursue_cim_due_list_paging.sql'),
+  const later = fs.readFileSync(path.join(root, 'supabase/migrations/20261216130000_pursue_cim_due_list_paging.sql'),
     'utf8').trim();
   assert.equal(schema.slice(start + migration.length).trim(), later,
     'the Gmail signature block is followed only by the due-list paging block');

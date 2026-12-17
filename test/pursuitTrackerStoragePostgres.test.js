@@ -225,7 +225,7 @@ test('the tracker migration is mirrored exactly at the end of the fresh schema',
   const start = schema.indexOf(migration);
   assert.ok(start >= 0, 'the fresh schema must contain the exact tracker block');
   // Only later migrations' blocks follow it.
-  const later = ['20261113120000_pursue_gmail_signature.sql', '20261216120000_pursue_cim_due_list_paging.sql']
+  const later = ['20261113120000_pursue_gmail_signature.sql', '20261216130000_pursue_cim_due_list_paging.sql']
     .map((name) => fs.readFileSync(path.join(root, 'supabase/migrations', name), 'utf8').trim());
   assert.equal(schema.slice(start + migration.length).trim(), later.join('\n\n'),
     'the tracker block is followed only by the Gmail signature and due-list paging blocks');

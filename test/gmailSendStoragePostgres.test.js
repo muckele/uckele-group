@@ -132,7 +132,7 @@ function seedConversation(container, database, suffix, { conversationState = 'op
 
 test('the due-list paging migration ends the fresh schema and only adds cursor lists', () => {
   const migration = fs.readFileSync(path.join(root,
-    'supabase/migrations/20261216120000_pursue_cim_due_list_paging.sql'), 'utf8').trim();
+    'supabase/migrations/20261216130000_pursue_cim_due_list_paging.sql'), 'utf8').trim();
   const schema = fs.readFileSync(path.join(root, 'supabase/schema.sql'), 'utf8');
   const start = schema.indexOf(migration);
   assert.ok(start >= 0, 'the fresh schema must contain the exact due-list paging block');
