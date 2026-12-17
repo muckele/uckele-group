@@ -371,16 +371,19 @@ export const SENT_COMMUNICATION_STATES = Object.freeze(['accepted', 'delivered',
   'complained', 'replied']);
 
 /**
- * Emails the app sent a broker outside Pursue, as `{ address, at }`: a Stage 1 CIM request with a
- * durable sent record (a provider acceptance or a provider message id), and an outbound CRM email
- * the provider accepted. `communications[].to_addresses` is an array or its JSON text.
+ * Emails the app sent a broker outside Pursue, as `{ address, at, kind }`: a Stage 1 CIM request
+ * with a durable sent record (a provider acceptance or a provider message id; kind
+ * `cim-request`), and an outbound CRM email the provider accepted (kind `crm`).
+ * `communications[].to_addresses` is an array or its JSON text.
  */
 export function brokerPriorEmails({ cimRequests = [], communications = [] } = {}) {
   const emails = [];
   for (const row of cimRequests) {
     if (!row.first_provider_accepted_at && !row.provider_message_id) continue;
     const at = row.first_provider_accepted_at ?? row.first_requested_at ?? row.created_at;
-    if (at && Number.isFinite(Date.parse(at))) emails.push({ address: row.recipient_email, at: optionalInstant(at) });
+    if (at && Number.isFinite(Date.parse(at))) {
+      emails.push({ address: row.recipient_email, at: optionalInstant(at), kind: 'cim-request' });
+    }
   }
   for (const row of communications) {
     if (row.direction !== 'outbound' || row.channel !== 'email'
@@ -395,7 +398,7 @@ export function brokerPriorEmails({ cimRequests = [], communications = [] } = {}
       }
     }
     for (const address of Array.isArray(addresses) ? addresses : []) {
-      if (typeof address === 'string') emails.push({ address, at: optionalInstant(row.occurred_at) });
+      if (typeof address === 'string') emails.push({ address, at: optionalInstant(row.occurred_at), kind: 'crm' });
     }
   }
   return emails;
@@ -453,7 +456,8 @@ function byInstant(left, right, instantKey, idKey) {
  *   itself, so a mailbox search can ask for each;
  * - `firstContactAt`: from when the broker's mail counts: the earliest of the enrollment and
  *   creation of each open campaign to the address, the first Pursue email that may have reached
- *   it, and the first email the app sent it any other way (`priorEmails`, brokerPriorEmails).
+ *   it, and the first email the app sent it any other way (`priorEmails`, brokerPriorEmails): a
+ *   CIM request to any form of the address, a CRM email to a form a listing or CIM request used.
  *   Null when there is none of these.
  * `replies` may hold rows of any classification. With `address` set, an address without any
  * conversation still gets a contact when a recorded answer came from it.
@@ -501,8 +505,19 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
       state: row.state, at: optionalInstant(row.provider_seam_entered_at
         ?? row.provider_invocation_authorized_at ?? row.created_at) });
   }
-  for (const email of priorEmails) {
-    contacts.get(normalizeBrokerAddress(email.address))?.starts.push(email.at);
+  // A CIM request counts for the broker under any form of the address. A CRM email counts when
+  // it went to a form the app knows for them (`forms`: a listing's or a CIM request's), so a
+  // single-broker read can ask for exactly those.
+  const forms = new Map([...contacts.values()].map((contact) => [contact, new Set(contact.variants)]));
+  for (const email of priorEmails.filter(({ kind }) => kind !== 'crm')) {
+    const contact = contacts.get(normalizeBrokerAddress(email.address));
+    if (!contact) continue;
+    contact.starts.push(email.at);
+    forms.get(contact).add(String(email.address ?? '').trim().toLowerCase());
+  }
+  for (const email of priorEmails.filter(({ kind }) => kind === 'crm')) {
+    const contact = contacts.get(normalizeBrokerAddress(email.address));
+    if (contact && forms.get(contact).has(String(email.address).trim().toLowerCase())) contact.starts.push(email.at);
   }
   for (const raw of replies) {
     if (!BROKER_ANSWER_CLASSIFICATIONS.includes(raw.classification)) continue;

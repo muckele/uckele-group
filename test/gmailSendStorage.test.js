@@ -458,7 +458,7 @@ test('gmail signature snapshot: stored on success, kept with the code on a faile
  * A PostgREST stand-in over the same SQLite rows: the select, filter, order and range calls the
  * Supabase adapter makes, with PostgREST's cap of 1000 rows a response.
  */
-function postgrestOver(database) {
+function postgrestOver(database, reads = []) {
   return { from(table) {
     const where = [];
     const values = [];
@@ -466,6 +466,16 @@ function postgrestOver(database) {
     let columns = '*';
     const query = {
       select(list) { columns = list; return query; },
+      // A JSON array column holding every one of `items`.
+      contains(column, items) {
+        for (const item of items) {
+          // (Postgres holds only valid JSON; text that isn't contains nothing.)
+          where.push(`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${column}) THEN ${column} ELSE '[]' END)
+            WHERE json_each.value = ?)`);
+          values.push(item);
+        }
+        return query;
+      },
       in(column, items) {
         where.push(`${column} IN (${items.map(() => '?').join(', ')})`);
         values.push(...items);
@@ -484,6 +494,7 @@ function postgrestOver(database) {
       order(column) { orders.push(column); return query; },
       async range(from, to) {
         assert.ok(orders.length > 0, 'a paged read is ordered');
+        reads.push({ table, where: [...where] });
         const data = database.prepare(`SELECT ${columns} FROM ${table}
           ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${orders.join(', ')}
           LIMIT ? OFFSET ?`).all(...values, Math.min(to - from + 1, 1000), from);
@@ -645,6 +656,26 @@ test('a broker\'s mail counts from the listing\'s enrollment or the app\'s first
   assert.deepEqual(all.find((contact) => contact.address === 'jo@firm.test'), jo);
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
   assert.deepEqual(await contactOf(supabase, 'JO+x@firm.test'), jo);
+
+  // A CRM email counts when it went to a form of the address the app knows for this broker: one
+  // a listing or a CIM request used. Another +tag form, never used for them, does not.
+  email.run('email-other-form', 'outbound', '["jo+crm@firm.test"]', 'delivered', '2026-09-10T12:00:00.000Z', at, at);
+  assert.deepEqual(await contactOf(storage, 'jo@firm.test'), jo);
+  email.run('email-request-form', 'outbound', '["jo+listings@firm.test"]', 'delivered', '2026-09-15T12:00:00.000Z', at, at);
+  const earlier = await contactOf(storage, 'jo@firm.test');
+  assert.equal(earlier.firstContactAt, '2026-09-15T12:00:00.000Z');
+  assert.deepEqual(await storage.listPursueBrokerContacts(), await supabase.listPursueBrokerContacts());
+  assert.deepEqual((await storage.listPursueBrokerContacts()).find((contact) => contact.address === 'jo@firm.test'),
+    earlier);
+  // Supabase reads only the CRM emails to those forms for one broker.
+  const reads = [];
+  const scoped = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database, reads) });
+  assert.deepEqual(await contactOf(scoped, 'jo@firm.test'), earlier);
+  const crmReads = reads.filter((read) => read.table === 'crm_communications');
+  assert.ok(crmReads.length > 0);
+  assert.ok(crmReads.every((read) => read.where.some((clause) => clause.startsWith('EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(to_addresses)'))),
+    JSON.stringify(crmReads));
 });
 
 test('the Supabase broker contact read pages past 1000 rows', async (t) => {

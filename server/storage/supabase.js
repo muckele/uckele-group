@@ -4424,6 +4424,26 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       const enrollmentCreated = new Map((await inChunks('deal_hunter_pursuit_enrollments', 'id',
         [...new Set(campaigns.map((row) => row.enrollment_id))], 'id, created_at'))
         .map((row) => [row.id, row.created_at]));
+      const cimRequests = conversations.length === 0 ? [] : await ofAddress('deal_hunter_cim_requests',
+        'recipient_email', 'id, recipient_email, created_at, first_requested_at, first_provider_accepted_at, provider_message_id');
+      // Outbound CRM emails the provider accepted. For one broker, only those to a form of the
+      // address a listing or CIM request used: the only ones that count (groupBrokerContacts).
+      const sentCrmEmails = async () => {
+        const rows = (form) => collectPagedRows(() => {
+          const query = client.from('crm_communications')
+            .select('id, direction, channel, delivery_state, to_addresses, occurred_at')
+            .eq('direction', 'outbound').eq('channel', 'email')
+            .in('delivery_state', [...SENT_COMMUNICATION_STATES]).order('id', { ascending: true });
+          return form === null ? query : query.contains('to_addresses', [form]);
+        }, BROKER_CONTACT_ROWS);
+        if (recipientAddress === null) return rows(null);
+        const forms = [...new Set([recipientAddress, ...conversations.map((row) => row.recipient_address),
+          ...cimRequests.map((row) => row.recipient_email)]
+          .map((value) => String(value ?? '').trim().toLowerCase()).filter(Boolean))].sort();
+        const byId = new Map();
+        for (const form of forms) for (const row of await rows(form)) byId.set(row.id, row);
+        return [...byId.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+      };
       return groupBrokerContacts({
         conversations,
         campaigns: campaigns.map(({ enrollment_id: enrollmentId, ...row }) => ({ ...row,
@@ -4437,13 +4457,8 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         // Emails sent another way (Stage 1 CIM requests, CRM email): the grouping keeps the ones
         // to an address it knows and decides which count as sent.
         priorEmails: conversations.length === 0 ? [] : brokerPriorEmails({
-          cimRequests: await ofAddress('deal_hunter_cim_requests', 'recipient_email',
-            'id, recipient_email, created_at, first_requested_at, first_provider_accepted_at, provider_message_id'),
-          communications: await collectPagedRows(() => client.from('crm_communications')
-            .select('id, direction, channel, delivery_state, to_addresses, occurred_at')
-            .eq('direction', 'outbound').eq('channel', 'email')
-            .in('delivery_state', [...SENT_COMMUNICATION_STATES]).order('id', { ascending: true }),
-          BROKER_CONTACT_ROWS),
+          cimRequests,
+          communications: await sentCrmEmails(),
         }),
         address: recipientAddress,
       });
