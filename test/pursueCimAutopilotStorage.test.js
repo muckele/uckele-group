@@ -1635,6 +1635,13 @@ test('P5 due selector returns only bounded current generation-one initial touche
   assert.deepEqual((await storage.listDueCimInitialTouches({
     now: '2026-09-25T12:00:00-07:00', limit: 10,
   })).map((row) => row.touch_id), [first.touchId, second.touchId]);
+  // The next page starts after the last row of the one before, in (due_at, id) order.
+  assert.deepEqual((await storage.listDueCimInitialTouches({ now: at, limit: 1,
+    after: { dueAt: due[0].due_at, touchId: due[0].touch_id } })).map((row) => row.touch_id), [second.touchId]);
+  assert.deepEqual(await storage.listDueCimInitialTouches({ now: at, limit: 10,
+    after: { dueAt: due[0].due_at, touchId: second.touchId } }), []);
+  await assert.rejects(storage.listDueCimInitialTouches({ now: at, after: { dueAt: due[0].due_at } }),
+    /Invalid due touch cursor/);
   database.prepare("UPDATE deal_hunter_cim_campaign_touches SET kind = 'follow-up-1' WHERE id = ?")
     .run(second.touchId);
   assert.deepEqual((await storage.listDueCimInitialTouches({ now: at, limit: 10 }))

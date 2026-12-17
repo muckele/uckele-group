@@ -1186,6 +1186,29 @@ function safeDealHunterDisposition(record = {}) {
   };
 }
 
+/**
+ * A page of due Pursue touches (`rpc` names the list without its version). The first page uses
+ * the _v1 list; a later one (`after`: the due_at and touch id of the last row before) the _v2
+ * list, which adds that cursor.
+ */
+async function listDueCimTouchPage(client, rpc, { now, limit, after }) {
+  if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
+    || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error('Invalid Pursue CIM due selection');
+  }
+  if (after !== null && after !== undefined && (typeof after?.touchId !== 'string' || !after.touchId
+    || typeof after.dueAt !== 'string' || !Number.isFinite(Date.parse(after.dueAt)))) {
+    throw new Error('Invalid Pursue CIM due selection');
+  }
+  const { data, error } = after === null || after === undefined
+    ? await client.rpc(`${rpc}_v1`, { p_now: now, p_limit: limit })
+    : await client.rpc(`${rpc}_v2`, { p_now: now, p_limit: limit, p_after_due_at: after.dueAt,
+      p_after_touch_id: after.touchId });
+  if (error) throw error;
+  if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
+  return data;
+}
+
 export function createSupabaseStorage(config, { client: clientOverride } = {}) {
   if (!clientOverride && (!config.storage.supabaseUrl || !config.storage.supabaseServiceRoleKey)) {
     throw new Error('Supabase storage provider requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
@@ -1376,30 +1399,12 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         { requiredRows: { touch: ['claimed', 'alreadyOwned'] } });
     },
 
-    async listDueCimInitialTouches({ now, limit = 25 } = {}) {
-      if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
-        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-        throw new Error('Invalid Pursue CIM due selection');
-      }
-      const { data, error } = await client.rpc('pursue_cim_list_due_initial_touches_v1', {
-        p_now: now, p_limit: limit,
-      });
-      if (error) throw error;
-      if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
-      return data;
+    async listDueCimInitialTouches({ now, limit = 25, after = null } = {}) {
+      return listDueCimTouchPage(client, 'pursue_cim_list_due_initial_touches', { now, limit, after });
     },
 
-    async listDueCimFollowUpTouches({ now, limit = 25 } = {}) {
-      if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
-        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-        throw new Error('Invalid Pursue CIM due selection');
-      }
-      const { data, error } = await client.rpc('pursue_cim_list_due_followup_touches_v1', {
-        p_now: now, p_limit: limit,
-      });
-      if (error) throw error;
-      if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
-      return data;
+    async listDueCimFollowUpTouches({ now, limit = 25, after = null } = {}) {
+      return listDueCimTouchPage(client, 'pursue_cim_list_due_followup_touches', { now, limit, after });
     },
 
     async listCurrentCimCapabilityActivations() {

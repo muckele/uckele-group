@@ -72,7 +72,11 @@ test('the Gmail signature migration is mirrored exactly at the end of the fresh 
   const schema = fs.readFileSync(path.join(root, 'supabase/schema.sql'), 'utf8');
   const start = schema.indexOf(migration);
   assert.ok(start >= 0, 'the fresh schema must contain the exact Gmail signature block');
-  assert.equal(schema.slice(start + migration.length).trim(), '', 'the block is the end of the schema');
+  // Only later migrations' blocks follow it.
+  const later = fs.readFileSync(path.join(root, 'supabase/migrations/20261216120000_pursue_cim_due_list_paging.sql'),
+    'utf8').trim();
+  assert.equal(schema.slice(start + migration.length).trim(), later,
+    'the Gmail signature block is followed only by the due-list paging block');
   assert.deepEqual([...migration.matchAll(/create or replace function public\.([a-z0-9_]+)\(/g)].map((m) => m[1]),
     ['deal_hunter_gmail_record_signature_refresh_v1']);
   assert.match(migration, new RegExp(`alter table public\\.${table} enable row level security;`));

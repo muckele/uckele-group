@@ -2509,6 +2509,14 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
       now: '2026-09-25T12:00:00-07:00', limit: 10 });
     assert.deepEqual(offsetDueInitial.map((row) => row.touch_id),
       [reference.expectedCampaigns[0].touchId], database);
+    // The next page starts after the last row listed.
+    assert.deepEqual(await supabase.listDueCimInitialTouches({ now, limit: 10,
+      after: { dueAt: dueInitial[0].due_at, touchId: dueInitial[0].touch_id } }), [], database);
+    assert.deepEqual((await supabase.listDueCimInitialTouches({ now, limit: 10,
+      after: { dueAt: '2026-09-01T00:00:00.000Z', touchId: '0' } })).map((row) => row.touch_id),
+    [reference.expectedCampaigns[0].touchId], database);
+    assert.deepEqual(await supabase.listDueCimFollowUpTouches({ now, limit: 10,
+      after: { dueAt: '2026-09-01T00:00:00.000Z', touchId: '0' } }), [], database);
     const staleCrmPreparation = psql(container, database, `begin;
       select public.pursue_cim_claim_due_touch_v1(
         '${JSON.stringify(reference.materializedClaimCommand)}'::jsonb);

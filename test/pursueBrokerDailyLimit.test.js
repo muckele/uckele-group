@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { PURSUE_GMAIL_FOLLOW_UP_RECIPIENT_CAP } from '../server/services/pursueGmailCapabilities.js';
+import { createSupabaseStorage } from '../server/storage/supabase.js';
 import { createSenderFixture } from './fixtures/pursueCimSenderFixture.js';
 import { BROKER } from './fixtures/pursueCimGmailGateFixture.js';
 
@@ -240,4 +241,40 @@ test('the limit is read again right before authorization, after the email was pr
   const tuesday = await fixture.run();
   assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
   assert.deepEqual(sentTo(fixture), ['campaign-a', 'campaign-b']);
+});
+
+test('a broker with more held emails than one page of due emails does not hide another broker', async (t) => {
+  // 101 listings of one broker, all due Monday 08:00, and one of another broker due a minute later.
+  const many = Array.from({ length: 101 }, (_, index) => toBroker(`a${String(index).padStart(3, '0')}`));
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
+    campaigns: [...many, toBroker('z', '2030-10-28T15:01:00.000Z', 'sam@other.test')] });
+  // The broker's other 100 emails wait for later days; the other broker's goes out now.
+  const run = await fixture.run();
+  assert.equal(run.sentInitial, 2, JSON.stringify(run));
+  assert.equal(run.skipped.recipient_daily_limit, 100, JSON.stringify(run));
+  assert.deepEqual(sentTo(fixture), ['campaign-a000', 'campaign-z']);
+});
+
+test('Supabase lists the first page of due emails with the _v1 lists and later pages with the _v2 cursor', async () => {
+  const calls = [];
+  const storage = createSupabaseStorage({ storage: {} }, { client: {
+    async rpc(name, args) {
+      calls.push([name, args]);
+      return { data: [], error: null };
+    },
+  } });
+  const now = '2030-10-28T15:20:00.000Z';
+  const after = { dueAt: '2030-10-28T15:00:00+00:00', touchId: 'touch-100' };
+  await storage.listDueCimInitialTouches({ now, limit: 100 });
+  await storage.listDueCimInitialTouches({ now, limit: 100, after });
+  await storage.listDueCimFollowUpTouches({ now, limit: 100, after });
+  assert.deepEqual(calls, [
+    ['pursue_cim_list_due_initial_touches_v1', { p_now: now, p_limit: 100 }],
+    ['pursue_cim_list_due_initial_touches_v2', { p_now: now, p_limit: 100,
+      p_after_due_at: after.dueAt, p_after_touch_id: 'touch-100' }],
+    ['pursue_cim_list_due_followup_touches_v2', { p_now: now, p_limit: 100,
+      p_after_due_at: after.dueAt, p_after_touch_id: 'touch-100' }],
+  ]);
+  await assert.rejects(storage.listDueCimInitialTouches({ now, after: { dueAt: after.dueAt } }),
+    /Invalid Pursue CIM due selection/);
 });

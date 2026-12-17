@@ -62,6 +62,9 @@ const AUTHORIZATION_TTL_MS = 10 * 60 * 1000;
 // A seam entered this recently may belong to a send still in flight in another process.
 const RECONCILE_GRACE_MS = 10 * 60 * 1000;
 const LIST_LIMIT = 100;
+// Due emails are listed a page (LIST_LIMIT) at a time, up to this many pages a run, so one
+// broker's many held emails never hide another broker's behind them.
+const LIST_PAGES = 20;
 const WINDOW_START_MINUTE = 8 * 60;
 const WINDOW_END_MINUTE = 17 * 60;
 // A follow-up picked up after its local due date goes out only in a weekday's 08:00 window.
@@ -389,6 +392,8 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   let replyHeldConversationIds;
   // Brokers whose new mail this run could not search: nothing goes to them in this run.
   const uncheckedBrokers = new Set();
+  // Why each broker (address and timezone) was held in this run (brokerHeld).
+  const heldBrokers = new Map();
   try {
     replyHeldConversationIds = (await applyPendingPursueCimReplies({ storage, now: instant }))
       .pendingConversationIds;
@@ -482,11 +487,25 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   }
 
   function dueInitialTouches() {
-    return storage.listDueCimInitialTouches({ now: instant().toISOString(), limit: LIST_LIMIT });
+    return everyPage((page) => storage.listDueCimInitialTouches(page));
   }
 
   function dueFollowUpTouches() {
-    return storage.listDueCimFollowUpTouches({ now: instant().toISOString(), limit: LIST_LIMIT });
+    return everyPage((page) => storage.listDueCimFollowUpTouches(page));
+  }
+
+  /** Every row of a due list, oldest due first: each page starts after the last row before. */
+  async function everyPage(list) {
+    const now = instant().toISOString();
+    const rows = [];
+    let after = null;
+    for (let page = 0; page < LIST_PAGES; page += 1) {
+      const batch = await list({ now, limit: LIST_LIMIT, ...(after ? { after } : {}) });
+      rows.push(...batch);
+      if (batch.length < LIST_LIMIT) break;
+      after = { dueAt: batch.at(-1).due_at, touchId: batch.at(-1).touch_id };
+    }
+    return rows;
   }
 
   async function gmailConnected() {
@@ -530,10 +549,16 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
    * cannot take, a broker whose mail this run could not check, or the durable records.
    */
   async function brokerHeld({ address, timezone }) {
-    const hold = !cimSearchableAddress(address) ? BROKER_ADDRESS_UNSEARCHABLE
+    // A broker held once stays held for the rest of the run (nothing is sent to them in it), so
+    // their other due emails are skipped without reading their records again.
+    const key = `${normalizeBrokerAddress(address)}\n${timezone}`;
+    const hold = heldBrokers.get(key) ?? (!cimSearchableAddress(address) ? BROKER_ADDRESS_UNSEARCHABLE
       : uncheckedBrokers.has(normalizeBrokerAddress(address)) ? BROKER_MAIL_UNCHECKED
-        : await readBrokerSendHold({ storage, address, at: instant(), timezone });
-    if (hold) skip(hold);
+        : await readBrokerSendHold({ storage, address, at: instant(), timezone }));
+    if (hold) {
+      heldBrokers.set(key, hold);
+      skip(hold);
+    }
     return Boolean(hold);
   }
 

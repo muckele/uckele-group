@@ -339,6 +339,18 @@ function deterministicUuid(...parts) {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20, 32)}`;
 }
 
+/**
+ * The `after` cursor of a due-touch list: the (due_at, id) of the last row of the page before,
+ * as named parameters; both null for the first page.
+ */
+function dueTouchCursor(after) {
+  if (after === null || after === undefined) return { afterDueAt: null, afterTouchId: null };
+  if (typeof after?.touchId !== 'string' || !after.touchId || typeof after.dueAt !== 'string') {
+    throw new Error('Invalid due touch cursor');
+  }
+  return { afterDueAt: canonicalInstant(after.dueAt), afterTouchId: after.touchId };
+}
+
 export function createPursueCimSqliteTransitions(database, {
   applyPass, readCrmMatchAuthorityFingerprint, executionClock,
 } = {}) {
@@ -3227,11 +3239,12 @@ export function createPursueCimSqliteTransitions(database, {
           .get(touchId));
       }).immediate();
     },
-    async listDueCimInitialTouches({ now, limit = 25 } = {}) {
+    async listDueCimInitialTouches({ now, limit = 25, after = null } = {}) {
       const at = canonicalInstant(now);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
         throw new Error('Invalid due touch limit');
       }
+      const cursor = dueTouchCursor(after);
       if (!currentActivationChain(database, 'fl04b-initial', at)) return [];
       return database.prepare(`
         SELECT t.id AS touch_id, t.campaign_id, t.opportunity_id, t.kind,
@@ -3252,14 +3265,16 @@ export function createPursueCimSqliteTransitions(database, {
           AND c.generation = 1 AND c.policy_version = 'deal-hunter-cim-autopilot-v1'
           AND c.state = 'initial-pending' AND v.state = 'open'
           AND t.opportunity_id = c.opportunity_id
-          AND t.due_at <= ? AND (c.local_expiry_at IS NULL OR c.local_expiry_at > ?)
+          AND t.due_at <= @at AND (c.local_expiry_at IS NULL OR c.local_expiry_at > @at)
           AND t.transmission_id IS NULL
           AND (t.state = 'scheduled' OR (t.state = 'claimed'
-            AND t.claim_expires_at IS NOT NULL AND t.claim_expires_at <= ?))
+            AND t.claim_expires_at IS NOT NULL AND t.claim_expires_at <= @at))
           AND t.timezone_revision = c.timezone_revision
+          AND (@afterDueAt IS NULL OR t.due_at > @afterDueAt
+            OR (t.due_at = @afterDueAt AND t.id > @afterTouchId))
         ORDER BY t.due_at, t.id
-        LIMIT ?
-      `).all(at, at, at, limit);
+        LIMIT @limit
+      `).all({ at, limit, ...cursor });
     },
     /**
      * Follow-up touches that are due, of open conversations whose campaign is in
@@ -3268,11 +3283,12 @@ export function createPursueCimSqliteTransitions(database, {
      * transmission (its claimer died before preparing; Ruling L). A lapsed claim that holds a
      * prepared transmission is renewed instead (listLapsedCimPreparedTouches).
      */
-    async listDueCimFollowUpTouches({ now, limit = 25 } = {}) {
+    async listDueCimFollowUpTouches({ now, limit = 25, after = null } = {}) {
       const at = canonicalInstant(now);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
         throw new Error('Invalid due touch limit');
       }
+      const cursor = dueTouchCursor(after);
       const activation = currentActivationChain(database, 'fl04c-followup', at);
       if (!activation || activation.mode !== 'active') return [];
       return database.prepare(`
@@ -3284,7 +3300,7 @@ export function createPursueCimSqliteTransitions(database, {
           c.recipient_fingerprint AS campaign_recipient_fingerprint,
           v.recipient_fingerprint AS conversation_recipient_fingerprint,
           v.recipient_address, c.local_expiry_at AS campaignExpiryAt,
-          ? AS activation_id,
+          @activationId AS activation_id,
           (SELECT COALESCE(MAX(tr.preparation_generation), 0) + 1
             FROM deal_hunter_cim_transmission_touches AS m
             JOIN deal_hunter_cim_transmissions AS tr ON tr.id = m.transmission_id
@@ -3298,12 +3314,14 @@ export function createPursueCimSqliteTransitions(database, {
           AND t.opportunity_id = c.opportunity_id
           AND t.transmission_id IS NULL
           AND (t.state = 'scheduled' OR (t.state = 'claimed'
-            AND t.claim_expires_at IS NOT NULL AND t.claim_expires_at <= ?))
-          AND t.due_at <= ? AND c.local_expiry_at IS NOT NULL AND c.local_expiry_at > ?
+            AND t.claim_expires_at IS NOT NULL AND t.claim_expires_at <= @at))
+          AND t.due_at <= @at AND c.local_expiry_at IS NOT NULL AND c.local_expiry_at > @at
           AND t.timezone_revision = c.timezone_revision
+          AND (@afterDueAt IS NULL OR t.due_at > @afterDueAt
+            OR (t.due_at = @afterDueAt AND t.id > @afterTouchId))
         ORDER BY t.due_at, t.id
-        LIMIT ?
-      `).all(activation.id, at, at, at, limit);
+        LIMIT @limit
+      `).all({ activationId: activation.id, at, limit, ...cursor });
     },
     /**
      * The durable authority a follow-up is prepared under: its touch, campaign, conversation,
