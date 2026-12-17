@@ -219,6 +219,7 @@ function comparativeAfter(words, index) {
  * `lasting` when it says the dip stayed ("have not recovered", "still down").
  */
 function seasonOf(words) {
+  const cause = words.some((item) => /^(?:after|because|due|following|caused|ended|lost|left|cancelled|canceled|closed)$/.test(item.word));
   const normal = words.some((item, at) => {
     const next = words[at + 1]?.word || '';
     const ends = item.breakAfter || at + 1 >= words.length;
@@ -227,6 +228,8 @@ function seasonOf(words) {
     // "As is typical for HVAC", "which is normal", "as usual"; not "our usual rebate program" or
     // "below normal".
     // Not "double what is normal" or "far more than is typical": those compare with the norm.
+    // Not "normal for our market after the rebate program ended": a cause is named.
+    if (/^(?:typical|usual|normal)$/.test(item.word) && cause) return false;
     if (/^(?:typical|usual|normal)$/.test(item.word)) {
       return (ends || next === 'for') && /^(?:as|is|was|which|that)$/.test(words[at - 1]?.word || '')
         && !words.slice(Math.max(0, at - 4), at).some((entry) => /^(?:what|than|double|twice|triple|more|less|deeper|steeper|sharper|bigger|larger|worse|below|above|beyond|outside|exceeds?|exceeded)$/.test(entry.word));
@@ -318,8 +321,21 @@ const notActual = set(`ytd year-to-date through thru projected projection projec
   expected budget budgeted estimated est proforma pro-forma annualized target goal run-rate partial
   q1 q2 q3 q4 h1 h2 month months quarter quarters asking price priced listed valuation`);
 
-// "Jan-Jun", "January–June": part of a year.
-const monthRange = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?$/;
+const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const monthOf = (word = '') => monthNames.indexOf(/^([a-z]{3})[a-z]*\.?$/.exec(word)?.[1] ?? '');
+
+/**
+ * True when words[at] starts a month range shorter than a year: "Jan-Jun", "Jan - Jun",
+ * "January–June". "Jul-Jun" and "Jan-Dec" are a full fiscal or calendar year.
+ */
+function partialMonths(words, at) {
+  const word = words[at].word;
+  const [first, last] = word.includes('-') ? word.split('-')
+    : words[at].dashAfter ? [word, words[at + 1]?.word] : [];
+  const from = monthOf(first);
+  const to = monthOf(last);
+  return from !== -1 && to !== -1 && ((to - from + 12) % 12) + 1 < 12;
+}
 
 /** "Gross sales came in at $2.1M in 2023 versus $2.6M the year before." */
 function comparedAmounts(words, report) {
@@ -399,7 +415,7 @@ function yearlyAmounts(words, heading = '') {
     if (amount === null) continue;
     const year = yearOf(words, index);
     if (year === null || words.slice(Math.max(0, index - 4), index + 5)
-      .some((item) => notActual.has(item.word) || monthRange.test(item.word))) continue;
+      .some((item, at) => notActual.has(item.word) || partialMonths(words, Math.max(0, index - 4) + at))) continue;
     let family = '';
     for (let at = index - 1; at >= Math.max(0, index - 12) && !family; at -= 1) family = familyAt(words, at);
     for (let at = index + 1; at < Math.min(words.length, index + 4) && !family; at += 1) family = familyAt(words, at);

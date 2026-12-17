@@ -52,8 +52,10 @@ function splitTabs(line) {
     const inside = tabJoinWords.has(last.toLowerCase()) || /[,;:\-.!?]$/.test(last);
     const text = index === 0 ? cell.trimEnd() : cell.trim();
     if (words.length > 0 && words.length <= 4 && !inside) return `${text}: `;
-    // "The company has no debt\tLawsuit pending": a capital after a full sentence starts another.
-    if (words.length > 0 && !inside && /^[^\S\n]*[A-Z]/.test(cells[index + 1])) return `${text}. `;
+    // "The company has no debt\tLawsuit pending": a denial ends at a tab before a capital, so it
+    // is not carried to the next statement.
+    if (words.length > 0 && !inside && /^[^\S\n]*[A-Z]/.test(cells[index + 1])
+      && words.some((word) => /^(?:no|not|never|none|free|clear|without)$/i.test(word))) return `${text}. `;
     return `${text} `;
   }).join('');
 }

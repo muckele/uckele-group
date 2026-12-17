@@ -508,8 +508,16 @@ test('the fifth round re-review cases read as the owner wants', () => {
       'Annual Revenue\n2024: $2.6M\n2025 (Jan-Jun): $1.3M',
       'Pending Litigation\tNone\tLiens\tNone',
       'Not party to any\tlawsuit.',
+      'Annual Revenue\n2024: $2.6M\n2025 (Jan - Jun): $1.3M',
+      'Revenue dips every January after the holidays.',
     ],
   };
+  // A full fiscal or calendar year written as a month range is still a year.
+  cases.unclear.push('Revenue\nFY2023 (Jul-Jun): $2.6M\nFY2024 (Jul-Jun): $2.1M',
+    'Revenue for FY2023 (Jul-Jun) was $2.6M and for FY2024 (Jul-Jun) $2.1M.',
+    'Revenue (Jan-Dec 2023): $2.6M; Revenue (Jan-Dec 2024): $2.1M.');
+  cases.blocking.push('Gross revenue for the last three fiscal years\tDeclined 12% overall',
+    'Sales dipped 20% in 2024, which was normal for our market after the rebate program ended.');
   for (const [want, list] of Object.entries(cases)) {
     for (const text of list) {
       const found = findRedFlags(text);
