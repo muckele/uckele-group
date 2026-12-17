@@ -111,6 +111,11 @@ function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+// Why a run stopped early, in plain words where the reason is one the owner should understand.
+const STOPPED_FOR = {
+  broker_mail_check_failed: "Couldn't check your inbox, so nothing was sent.",
+};
+
 function runLine(run, kind) {
   if (!run) return 'No run recorded yet.';
   const counts = run.counts || {};
@@ -118,9 +123,9 @@ function runLine(run, kind) {
     ? [plural(counts.sentInitial || 0, 'initial email', 'initial emails'),
       plural(counts.sentFollowUps || 0, 'follow-up', 'follow-ups'), `${counts.expired || 0} expired`]
     : [plural(counts.processed || 0, 'message checked', 'messages checked'), `${counts.responded || 0} replies`,
-      `${counts.stopped || 0} stopped`];
+      `${counts.stopped || 0} stopped`, `${counts.stoppedElsewhere || 0} stopped on other listings`];
   const notes = [];
-  if (run.stoppedFor) notes.push(`stopped early: ${run.stoppedFor}`);
+  if (run.stoppedFor) notes.push(STOPPED_FOR[run.stoppedFor] || `stopped early: ${run.stoppedFor}`);
   if (run.error) notes.push(`error: ${run.error}`);
   return `${run.status} · ${formatDate(run.updatedAt)} · ${parts.join(' · ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
 }
