@@ -98,19 +98,26 @@ test('follow-up + follow-up: one goes out, the other the next weekday morning', 
   assert.equal(followUp(fixture, 'a').state, 'accepted');
 });
 
-test('follow-up + follow-up is held by the sender even under an activation recorded with the old cap of 3', async (t) => {
+test('the recorded follow-up capacity stays at three per address: the sender holds a broker to one a day', () => {
+  assert.equal(PURSUE_GMAIL_FOLLOW_UP_RECIPIENT_CAP, 3);
+});
+
+test('a follow-up held for a day still goes out in the next morning window', async (t) => {
   const fixture = await twoActiveListings(t);
-  fixture.database.prepare(`UPDATE deal_hunter_cim_capability_activations SET recipient_cap = 3
-    WHERE capability = 'fl04c-followup' AND status = 'current'`).run();
-  dueFollowUpAt(fixture, 'b', WEDNESDAY_0800);
-  fixture.clock.set(WEDNESDAY_0805);
+  // Wednesday: a's follow-up is due 09:30 and goes at 09:35; b's, due a minute later, waits.
+  dueFollowUpAt(fixture, 'a', '2030-10-30T16:30:00.000Z');
+  dueFollowUpAt(fixture, 'b', '2030-10-30T16:31:00.000Z');
+  fixture.clock.set('2030-10-30T16:35:00.000Z');
   const wednesday = await fixture.run();
   assert.equal(wednesday.sentFollowUps, 1, JSON.stringify(wednesday));
   assert.equal(wednesday.skipped.recipient_daily_limit, 1, JSON.stringify(wednesday));
-});
+  assert.equal(sentTo(fixture).at(-1), 'campaign-a');
 
-test('the recorded follow-up capacity allows one email per broker address', () => {
-  assert.equal(PURSUE_GMAIL_FOLLOW_UP_RECIPIENT_CAP, 1);
+  // Thursday 08:00, under 24 hours later: b's late follow-up has only the 08:00 hour.
+  fixture.clock.set('2030-10-31T15:00:00.000Z');
+  const thursday = await fixture.run();
+  assert.equal(thursday.sentFollowUps, 1, JSON.stringify(thursday));
+  assert.equal(sentTo(fixture).at(-1), 'campaign-b');
 });
 
 test('initial + follow-up: the one due first goes, the other waits for the next day', async (t) => {
