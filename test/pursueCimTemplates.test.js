@@ -20,7 +20,7 @@ const signatureHtml = sanitizeEmailSignatureHtml(GMAIL_SIGNATURE_FIXTURE_HTML).h
 // The stored snapshot shape: sanitized HTML, its text, and its digest.
 const signature = { html: signatureHtml, text: signatureHtmlToText(signatureHtml), digest: sha256(signatureHtml) };
 const sampleDeal = { name: 'Sample Plumbing Co.', brokerName: 'Jordan Lee' };
-const PINNED_DIGEST = 'eb51f4a8269a6b363bc29f4011285b9397f72628138b5c463af300ae202a0804';
+const PINNED_DIGEST = '71ae9bf33377a4001b8bdb42a0f5de903776ab92cd9230c8612452410b76177f';
 
 // Copied from docs/superpowers/specs/2026-11-03-gmail-send-runners-design.md section 8.2,
 // with the sample deal and the test Gmail signature filled in. A business name that already
@@ -28,28 +28,20 @@ const PINNED_DIGEST = 'eb51f4a8269a6b363bc29f4011285b9397f72628138b5c463af300ae2
 // There is no footer: the email ends with "Best," and the owner's Gmail signature.
 const INITIAL_FIXTURE = `Hi Jordan,
 
-I'm reaching out regarding Sample Plumbing Co. Based on what I've seen so far, it looks like a business I'd like to evaluate further.
+I'm interested in Sample Plumbing Co. and would like to review the CIM. If you need an NDA first, please send it over and I'll sign it right away.
 
-Acquisition focus:
-I'm actively pursuing the acquisition of a cash-flowing service business in the $350K-$1.25M SDE/EBITDA range. I'm most interested in businesses with recurring or repeat demand, established teams, and opportunities to professionalize operations. I'm based in Southern California and open to strong opportunities nationwide.
+I'm an owner-operator looking to potentially acquire a service business that I'd run myself. My current company is Built and Kept. I previously co-founded and ran Golden Behavior Connection, an ABA therapy company launched in 2023, where I oversaw operations, staffing, compliance and finances.
 
-Operating approach:
-I acquire with the intent to be an active owner. I step in initially to learn the business, stabilize operations, and build trust with the team and customers. As the business grows, I focus on strengthening systems, leadership, and accountability, with the goal of building a durable management structure over time.
+I can provide proof of funds, I'm working with an SBA 7(a) lender, and I'm ready to move forward quickly once I've reviewed the financials.
 
-Background:
-I'm the co-founder and President of Golden Behavior Connection, an ABA therapy company launched in 2023. I've built the business from the ground up, overseeing day-to-day operations, staffing, compliance, revenue cycle management, and financial performance. In parallel, my prior roles at Tripadvisor, Better Mortgage, and Wayfair sharpened my discipline around sales execution, process improvement, and operating with clear metrics.
-
-Ability to close:
-I'm aligned with an SBA 7(a) lender, have the required equity prepared, and am positioned to submit an LOI quickly once financials are reviewed. Proof of funds and lender information are available upon request.
-
-If this sounds aligned, I'd welcome the opportunity to review the CIM and discuss next steps.
+Could you send the CIM, or the NDA if that comes first?
 
 Best,
 ${GMAIL_SIGNATURE_FIXTURE_TEXT}`;
 
 const FOLLOW_UP_FIXTURES = {
   A: 'Bumping this up. Still interested in Sample Plumbing Co., and happy to sign the NDA today.',
-  B: 'Any update on Sample Plumbing Co.? My funding is in place, so I can give you a quick read once I see the CIM.',
+  B: 'Any update on Sample Plumbing Co.? I can send proof of funds, and I can give you a quick read once I see the CIM.',
   C: "If Sample Plumbing Co. is under LOI or the timing is off, just let me know and I'll stop following up.",
   D: 'If someone else handles buyer inquiries for Sample Plumbing Co., could you point me their way?',
   Final: "Last note from me on Sample Plumbing Co. If it comes back to market, I'd still like a look.",
@@ -73,7 +65,7 @@ test('initial text equals the spec draft for the sample deal', () => {
   assert.ok(email.text.endsWith(SIGN_OFF_AND_SIGNATURE));
   assert.ok(email.html.endsWith(`<p>Best,</p>\n<div>${signatureHtml}</div>`));
   assertNoFooter(email, 'initial');
-  assert.equal(email.templateVersion, 'pursue-cim-initial-v4');
+  assert.equal(email.templateVersion, 'pursue-cim-initial-v5');
   assert.equal(email.templateVersion, PURSUE_CIM_INITIAL_TEMPLATE_VERSION);
   assert.equal(email.variant, 'initial');
 });
@@ -95,7 +87,7 @@ test('every follow-up variant equals the spec draft and ends with Best, and the 
       + `\n<p>Best,</p>\n<div>${signatureHtml}</div>`, variant);
     assertNoFooter(email, variant);
     assert.equal(email.variant, variant);
-    assert.equal(email.templateVersion, 'pursue-cim-follow-up-v3');
+    assert.equal(email.templateVersion, 'pursue-cim-follow-up-v4');
     assert.equal(email.templateVersion, PURSUE_CIM_FOLLOW_UP_TEMPLATE_VERSION);
   }
 });
@@ -174,8 +166,9 @@ test('a business name ending in a period keeps one period before the template pe
   for (const item of renderPursueCimWordingPreview(signature)) assert.doesNotMatch(item.text, /Co\.\./);
 
   // Only one period is dropped, and only before the template's period.
-  const plain = renderPursueCimEmail({ kind: 'initial', deal: { name: 'Acme Plumbing', brokerName: 'Sam' }, signature });
-  assert.match(plain.text, /regarding Acme Plumbing\. Based on/);
+  const plain = renderPursueCimEmail({ kind: 'follow-up', followUpNumber: 5, isFinal: true,
+    deal: { name: 'Acme Plumbing', brokerName: 'Sam' }, signature });
+  assert.match(plain.text, /on Acme Plumbing\. If it comes back to market/);
   const dots = renderPursueCimEmail({ kind: 'follow-up', followUpNumber: 5, isFinal: true,
     deal: { name: 'Acme Inc...', brokerName: 'Sam' }, signature });
   assert.match(dots.text, /on Acme Inc\.\.\. If it comes back to market/);
@@ -219,12 +212,11 @@ test('html escapes business names, and inserts the sanitized signature unescaped
 test('html mirrors the text: paragraphs in <p>, Best, then the signature in a <div>', () => {
   const email = renderPursueCimEmail({ kind: 'initial', deal: sampleDeal, signature });
   const paragraphs = email.html.match(/<p>[\s\S]*?<\/p>/g);
-  assert.equal(paragraphs.length, 8);
+  assert.equal(paragraphs.length, 6);
   assert.equal(paragraphs[0], '<p>Hi Jordan,</p>');
-  // A labeled section keeps its label on its own line.
-  assert.match(paragraphs[2], /^<p>Acquisition focus:<br>I&#39;m actively pursuing/);
-  assert.match(paragraphs[5], /^<p>Ability to close:<br>I&#39;m aligned with an SBA 7\(a\) lender/);
-  assert.equal(paragraphs[7], '<p>Best,</p>');
+  assert.match(paragraphs[1], /^<p>I&#39;m interested in Sample Plumbing Co\. and would like to review the CIM\./);
+  assert.match(paragraphs[3], /^<p>I can provide proof of funds, I&#39;m working with an SBA 7\(a\) lender/);
+  assert.equal(paragraphs[5], '<p>Best,</p>');
   assert.ok(email.html.endsWith(`<p>Best,</p>\n<div>${signatureHtml}</div>`));
 });
 
@@ -252,7 +244,7 @@ test('wording preview renders every variant for the sample deal, text and html',
 test('without a signature the email ends with Best, alone (previews only; sending is refused)', () => {
   for (const missing of [null, undefined, { html: '', text: '' }]) {
     const email = renderPursueCimEmail({ kind: 'initial', deal: sampleDeal, signature: missing });
-    assert.ok(email.text.endsWith('next steps.\n\nBest,'));
+    assert.ok(email.text.endsWith('if that comes first?\n\nBest,'));
     assert.ok(email.html.endsWith('<p>Best,</p>'));
     assertNoFooter(email, 'unsigned');
   }
