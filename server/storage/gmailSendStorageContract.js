@@ -366,6 +366,40 @@ const OPEN_CAMPAIGN_STATES = new Set(['queued', 'waiting-on-eligibility', 'initi
 // Accepted, still at the provider, or with an unknown outcome: the broker may have this email.
 export const POSSIBLY_SENT_TRANSMISSION_STATES = Object.freeze(['accepted', 'provider-pending', 'ambiguous']);
 export const BROKER_ANSWER_CLASSIFICATIONS = Object.freeze(['reply', 'stop']);
+// An outbound CRM email in one of these states was accepted by the provider: the app sent it.
+export const SENT_COMMUNICATION_STATES = Object.freeze(['accepted', 'delivered', 'delayed', 'bounced',
+  'complained', 'replied']);
+
+/**
+ * Emails the app sent a broker outside Pursue, as `{ address, at }`: a Stage 1 CIM request with a
+ * durable sent record (a provider acceptance or a provider message id), and an outbound CRM email
+ * the provider accepted. `communications[].to_addresses` is an array or its JSON text.
+ */
+export function brokerPriorEmails({ cimRequests = [], communications = [] } = {}) {
+  const emails = [];
+  for (const row of cimRequests) {
+    if (!row.first_provider_accepted_at && !row.provider_message_id) continue;
+    const at = row.first_provider_accepted_at ?? row.first_requested_at ?? row.created_at;
+    if (at && Number.isFinite(Date.parse(at))) emails.push({ address: row.recipient_email, at: optionalInstant(at) });
+  }
+  for (const row of communications) {
+    if (row.direction !== 'outbound' || row.channel !== 'email'
+      || !SENT_COMMUNICATION_STATES.includes(row.delivery_state)
+      || !Number.isFinite(Date.parse(row.occurred_at ?? ''))) continue;
+    let addresses = row.to_addresses;
+    if (typeof addresses === 'string') {
+      try {
+        addresses = JSON.parse(addresses);
+      } catch {
+        addresses = [];
+      }
+    }
+    for (const address of Array.isArray(addresses) ? addresses : []) {
+      if (typeof address === 'string') emails.push({ address, at: optionalInstant(row.occurred_at) });
+    }
+  }
+  return emails;
+}
 
 export function normalizeBrokerAddress(value) {
   const address = String(value ?? '').trim().toLowerCase();
@@ -395,6 +429,12 @@ export function validateBrokerContactLookup(command = {}) {
   return { recipientAddress };
 }
 
+/** The earliest of the instants given, as an ISO string, or null when none is one. */
+function earliestInstant(values) {
+  const times = values.map((value) => Date.parse(value ?? '')).filter(Number.isFinite);
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
+}
+
 function byInstant(left, right, instantKey, idKey) {
   return (Date.parse(left[instantKey] ?? '') || 0) - (Date.parse(right[instantKey] ?? '') || 0)
     || String(left[idKey]).localeCompare(String(right[idKey]));
@@ -410,19 +450,23 @@ function byInstant(left, right, instantKey, idKey) {
  * - `responded`: a conversation or campaign to the address already ended because the broker
  *   answered, including one recorded before messages were logged.
  * - `variants`: every exact form of the address the app wrote to, lowercased, with the address
- *   itself, so a mailbox search can ask for each.
+ *   itself, so a mailbox search can ask for each;
+ * - `firstContactAt`: from when the broker's mail counts: the earliest of the enrollment and
+ *   creation of each open campaign to the address, the first Pursue email that may have reached
+ *   it, and the first email the app sent it any other way (`priorEmails`, brokerPriorEmails).
+ *   Null when there is none of these.
  * `replies` may hold rows of any classification. With `address` set, an address without any
  * conversation still gets a contact when a recorded answer came from it.
  */
 export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
-  replies = [], address: askedAddress = null }) {
+  replies = [], priorEmails = [], address: askedAddress = null }) {
   const contacts = new Map();
   const ofConversation = new Map();
   const ofFingerprint = new Map();
   const contactFor = (address) => {
     if (!contacts.has(address)) {
       const contact = { address, variants: new Set([address]), conversations: [], openCampaigns: [],
-        sends: [], answers: [], responded: false };
+        sends: [], answers: [], responded: false, starts: [] };
       contacts.set(address, contact);
       ofFingerprint.set(sha256(address), contact);
     }
@@ -445,6 +489,7 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
     if (!contact) continue;
     if (row.state === 'responded') contact.responded = true;
     if (!OPEN_CAMPAIGN_STATES.has(row.state)) continue;
+    contact.starts.push(row.created_at, row.enrollment_created_at);
     contact.openCampaigns.push({ campaignId: row.id, conversationId: row.conversation_id,
       opportunityId: row.opportunity_id, state: row.state,
       terminalRevision: Number(row.terminal_revision), rowVersion: Number(row.row_version) });
@@ -456,6 +501,9 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
       state: row.state, at: optionalInstant(row.provider_seam_entered_at
         ?? row.provider_invocation_authorized_at ?? row.created_at) });
   }
+  for (const email of priorEmails) {
+    contacts.get(normalizeBrokerAddress(email.address))?.starts.push(email.at);
+  }
   for (const raw of replies) {
     if (!BROKER_ANSWER_CLASSIFICATIONS.includes(raw.classification)) continue;
     const answer = normalizeGmailReplyMessageRow(raw);
@@ -466,8 +514,9 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
   }
   const known = [...contacts.values()]
     .filter((contact) => contact.conversations.length > 0 || contact.answers.length > 0);
-  return known.map((contact) => ({
+  return known.map(({ starts, ...contact }) => ({
     ...contact,
+    firstContactAt: earliestInstant([...starts, ...contact.sends.map((send) => send.at)]),
     variants: [...contact.variants].sort(),
     conversations: contact.conversations.sort((left, right) =>
       left.conversationId.localeCompare(right.conversationId)),

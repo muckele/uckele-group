@@ -9,7 +9,8 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  brokerAddressTagPattern, groupBrokerContacts, normalizeBrokerAddress, validateBrokerContactLookup,
+  brokerAddressTagPattern, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
+  SENT_COMMUNICATION_STATES, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_SIM_INTAKE_CONFLICTS,
@@ -4386,38 +4387,59 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
      */
     async listPursueBrokerContacts(command = {}) {
       const { recipientAddress } = validateBrokerContactLookup(command);
-      const conversationRows = (pattern) => collectPagedRows(() => {
-        const query = client.from('deal_hunter_broker_conversations')
-          .select('id, recipient_address, gmail_thread_id, state').order('id', { ascending: true });
-        return pattern === null ? query : query.ilike('recipient_address', pattern);
-      }, BROKER_CONTACT_ROWS);
-      // The address itself, or any +tag form of it (normalizeBrokerAddress).
-      const conversations = recipientAddress === null ? await conversationRows(null)
-        : [...new Map([
-          ...await conversationRows(recipientAddress.replace(/[\\%_]/g, '\\$&')),
-          ...await conversationRows(brokerAddressTagPattern(recipientAddress) ?? recipientAddress),
+      // The address itself, or any +tag form of it (normalizeBrokerAddress), case aside.
+      const ofAddress = async (table, column, columns) => {
+        const rows = (pattern) => collectPagedRows(() => {
+          const query = client.from(table).select(columns).order('id', { ascending: true });
+          return pattern === null ? query : query.ilike(column, pattern);
+        }, BROKER_CONTACT_ROWS);
+        if (recipientAddress === null) return rows(null);
+        return [...new Map([
+          ...await rows(recipientAddress.replace(/[\\%_]/g, '\\$&')),
+          ...await rows(brokerAddressTagPattern(recipientAddress) ?? recipientAddress),
         ].map((row) => [row.id, row])).values()]
-          .filter((row) => normalizeBrokerAddress(row.recipient_address) === recipientAddress)
+          .filter((row) => normalizeBrokerAddress(row[column]) === recipientAddress)
           .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
-      const ofConversations = async (table, columns) => {
+      };
+      const conversations = await ofAddress('deal_hunter_broker_conversations', 'recipient_address',
+        'id, recipient_address, gmail_thread_id, state');
+      const inChunks = async (table, column, values, columns) => {
         const rows = [];
-        for (let index = 0; index < conversations.length; index += 100) {
-          const ids = conversations.slice(index, index + 100).map((row) => row.id);
+        for (let index = 0; index < values.length; index += 100) {
           rows.push(...await collectPagedRows(() => client.from(table).select(columns)
-            .in('conversation_id', ids).order('id', { ascending: true }), BROKER_CONTACT_ROWS));
+            .in(column, values.slice(index, index + 100)).order('id', { ascending: true }),
+          BROKER_CONTACT_ROWS));
         }
         return rows;
       };
+      const ofConversations = (table, columns) =>
+        inChunks(table, 'conversation_id', conversations.map((row) => row.id), columns);
+      const campaigns = await ofConversations('deal_hunter_cim_campaigns',
+        'id, conversation_id, opportunity_id, state, terminal_revision, row_version, created_at, enrollment_id');
+      const enrollmentCreated = new Map((await inChunks('deal_hunter_pursuit_enrollments', 'id',
+        [...new Set(campaigns.map((row) => row.enrollment_id))], 'id, created_at'))
+        .map((row) => [row.id, row.created_at]));
       return groupBrokerContacts({
         conversations,
-        campaigns: await ofConversations('deal_hunter_cim_campaigns',
-          'id, conversation_id, opportunity_id, state, terminal_revision, row_version'),
+        campaigns: campaigns.map(({ enrollment_id: enrollmentId, ...row }) => ({ ...row,
+          enrollment_created_at: enrollmentCreated.get(enrollmentId) ?? null })),
         transmissions: await ofConversations('deal_hunter_cim_transmissions',
           'id, conversation_id, state, created_at, provider_seam_entered_at, provider_invocation_authorized_at'),
         // Broker answers are few; the grouping matches them by conversation and by sender.
         replies: await collectPagedRows(() => client.from('deal_hunter_gmail_reply_messages').select('*')
           .in('classification', ['reply', 'stop']).order('gmail_message_id', { ascending: true }),
         BROKER_CONTACT_ROWS),
+        // Emails sent another way (Stage 1 CIM requests, CRM email): the grouping keeps the ones
+        // to an address it knows and decides which count as sent.
+        priorEmails: conversations.length === 0 ? [] : brokerPriorEmails({
+          cimRequests: await ofAddress('deal_hunter_cim_requests', 'recipient_email',
+            'id, recipient_email, created_at, first_requested_at, first_provider_accepted_at, provider_message_id'),
+          communications: await collectPagedRows(() => client.from('crm_communications')
+            .select('id, direction, channel, delivery_state, to_addresses, occurred_at')
+            .eq('direction', 'outbound').eq('channel', 'email')
+            .in('delivery_state', [...SENT_COMMUNICATION_STATES]).order('id', { ascending: true }),
+          BROKER_CONTACT_ROWS),
+        }),
         address: recipientAddress,
       });
     },

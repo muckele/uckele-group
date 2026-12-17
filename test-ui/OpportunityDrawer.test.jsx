@@ -438,7 +438,7 @@ describe('Opportunity drawer', () => {
     ['after the first email', 'watch-selected', 'accepted', 'Stopped after the first email'],
     ['with the first email unconfirmed', 'pass-selected', 'provider-pending', 'Stopped before the first email was confirmed'],
     ['when the owner replied in Gmail', 'owner_replied', 'accepted', 'You replied in the Gmail thread'],
-    ['when the broker answered elsewhere', 'broker_replied_elsewhere', 'accepted', 'This broker has already emailed you'],
+    ['when the broker emailed the owner', 'broker_replied_elsewhere', 'accepted', 'This broker emailed you, so emails stopped'],
     ['when the address is suppressed', 'recipient_suppressed', 'accepted', 'The broker address is suppressed'],
     ['for unsafe delivery', 'unsafe_delivery', 'accepted', 'Delivery to this address was unsafe'],
     ['because materials arrived', 'materials_received', 'scheduled', 'Materials arrived before the first email'],

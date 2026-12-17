@@ -101,6 +101,10 @@ export async function createSenderFixture(t, { start, campaigns, config: configO
       .run(CONTACT_POLICY_VERSION, contactPolicyDigest(), ids.campaignId);
     database.prepare(`UPDATE deal_hunter_cim_campaign_touches SET due_at = ?, due_local = ?
       WHERE id = ?`).run(dueAt, dueLocal, ids.touchId);
+    // The owner pursued the listing when the fixture starts: a broker's mail counts from then.
+    database.prepare('UPDATE deal_hunter_cim_campaigns SET created_at = ? WHERE id = ?').run(start, ids.campaignId);
+    database.prepare('UPDATE deal_hunter_pursuit_enrollments SET created_at = ? WHERE id = ?')
+      .run(start, ids.enrollmentId);
     seeded[suffix] = ids;
   }
   database.prepare(`INSERT INTO deal_hunter_cim_safety_settings (id, updated_at, outreach_paused,

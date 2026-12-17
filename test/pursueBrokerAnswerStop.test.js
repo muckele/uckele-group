@@ -173,6 +173,23 @@ test('a broker writing from a +tag of the address stops every listing', async (t
   await nothingMoreTo(w);
 });
 
+test('a new email that names no listing is credited to none, and stops them all', async (t) => {
+  const w = await twoListingsSent(t);
+  const message = w.writes('Call me about your search.', { references: '<unrelated@elsewhere.test>' });
+  const summary = await w.poll();
+  assert.equal(summary.stoppedElsewhere, 2, JSON.stringify(summary));
+  assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+    [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+  // Recorded for the broker, under neither listing.
+  const [row] = w.replyRows();
+  assert.equal(row.gmail_message_id, message.id);
+  assert.equal(['a', 'b'].some((suffix) => row.conversation_id === w.campaigns[suffix].conversationId), false);
+  const bundles = await w.storage.listPursuitBundles();
+  assert.deepEqual(bundles.flatMap((bundle) => bundle.replies)
+    .filter((reply) => reply.gmailMessageId === message.id), []);
+  await nothingMoreTo(w);
+});
+
 test('a reply with a changed subject starts a new Gmail thread and still answers its own listing', async (t) => {
   const w = await twoListingsSent(t);
   const ours = w.mailProvider.sent.find((message) => message.threadId === w.conversation('a').gmail_thread_id);
@@ -248,6 +265,51 @@ test('a broker\'s newsletter stops their emails but is never read as an opt-out'
   const summary = await w.poll();
   assert.deepEqual([summary.stopped, summary.responded, summary.stoppedElsewhere], [0, 1, 2], JSON.stringify(summary));
   assert.equal(await w.storage.getActiveEmailSuppression(BROKER), null);
+});
+
+test('a broker who writes after the listing is pursued, before the app has emailed them, is never emailed', async (t) => {
+  // a's first email is due Tuesday; the owner pursued it Monday 08:05.
+  const w = await world(t, [listing('a', TUESDAY_0800), listing('c', TUESDAY_0800, OTHER)]);
+  w.clock.set(MONDAY_1000);
+  w.writes('Calling you about this.');
+  w.clock.set(TUESDAY_0805);
+  const run = await w.run();
+  assert.equal(run.sentInitial, 1, JSON.stringify(run));
+  assert.deepEqual(w.sentTo(), [OTHER]);
+  assert.deepEqual(w.ended('a'), ['stopped', 'broker_replied_elsewhere']);
+  assert.deepEqual(w.touchStates('a'), [['initial', 'cancelled-before-provider']]);
+  await nothingMoreTo(w);
+});
+
+for (const [source, sentBefore] of [
+  ['a Stage 1 CIM request', (w) => w.database.prepare(`INSERT INTO deal_hunter_cim_requests (id, created_at,
+    updated_at, deal_key, recipient_email, status, provider_message_id, first_provider_accepted_at)
+    VALUES ('stage-1', ?, ?, 'deal:a', 'Broker@Example.test', 'sent', 'resend-1', ?)`)
+    .run('2030-10-14T15:00:00.000Z', '2030-10-14T15:00:00.000Z', '2030-10-14T15:00:00.000Z')],
+  ['a CRM email', (w) => w.database.prepare(`INSERT INTO crm_communications (id, direction, channel, source,
+    to_addresses, delivery_state, occurred_at, created_at, updated_at)
+    VALUES ('crm-1', 'outbound', 'email', 'crm', '["broker@example.test"]', 'delivered', ?, ?, ?)`)
+    .run('2030-10-14T15:00:00.000Z', '2030-10-14T15:00:00.000Z', '2030-10-14T15:00:00.000Z')],
+]) {
+  test(`a broker who answered ${source} the app sent before the listing was pursued is never emailed`, async (t) => {
+    const w = await world(t, [listing('a', MONDAY_0800)]);
+    sentBefore(w);
+    w.writes('Thanks, it is under LOI.', { at: '2030-10-20T15:00:00.000Z' });
+    const run = await w.run();
+    assert.equal(run.sentInitial, 0, JSON.stringify(run));
+    assert.deepEqual(w.ended('a'), ['stopped', 'broker_replied_elsewhere']);
+    assert.equal(w.mailProvider.attempts.length, 0);
+  });
+}
+
+test('mail from before the listing was pursued, with no earlier email from the app, does not count', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800)]);
+  // A Stage 1 request that never reached the provider is no email sent.
+  w.database.prepare(`INSERT INTO deal_hunter_cim_requests (id, created_at, updated_at, deal_key,
+    recipient_email, status) VALUES ('stage-1', ?, ?, 'deal:a', ?, 'failed')`)
+    .run('2030-10-14T15:00:00.000Z', '2030-10-14T15:00:00.000Z', BROKER);
+  w.writes('New listing for you.', { at: '2030-10-20T15:00:00.000Z' });
+  assert.equal((await w.run()).sentInitial, 1);
 });
 
 test('the sender checks for broker mail itself before it sends anything', async (t) => {

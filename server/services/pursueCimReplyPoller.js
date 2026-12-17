@@ -14,10 +14,11 @@
 //      write), an owner message stops the campaign with owner_replied, a bounce sends it to
 //      action-required with recipient_bounced, and an auto-reply is only logged;
 //   6. only when every new message was recorded, advances the checkpoint by compare-and-set;
-//   7. asks Gmail for new messages from the brokers we have emailed who have not answered yet,
-//      in any thread (the provider's listMessagesFrom), from our first email to each one on. No
-//      other mail is listed or read. They are classified, recorded and applied the same way. One
-//      in a new thread answers the listing its References name, if any;
+//   7. asks Gmail for new messages from each broker with an open campaign who has not answered
+//      yet, in any thread (the provider's listMessagesFrom), from when the listing was pursued or
+//      the app first emailed them by any path, whichever came first. No other mail is listed or
+//      read. They are classified, recorded and applied the same way. One in a new thread answers
+//      the listing its References name, if any;
 //   8. stops every other open campaign of each broker who has answered, on every listing, with
 //      broker_replied_elsewhere (pursueBrokerContact.js). This runs even when step 7 failed.
 //
@@ -41,7 +42,9 @@ import { cimRfcMessageId } from './cimMailProvider.js';
 import { createGmailCimProvider } from './gmailCimProvider.js';
 import { brokerAnswered, stopAnsweredBrokerCampaigns } from './pursueBrokerContact.js';
 import { applyVerifiedPursueCimInbound } from './pursueCimInbound.js';
-import { classifyPursueCimReply, replyFromAddress } from './pursueCimReplyClassifier.js';
+import {
+  classifyPursueCimReply, normalizeRfcMessageId, replyFromAddress,
+} from './pursueCimReplyClassifier.js';
 import { readPursueEmailSignature } from './pursueEmailSignature.js';
 
 export const PURSUE_CIM_REPLY_POLLER_ACTOR = 'pursue-cim-reply-poller';
@@ -81,20 +84,48 @@ function chunks(items, size) {
   return result;
 }
 
-/** Our own Message-IDs and Gmail ids for the polled conversations. */
+/**
+ * Our own Message-IDs and Gmail ids for the polled conversations, and which conversation sent
+ * each Message-ID (`owners`).
+ */
 async function knownIdentities(storage, conversationIds, connectedAddress) {
   const messageIds = new Set();
   const providerMessageIds = new Set();
+  const owners = new Map();
   for (const ids of chunks(conversationIds, LOOKUP_CHUNK)) {
     for (const identity of await storage.listGmailConversationSentIdentities({ conversationIds: ids })) {
       for (const candidate of [cimRfcMessageId(identity.transmissionId, identity.fromAddress),
         cimRfcMessageId(identity.transmissionId, connectedAddress), identity.rfcMessageId]) {
-        if (candidate) messageIds.add(candidate);
+        if (!candidate) continue;
+        messageIds.add(candidate);
+        const key = normalizeRfcMessageId(candidate);
+        owners.set(key, new Set([...(owners.get(key) ?? []), identity.conversationId]));
       }
       if (identity.providerMessageId) providerMessageIds.add(identity.providerMessageId);
     }
   }
-  return { messageIds, providerMessageIds };
+  return { messageIds, providerMessageIds, owners };
+}
+
+/**
+ * The key a broker's message is recorded under when no listing can claim it: a new thread whose
+ * In-Reply-To and References name none of our emails, or emails of more than one listing. It is
+ * not a conversation, so the message is credited to no listing; it still answers for the broker
+ * (its sender's fingerprint), so every listing of theirs stops with broker_replied_elsewhere.
+ */
+export function brokerAddressConversationKey(address) {
+  return `broker-address:${sha256(normalizeBrokerAddress(address))}`;
+}
+
+/** The one conversation whose emails a message's In-Reply-To and References name, or null. */
+function namedConversation(message, owners) {
+  const named = new Set();
+  for (const value of [message.headers?.inReplyTo, message.headers?.references]) {
+    for (const token of String(value ?? '').match(/<[^<>]+>/g) ?? []) {
+      for (const conversationId of owners.get(normalizeRfcMessageId(token)) ?? []) named.add(conversationId);
+    }
+  }
+  return named.size === 1 ? [...named][0] : null;
 }
 
 async function recordedIds(storage, gmailMessageIds) {
@@ -127,25 +158,35 @@ function inboundEvent(record, observedAt) {
   };
 }
 
-/** A stop word suppresses the conversation's recipient for every future listing. */
-async function suppressRecipient(storage, { record, at }) {
-  const conversation = await storage.getPursueCimBrokerConversation(record.conversationId);
-  const address = String(conversation?.recipient_address || '').trim().toLowerCase();
-  if (!address) throw new Error('Pursue CIM stop reply has no recipient to suppress');
-  // An active suppression is left as it is (its first evidence stays the evidence).
-  if (await storage.getActiveEmailSuppression(address)) return;
-  await storage.upsertEmailSuppression({
-    id: randomUUID(),
-    normalized_email: address,
-    reason: 'explicit-opt-out',
-    source: 'gmail-reply',
-    source_event_id: `gmail-message:${record.gmailMessageId}`,
-    source_communication_id: null,
-    created_at: at,
-    created_by: PURSUE_CIM_REPLY_POLLER_ACTOR,
-    metadata: { gmailMessageId: record.gmailMessageId, gmailThreadId: record.gmailThreadId,
-      conversationId: record.conversationId },
-  });
+/**
+ * A stop word suppresses the conversation's recipient for every future listing. A stop that no
+ * listing can claim suppresses every address the app wrote to for that broker.
+ */
+async function suppressRecipient(storage, { record, at, conversation }) {
+  let addresses = [String(conversation?.recipient_address || '').trim().toLowerCase()];
+  if (!conversation) {
+    const contact = (await storage.listPursueBrokerContacts()).find((candidate) =>
+      candidate.variants.some((variant) => sha256(variant) === record.fromFingerprint));
+    addresses = contact?.variants ?? [];
+  }
+  addresses = addresses.filter(Boolean);
+  if (addresses.length === 0) throw new Error('Pursue CIM stop reply has no recipient to suppress');
+  for (const address of addresses) {
+    // An active suppression is left as it is (its first evidence stays the evidence).
+    if (await storage.getActiveEmailSuppression(address)) continue;
+    await storage.upsertEmailSuppression({
+      id: randomUUID(),
+      normalized_email: address,
+      reason: 'explicit-opt-out',
+      source: 'gmail-reply',
+      source_event_id: `gmail-message:${record.gmailMessageId}`,
+      source_communication_id: null,
+      created_at: at,
+      created_by: PURSUE_CIM_REPLY_POLLER_ACTOR,
+      metadata: { gmailMessageId: record.gmailMessageId, gmailThreadId: record.gmailThreadId,
+        conversationId: record.conversationId },
+    });
+  }
 }
 
 /**
@@ -157,10 +198,11 @@ async function suppressRecipient(storage, { record, at }) {
 async function applyRecorded({ storage, record, now }) {
   const at = instantOf(now);
   const conversation = await storage.getPursueCimBrokerConversation(record.conversationId);
-  const inThread = conversation?.gmail_thread_id === record.gmailThreadId;
+  const inThread = Boolean(conversation) && conversation.gmail_thread_id === record.gmailThreadId;
   let result = null;
   try {
-    if (inThread || record.inReplyTo || record.references) {
+    // A message no listing claims (brokerAddressConversationKey) answers none of them.
+    if (conversation && (inThread || record.inReplyTo || record.references)) {
       result = await applyVerifiedPursueCimInbound(inboundEvent(record, record.messageAt ?? at), {
         storage, now: at, outcome: INBOUND_OUTCOME[record.classification],
         actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
@@ -168,7 +210,7 @@ async function applyRecorded({ storage, record, now }) {
   } finally {
     // An opt-out is honored even while the conversation cannot take the terminal yet, or the
     // terminal write keeps failing. The record settles only once both have succeeded.
-    if (record.classification === 'stop') await suppressRecipient(storage, { record, at });
+    if (record.classification === 'stop') await suppressRecipient(storage, { record, at, conversation });
   }
   if (result?.deferred && inThread) return false;
   await storage.recordGmailReplyMessage({ gmailMessageId: record.gmailMessageId,
@@ -319,11 +361,15 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
   }
   return summary;
 
-  /** Step 7: what the brokers we emailed wrote since our first email to them, in any thread. */
+  /**
+   * Step 7: what each broker with an open campaign wrote, in any thread, since the listing was
+   * pursued or the app first emailed them, whichever came first (firstContactAt).
+   */
   async function readNewBrokerMail() {
     const contacts = await storage.listPursueBrokerContacts();
-    const senders = contacts.filter((contact) => contact.sends.length > 0 && !brokerAnswered(contact))
-      .map((contact) => ({ address: contact.address, after: contact.sends[0].at,
+    const senders = contacts.filter((contact) => contact.openCampaigns.length > 0
+      && !brokerAnswered(contact))
+      .map((contact) => ({ address: contact.address, after: contact.firstContactAt,
         variants: contact.variants }));
     if (senders.length === 0) return;
     const found = await provider.listMessagesFrom({ senders, withBodyPrefix: true,
@@ -335,11 +381,15 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
     const ofThread = new Map(contacts.flatMap((contact) => contact.conversations)
       .filter((conversation) => conversation.gmailThreadId)
       .map((conversation) => [conversation.gmailThreadId, conversation.conversationId]));
-    const lastEmailed = new Map(contacts.filter((contact) => contact.sends.length > 0)
-      .map((contact) => [contact.address, contact.sends.at(-1).conversationId]));
+    // A message in a new thread is tied to a listing only when its headers name that listing's
+    // email; otherwise it is recorded for the broker, under no listing.
+    const { owners } = found.messages.some((message) => !ofThread.has(message.threadId))
+      ? await knownIdentities(storage, contacts.flatMap((contact) => contact.conversations)
+        .map(({ conversationId }) => conversationId), connection.email_address)
+      : { owners: new Map() };
     for (const message of [...found.messages].sort(oldestFirst)) {
-      const conversationId = ofThread.get(message.threadId)
-        ?? lastEmailed.get(normalizeBrokerAddress(replyFromAddress(message.headers?.from)));
+      const conversationId = ofThread.get(message.threadId) ?? namedConversation(message, owners)
+        ?? brokerAddressConversationKey(replyFromAddress(message.headers?.from));
       await recordAndApply(message, conversationId, { messageIds: [], providerMessageIds: [] },
         ofThread.has(message.threadId));
     }

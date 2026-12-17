@@ -476,6 +476,11 @@ function postgrestOver(database) {
         values.push(pattern);
         return query;
       },
+      eq(column, value) {
+        where.push(`${column} = ?`);
+        values.push(value);
+        return query;
+      },
       order(column) { orders.push(column); return query; },
       async range(from, to) {
         assert.ok(orders.length > 0, 'a paged read is ordered');
@@ -595,6 +600,51 @@ test('broker contacts treat a +tag address as the same broker, the same from bot
     assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: asked }), [jo], asked);
   }
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+});
+
+test('a broker\'s mail counts from the listing\'s enrollment or the app\'s first email to them, whichever came first', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const suffix of ['a', 'b', 'c']) seedConversation(database, suffix);
+  database.prepare(`UPDATE deal_hunter_broker_conversations SET recipient_address = 'jo@firm.test'
+    WHERE id IN ('conversation-a', 'conversation-b')`).run();
+  const created = database.prepare('UPDATE deal_hunter_cim_campaigns SET created_at = ?, state = ? WHERE id = ?');
+  created.run('2026-11-02T10:00:00.000Z', 'initial-pending', 'campaign-a');
+  // A closed campaign's own start does not count; its emails would.
+  created.run('2026-10-01T10:00:00.000Z', 'stopped', 'campaign-b');
+  database.prepare(`UPDATE deal_hunter_pursuit_enrollments SET created_at = '2026-11-01T09:00:00.000Z'
+    WHERE id = 'enrollment-a'`).run();
+  const contactOf = async (adapter, address) => (await adapter.listPursueBrokerContacts({ recipientAddress: address }))[0];
+  assert.equal((await contactOf(storage, 'jo@firm.test')).firstContactAt, '2026-11-01T09:00:00.000Z');
+  assert.equal((await contactOf(storage, 'broker-c@example.test')).firstContactAt, at);
+
+  // A Stage 1 CIM request the provider accepted, to a +tag form of the address, case aside.
+  const request = database.prepare(`INSERT INTO deal_hunter_cim_requests (id, created_at, updated_at, deal_key,
+    recipient_email, status, provider_message_id, first_requested_at, first_provider_accepted_at)
+    VALUES (?, ?, ?, 'deal:x', ?, ?, ?, ?, ?)`);
+  request.run('request-sent', '2026-10-20T08:00:00.000Z', at, 'Jo+Listings@Firm.test', 'sent', 'resend-1',
+    '2026-10-20T08:00:00.000Z', '2026-10-20T08:01:00.000Z');
+  // One that never reached the provider does not count.
+  request.run('request-failed', '2026-09-01T08:00:00.000Z', at, 'jo@firm.test', 'failed', null, null, null);
+  assert.equal((await contactOf(storage, 'jo@firm.test')).firstContactAt, '2026-10-20T08:01:00.000Z');
+
+  // An earlier outbound CRM email the provider accepted; a draft or a failed one does not count.
+  const email = database.prepare(`INSERT INTO crm_communications (id, direction, channel, source, to_addresses,
+    delivery_state, occurred_at, created_at, updated_at) VALUES (?, ?, 'email', 'crm', ?, ?, ?, ?, ?)`);
+  email.run('email-delivered', 'outbound', '["sam@else.test","jo@firm.test"]', 'delivered', '2026-10-05T12:00:00.000Z', at, at);
+  email.run('email-failed', 'outbound', '["jo@firm.test"]', 'failed', '2026-09-02T12:00:00.000Z', at, at);
+  email.run('email-draft', 'outbound', '["jo@firm.test"]', 'not-attempted', '2026-09-03T12:00:00.000Z', at, at);
+  email.run('email-inbound', 'inbound', '["jo@firm.test"]', 'delivered', '2026-09-04T12:00:00.000Z', at, at);
+  email.run('email-unparsable', 'outbound', 'not json', 'delivered', '2026-09-05T12:00:00.000Z', at, at);
+  const jo = await contactOf(storage, 'jo@firm.test');
+  assert.equal(jo.firstContactAt, '2026-10-05T12:00:00.000Z');
+  assert.equal((await contactOf(storage, 'broker-c@example.test')).firstContactAt, at);
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.find((contact) => contact.address === 'jo@firm.test'), jo);
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  assert.deepEqual(await contactOf(supabase, 'JO+x@firm.test'), jo);
 });
 
 test('the Supabase broker contact read pages past 1000 rows', async (t) => {
