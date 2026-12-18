@@ -33,7 +33,7 @@ function seedListing(container, database, id) {
         engine_version, rules_version, profile_version, completeness_policy_version,
         current_triage_eligible, should_remove, criteria_group, criteria_profile_version)
       values ('${id}', '${at}', '${id}', 'Listing ${id}', 90, 'high', 'fp-${id}', 'test', 'test',
-        'test', 'test', true, false, 'review', 'uckele-criteria-v1');`);
+        'test', 'test', true, false, 'review', 'uckele-criteria-v2');`);
 }
 
 function seedCampaign(container, database, id, { generation, state, reasonCode, localExpiryAt = null }) {

@@ -205,7 +205,7 @@ async function ownerActivatesAutoPursue(world) {
     await storage.insertAutoPursueDecisionEvidence({
       decision_event_id: `warmup-event-${index}`, opportunity_id: opportunityId, action: 'pursue',
       policy_version: 'owner-decision-v1', criteria_group: 'auto',
-      criteria_profile_version: 'uckele-criteria-v1', recipient_unchanged: true, created_at: at,
+      criteria_profile_version: 'uckele-criteria-v2', recipient_unchanged: true, created_at: at,
     });
   }
   const result = await setAutoPursueMode({ mode: 'active', dailyCap: 3,
@@ -235,7 +235,7 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
     semantic_digest: `sd-${opportunityId}`, engine_version: 'test', rules_version: 'test',
     profile_version: 'test', completeness_policy_version: 'test', dimensions: [], gates: [],
     applied_caps: [], missing_evidence: [], confidence_reasons: [], summary: {},
-    criteria_profile_version: 'uckele-criteria-v1', criteria_group: criteriaGroup,
+    criteria_profile_version: 'uckele-criteria-v2', criteria_group: criteriaGroup,
     criteria_result: { mustHaves: [], failed: [], unknown: [] },
   });
   world.seeded.push(opportunityId);

@@ -445,7 +445,7 @@ test('Supabase fingerprint lookup projects the same complete currentness contrac
     engine_version: 'deal-scoring-engine-v1',
     profile_version: 'deal-hunter-profile-v1',
     completeness_policy_version: 'deal-hunter-completeness-v1',
-    criteria_profile_version: 'uckele-criteria-v1',
+    criteria_profile_version: 'uckele-criteria-v2',
     reviewed_at: null,
   };
   const chain = {

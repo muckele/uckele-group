@@ -1,0 +1,238 @@
+// The owner's acquisition criteria (set 2026-12-16), in one place. The fit scorer and the
+// must-have checks both read these, so a limit cannot differ between the two.
+// Keep this module free of storage and configuration imports.
+
+import { normalizeListingText, sentencesOf } from './listingSentences.js';
+import { stateNameCodes, trustedTargetStates } from './targetStates.js';
+
+export const acquisitionLimits = Object.freeze({
+  minimumAnnualProfit: 350_000,
+  maximumAnnualProfit: 1_250_000,
+  maximumAskingPrice: 2_000_000,
+  maximumProfitMultiple: 4,
+  minimumYearsEstablished: 5,
+  minimumAnnualRevenue: 1_000_000,
+  maximumAnnualRevenue: 5_000_000,
+});
+
+// Trades that say on their own what the business does.
+const specificTradeTerms = Object.freeze([
+  'hvac', 'heating', 'air conditioning', 'refrigeration', 'plumbing', 'plumber', 'electrical',
+  'electrician', 'landscape', 'landscaping',
+  'landscaper', 'lawn care', 'lawn service', 'tree service', 'tree care', 'pest control',
+  'pest management', 'exterminator', 'exterminating', 'termite', 'cleaning', 'cleaner',
+  'janitorial', 'janitor', 'custodial', 'housekeeping', 'maid service', 'maintenance', 'repair',
+  'restoration', 'field service', 'commercial service', 'environmental', 'waste',
+  'property management', 'home health', 'home care', 'accounting', 'bookkeeping', 'cpa',
+  'engineering service', 'engineering firm',
+]);
+// Target industries too broad to say what the business does: a "healthcare services" listing
+// may still be a dental practice, so its description keeps deciding the category gate.
+const broadIndustryTerms = Object.freeze([
+  'electric', 'pet', 'veterinary', 'healthcare', 'health care', 'professional service', 'home service',
+]);
+export const targetIndustryTerms = Object.freeze([...specificTradeTerms, ...broadIndustryTerms]);
+
+function namesTerm(text, terms) {
+  return terms.some((term) => new RegExp(
+    `(^|[^a-z0-9])${term.replace(/\s+/g, '\\s+')}(?:s|es)?([^a-z0-9]|$)`, 'i').test(text));
+}
+
+/** True when the text names a target industry, singular or plural. */
+export function namesTargetIndustry(text = '') {
+  // "Health Care & Fitness" is a marketplace category that is mostly gyms and salons.
+  return namesTerm(String(text || '').replace(/health\s*care\s*(?:&|and)\s*fitness/gi, ' '), targetIndustryTerms);
+}
+
+/**
+ * The profit multiple to judge a deal by: the stated one, or price over profit when that is
+ * higher. A listing that states 2x while asking $2M for $350K of profit is a 5.7x deal.
+ * Returns { value, stated } or null.
+ */
+export function governingMultiple({ profitMultiple, askingPrice, annualProfit } = {}) {
+  const known = (value) => value !== null && value !== undefined;
+  const implied = known(askingPrice) && known(annualProfit) && askingPrice > 0 && annualProfit > 0
+    ? askingPrice / annualProfit : null;
+  if (known(profitMultiple) && (implied === null || profitMultiple >= implied)) return { value: profitMultiple, stated: true };
+  return implied === null ? null : { value: implied, stated: false };
+}
+
+/** Years in business. Some sources put the founding year in that field; null when unusable. */
+export function businessAgeYears(value, thisYear = new Date().getFullYear()) {
+  if (value === null || value === undefined || value <= 250) return value ?? null;
+  return value >= 1750 && value <= thisYear ? thisYear - value : null;
+}
+
+// "HVAC Service for Restaurants" is an HVAC business: drop who a name says it serves.
+function withoutCustomers(value) {
+  return String(value || '').replace(/(^|[^a-z0-9])(?:for|serving|servicing)\s.*$/i, '$1');
+}
+
+/** What the listing says the business is: its name and industry, without who it serves. */
+export function businessIdentityText({ name, industry } = {}) {
+  return `${withoutCustomers(name)} | ${withoutCustomers(industry)}`;
+}
+
+/** True when the name or industry names a trade specific enough to outweigh description words. */
+export function namesSpecificTrade(deal = {}) {
+  return namesTerm(businessIdentityText(deal), specificTradeTerms);
+}
+
+/**
+ * True when every mention of `term` in the name or industry is followed, within three words, by a
+ * specific trade: "Restaurant Hood Cleaning" and "Dental Office Cleaning" name who they serve.
+ */
+export function namesCustomerOfTrade(identityText, term) {
+  const target = term.toLowerCase().split(/\s+/);
+  let found = false;
+  for (const words of sentencesOf(normalizeListingText(identityText))) {
+    const list = words.map((item) => item.word);
+    for (let at = 0; at + target.length <= list.length; at += 1) {
+      if (!target.every((part, offset) => list[at + offset].startsWith(part))) continue;
+      const rest = list.slice(at + target.length, at + target.length + 4).join(' ');
+      if (!namesTerm(rest, specificTradeTerms)) return false;
+      found = true;
+    }
+  }
+  return found;
+}
+
+const relationWords = new Set([
+  'client', 'clients', 'customer', 'customers', 'account', 'accounts', 'serve', 'serves', 'served',
+  'serving', 'servicing', 'for', 'use', 'uses', 'used', 'using', 'utilizes', 'utilizing', 'via',
+  'referral', 'referrals', 'supports', 'supporting',
+]);
+
+/**
+ * True when the text has the term and every mention follows a word such as "clients", "serves" or
+ * "uses", so it names a customer or a tool. "This dental practice" names the business.
+ */
+export function onlyNamesCustomersOrTools(text, term) {
+  const normalized = normalizeListingText(text);
+  const target = term.toLowerCase();
+  const wholeWord = /^[a-z0-9]{1,4}$/.test(target);
+  let found = false;
+  for (const words of sentencesOf(normalized)) {
+    const last = words.at(-1).end;
+    for (let at = normalized.indexOf(target, words[0].start); at !== -1 && at < last; at = normalized.indexOf(target, at + 1)) {
+      const end = at + target.length;
+      if (wholeWord && (/[a-z0-9]/.test(normalized[at - 1] || '') || /[a-z0-9]/.test(normalized[end] || ''))) continue;
+      const index = words.findIndex((item) => item.end > at);
+      const before = words.slice(Math.max(0, index - 10), index).map((item) => item.word);
+      if (/^(?:this|our)$/.test(before.at(-1) || '')) return false;
+      const related = before.some((word, position) => relationWords.has(word)
+        || (word === 'with' && /^work/.test(before[position - 1] || '')));
+      if (!related) return false;
+      found = true;
+    }
+  }
+  return found;
+}
+
+// Conditions on who may own the business. They exclude a listing wherever they appear.
+export const ownershipConditionTerms = Object.freeze([
+  'must be a physician', 'licensed physician required', 'physician-owned', 'doctor-owned',
+]);
+
+const otherStateNames = Object.freeze({
+  ALABAMA: 'AL', ALASKA: 'AK', ARKANSAS: 'AR', COLORADO: 'CO', DELAWARE: 'DE',
+  'DISTRICT OF COLUMBIA': 'DC', FLORIDA: 'FL', GEORGIA: 'GA', HAWAII: 'HI', IDAHO: 'ID',
+  ILLINOIS: 'IL', INDIANA: 'IN', IOWA: 'IA', KANSAS: 'KS', KENTUCKY: 'KY', LOUISIANA: 'LA',
+  MAINE: 'ME', MARYLAND: 'MD', MASSACHUSETTS: 'MA', MICHIGAN: 'MI', MINNESOTA: 'MN',
+  MISSISSIPPI: 'MS', MISSOURI: 'MO', MONTANA: 'MT', NEBRASKA: 'NE', 'NEW HAMPSHIRE': 'NH',
+  'NEW MEXICO': 'NM', 'NORTH CAROLINA': 'NC', 'NORTH DAKOTA': 'ND', OHIO: 'OH', OKLAHOMA: 'OK',
+  OREGON: 'OR', PENNSYLVANIA: 'PA', 'RHODE ISLAND': 'RI', 'SOUTH CAROLINA': 'SC',
+  'SOUTH DAKOTA': 'SD', TENNESSEE: 'TN', TEXAS: 'TX', UTAH: 'UT', VERMONT: 'VT', VIRGINIA: 'VA',
+  WASHINGTON: 'WA', 'WEST VIRGINIA': 'WV', WISCONSIN: 'WI', WYOMING: 'WY',
+});
+const otherStateCodes = new Set(Object.values(otherStateNames));
+
+const countryPattern = /^(?:USA?|U\.S\.(?:A\.)?|UNITED STATES(?: OF AMERICA)?|\d{5}(?:-\d{4})?)$/;
+// Counties and towns in target states that share a name with another state.
+const sharedPlaceNames = new Set(['WASHINGTON', 'DELAWARE', 'WYOMING']);
+
+const otherStateCode = (text) => (otherStateCodes.has(text) ? text : otherStateNames[text] || '');
+
+const canadianProvinces = Object.freeze({
+  AB: 'ALBERTA', BC: 'BRITISH COLUMBIA', MB: 'MANITOBA', NB: 'NEW BRUNSWICK', NL: 'NEWFOUNDLAND AND LABRADOR',
+  NS: 'NOVA SCOTIA', NT: 'NORTHWEST TERRITORIES', NU: 'NUNAVUT', ON: 'ONTARIO', PE: 'PRINCE EDWARD ISLAND',
+  QC: 'QUEBEC', SK: 'SASKATCHEWAN', YT: 'YUKON',
+});
+const provinceNames = new Set([...Object.values(canadianProvinces), 'NEWFOUNDLAND']);
+const foreignCountries = new Set([
+  'CANADA', 'MEXICO', 'UK', 'UNITED KINGDOM', 'ENGLAND', 'SCOTLAND', 'WALES', 'IRELAND', 'AUSTRALIA',
+  'NEW ZEALAND', 'CAN', 'MEX', 'GBR', 'AUS', 'NZL', 'GERMANY', 'FRANCE', 'SPAIN', 'ITALY', 'NETHERLANDS', 'INDIA', 'PHILIPPINES',
+  'COSTA RICA', 'DOMINICAN REPUBLIC', 'BAHAMAS', 'JAMAICA', 'BAJA CALIFORNIA', 'BAJA CALIFORNIA SUR',
+  'BRAZIL', 'ARGENTINA', 'CHILE', 'COLOMBIA', 'PERU', 'CHINA', 'JAPAN', 'SOUTH AFRICA', 'ISRAEL',
+  'UNITED ARAB EMIRATES', 'UAE', 'PORTUGAL', 'GREECE', 'BELIZE', 'PANAMA', 'GUATEMALA', 'HONDURAS',
+]);
+
+/**
+ * The place outside the United States a deal names, or ''. The country field decides when it
+ * names a known foreign country; anything else there ("U.S.", "N/A", or a state code such as
+ * "CA") is not read as foreign. A
+ * province code counts after a comma ("Toronto, ON"); a province or country name counts as the
+ * last part of the location ("Tijuana, Baja California, Mexico"), since Ontario, CA is a city.
+ */
+export function foreignPlaceIn({ state, location, country } = {}) {
+  // Only a country known to be foreign counts: "U.S.", "America", "N/A" or "-" are not.
+  const countryText = String(country || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  if (foreignCountries.has(countryText) || foreignCountries.has(countryText.replace(/\./g, ''))) return countryText;
+  const stateText = String(state || '').trim().toUpperCase();
+  if (canadianProvinces[stateText] || provinceNames.has(stateText) || foreignCountries.has(stateText)) return stateText;
+  const parts = String(location || '').split(/[,|/;()]/)
+    .map((part) => part.trim().replace(/\s+\d{5}(?:-\d{4})?$/, '').toUpperCase())
+    .filter(Boolean);
+  const last = parts.at(-1) || '';
+  if (foreignCountries.has(last) || provinceNames.has(last)) return last;
+  return parts.slice(1).find((part) => canadianProvinces[part]) || '';
+}
+
+/** The target state a state field names exactly, as a code, or ''. */
+export function targetStateCode(state) {
+  const text = String(state || '').trim().toUpperCase();
+  return trustedTargetStates.includes(text) ? text : stateNameCodes[text] || '';
+}
+
+/**
+ * The US state outside the target list that a deal's state or location names, or ''. The state
+ * field decides when it names one state. A code in a location counts only after a comma
+ * ("Austin, TX"), because codes such as IN, OR and ME are also ordinary words.
+ */
+export function otherUsStateIn({ state, location } = {}) {
+  const stateText = String(state || '').trim().toUpperCase();
+  if (stateText) {
+    if (targetStateCode(stateText)) return '';
+    const named = stateText.split(/[,/&|;()-]|\bAND\b|\bOR\b/).map((part) => otherStateCode(part.trim())).find(Boolean);
+    // A state field that names anywhere else (a province, say) is not overruled by the location.
+    return otherStateCode(stateText) || named || '';
+  }
+  const parts = String(location || '').split(/[,|/;()]/)
+    .map((part) => part.trim().replace(/\s+\d{5}(?:-\d{4})?$/, '').replace(/\s+USA?$/i, '').toUpperCase())
+    .filter((part) => part && !countryPattern.test(part));
+  if (parts.length === 1) return otherStateNames[parts[0]] || '';
+  for (let index = parts.length - 1; index > 0; index -= 1) {
+    const last = index === parts.length - 1;
+    const code = otherStateCode(parts[index]);
+    if (code && (last || !sharedPlaceNames.has(parts[index]))) return code;
+  }
+  return '';
+}
+
+const southernCaliforniaPlaces = [
+  'southern california', 'socal', 'inland empire', 'coachella valley', 'san fernando valley',
+  'san gabriel valley', 'los angeles', 'orange', 'san diego', 'riverside', 'san bernardino',
+  'ventura', 'santa barbara', 'imperial', 'long beach', 'santa monica', 'pasadena', 'burbank',
+  'glendale', 'torrance', 'pomona', 'santa clarita', 'palmdale', 'lancaster', 'anaheim', 'irvine',
+  'santa ana', 'huntington beach', 'costa mesa', 'fullerton', 'garden grove', 'newport beach',
+  'chula vista', 'oceanside', 'carlsbad', 'escondido', 'el cajon', 'corona', 'temecula',
+  'murrieta', 'palm springs', 'palm desert', 'ontario', 'rancho cucamonga', 'fontana', 'oxnard',
+  'thousand oaks', 'simi valley',
+];
+const southernCaliforniaPattern = new RegExp(`(^|[^a-z])(?:${southernCaliforniaPlaces.join('|')})([^a-z]|$)`, 'i');
+
+/** True for a California deal whose city, county or location is in Southern California. */
+export function isSouthernCalifornia({ state, city, county, location } = {}) {
+  return targetStateCode(state) === 'CA'
+    && [city, county, location].some((value) => southernCaliforniaPattern.test(String(value || '')));
+}

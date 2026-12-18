@@ -70,7 +70,7 @@ async function seedWarmup(count = 30) {
   for (let index = 1; index <= count; index += 1) {
     await storage.insertAutoPursueDecisionEvidence({
       decision_event_id: `http-warmup-event-${index}`, opportunity_id: `http-warmup-opp-${index}`, action: 'pursue',
-      policy_version: 'owner-decision-v1', criteria_group: 'auto', criteria_profile_version: 'uckele-criteria-v1',
+      policy_version: 'owner-decision-v1', criteria_group: 'auto', criteria_profile_version: 'uckele-criteria-v2',
       recipient_unchanged: true, created_at: new Date(Date.UTC(2026, 9, 1, 0, 0, index)).toISOString(),
     });
   }

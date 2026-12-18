@@ -11,7 +11,12 @@
 // Everything here is pure and synchronous. There is no model, no configuration,
 // and no I/O.
 
-export const DEAL_SEMANTIC_MATCHER_VERSION = 'deal-semantic-matcher-v1';
+import { findRedFlags } from './dealHunterRedFlags.js';
+import { denialOf, normalizeListingText, sentencesOf } from './listingSentences.js';
+
+// v2 adds the red flags in dealHunterRedFlags.js, and a comma ends a denied risk: "no debt, one
+// customer is half of revenue" is a risk.
+export const DEAL_SEMANTIC_MATCHER_VERSION = 'deal-semantic-matcher-v2';
 
 // How far back a negator or context marker can reach, in whitespace-delimited
 // tokens, before a matched phrase. The window never crosses a clause boundary.
@@ -79,13 +84,6 @@ export const dealSemanticSuppressionReasons = Object.freeze([
   'historical-only',
   'longer-phrase-precedence',
 ]);
-
-function normalizeMatcherText(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[‘’ʼ]/g, "'")
-    .replace(/[–—]/g, '-');
-}
 
 // Tokens keep internal hyphens and apostrophes ("no-price" stays one token and
 // is not the negator "no"; "isn't" survives as a unit) but shed surrounding
@@ -165,6 +163,27 @@ function immediateNonPrefix(text, start) {
   return /(^|[^a-z0-9])non[\s-]$/.test(before);
 }
 
+// Whether a denial before a risk is about that risk, reading only the text close to it.
+function denialReaches(text, { start, end }) {
+  const from = Math.max(0, start - 200);
+  for (const words of sentencesOf(text.slice(from, end + 60))) {
+    const first = words.findIndex((item) => from + item.end > start);
+    if (first === -1) continue;
+    let last = first;
+    while (last + 1 < words.length && from + words[last + 1].start < end) last += 1;
+    return denialOf(words, first, last) !== '';
+  }
+  return false;
+}
+
+function answeredNo(text, { end }) {
+  const after = text.slice(end, end + 80);
+  // "Customer concentration: none, largest client under 5%." A dash answers only when the answer
+  // ends the line: "top customer - no written contract" is not an answer.
+  return /^[^\S\n]*(?:\([^()\n]{0,40}\))?[^\S\n]*[:=][^\S\n]*(?:none|no|n\/a|nil|0|zero|not aware of any|unaware of any|not applicable)(?![a-z0-9])/.test(after)
+    || /^[^\S\n]+-[^\S\n]*(?:none|no|n\/a|nil|0|zero)(?:[^\S\n]+(?:known|reported|disclosed|to [a-z' ]{0,24}knowledge|that [a-z' ]{0,30}(?:know of|aware of)))?[^\S\n]*(?:[.;]|\n|$)/.test(after);
+}
+
 // Reasons are checked most-specific first, so the recorded explanation is the
 // most informative one. "low customer concentration" reports the favorable
 // qualifier rather than the generic containment rule, even though both hold.
@@ -190,7 +209,10 @@ function suppressionReasonFor({ text, occurrence, polarity, containers }) {
     return 'negated-positive';
   }
 
-  if (windowHasNegator(window)) {
+  // "Customer concentration: none" answers the label with no.
+  if (polarity === 'risk' && answeredNo(text, occurrence)) return 'negated-risk';
+
+  if (windowHasNegator(window) && (polarity === 'positive' || denialReaches(text, occurrence))) {
     return polarity === 'positive' ? 'negated-positive' : 'negated-risk';
   }
   if (polarity === 'positive') {
@@ -267,11 +289,11 @@ const familyKeywordSource = Object.freeze({
 /**
  * Match every semantic keyword family for one listing.
  *
- * Returns { matches, suppressed, matcherVersion } where `matches` has exactly
+ * Returns { matches, suppressed, unclearRedFlags, matcherVersion } where `matches` has exactly
  * the family -> [terms] shape the scorer's old substring matcher produced.
  */
 export function matchDealNarrative(fullText, profile) {
-  const text = normalizeMatcherText(fullText);
+  const text = normalizeListingText(fullText);
 
   // Opposite-polarity container spans for phrase precedence. Only positive
   // spans need collecting today ("low customer concentration" is a preferred
@@ -302,5 +324,12 @@ export function matchDealNarrative(fullText, profile) {
       suppressed.push({ family, term: item.term, reason: item.reason });
     }
   }
-  return { matches, suppressed, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
+  // The reader normalizes the source text itself: lowercased text would look like one wrapped line.
+  const redFlags = findRedFlags(fullText);
+  // A keyword and the red-flag reader can find the same words; count them once.
+  matches.financialRisk.push(...redFlags.blocking.filter(
+    (phrase) => !matches.financialRisk.some((term) => phrase.includes(term.toLowerCase())),
+  ));
+  for (const term of redFlags.denied) suppressed.push({ family: 'financialRisk', term, reason: 'negated-risk' });
+  return { matches, suppressed, unclearRedFlags: redFlags.unclear, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
 }

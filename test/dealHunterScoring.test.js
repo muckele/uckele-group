@@ -74,7 +74,7 @@ test('scoring qualifies durable recurring field-service deals as high fit', () =
   assert.ok(scored.score >= 75, `expected high-fit score, got ${scored.score}`);
   assert.equal(scored.concerns.some((concern) => /No explicit recurring/i.test(concern)), false);
   assert.equal(scored.actionEligibility.highFit, true);
-  assert.equal(scored.scoringRuleVersion, 'deal-hunter-fit-v2');
+  assert.equal(scored.scoringRuleVersion, 'deal-hunter-fit-v3');
   assert.equal(scored.completenessPolicyVersion, 'deal-hunter-completeness-v1');
 });
 

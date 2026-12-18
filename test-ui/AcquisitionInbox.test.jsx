@@ -2884,6 +2884,9 @@ describe('Criteria-grouped Acquisition Inbox', () => {
   const mustHaves = (overrides = {}) => [
     { id: 'profit', outcome: 'pass', observed: 420000, limit: { min: 300000, max: 750000 } },
     { id: 'multiple', outcome: 'pass', observed: 3.2, limit: { max: 4 } },
+    { id: 'price', outcome: 'pass', observed: 1344000, limit: { max: 2000000 } },
+    { id: 'revenue', outcome: 'pass', observed: 1800000, limit: { min: 1000000, max: 5000000 } },
+    { id: 'age', outcome: 'pass', observed: 12, limit: { min: 5 } },
     { id: 'geography', outcome: 'pass', observed: 'Phoenix, AZ | AZ', targetStates: ['AZ', 'CA', 'NV'] },
     { id: 'industry', outcome: 'pass', observed: 'Desert HVAC' },
     { id: 'gates', outcome: 'pass', observed: 0 },
@@ -3045,7 +3048,15 @@ describe('Criteria-grouped Acquisition Inbox', () => {
     ['profit', { outcome: 'fail', observed: 250000, limit: { min: 275000, max: 600000 } }, 'Profit $250K (min $275K) · 3.2× ✓ · AZ ✓ · HVAC ✓'],
     ['profit', { outcome: 'fail', observed: 900000, limit: { min: 275000, max: 600000 } }, 'Profit $900K (max $600K) · 3.2× ✓ · AZ ✓ · HVAC ✓'],
     ['geography', { outcome: 'fail', observed: 'Austin | TX', targetStates: ['AZ', 'CA'] }, 'Profit $420K ✓ · 3.2× ✓ · Location TX (target: AZ, CA) · HVAC ✓'],
-  ])('renders the failed %s rule from the limits the server sent', async (id, entry, text) => {
+    ['profit', { outcome: 'fail', observed: 1300000, limit: { min: 350000, max: 1250000 } }, 'Profit $1.3M (max $1.25M) · 3.2× ✓ · AZ ✓ · HVAC ✓'],
+    ['price', { outcome: 'fail', observed: 2250000, limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Price $2.25M (max $2M) · AZ ✓ · HVAC ✓'],
+    ['price', { outcome: 'fail', observed: 2001000, limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Price $2.001M (max $2M) · AZ ✓ · HVAC ✓'],
+    ['revenue', { outcome: 'fail', observed: 700000, limit: { min: 1000000, max: 5000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Revenue $700K (min $1M) · AZ ✓ · HVAC ✓'],
+    ['revenue', { outcome: 'unknown', observed: null, limit: { min: 1000000, max: 5000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Revenue not disclosed · AZ ✓ · HVAC ✓'],
+    ['age', { outcome: 'fail', observed: 2, limit: { min: 5 } }, 'Profit $420K ✓ · 3.2× ✓ · 2 years in business (min 5) · AZ ✓ · HVAC ✓'],
+    ['age', { outcome: 'fail', observed: null, limit: { min: 5 } }, 'Profit $420K ✓ · 3.2× ✓ · Under 5 years in business · AZ ✓ · HVAC ✓'],
+    ['geography', { outcome: 'pass', observed: 'Austin | TX', ownerDecides: true }, 'Profit $420K ✓ · 3.2× ✓ · TX (outside your target states) · HVAC ✓'],
+  ])('renders the %s rule from the limits the server sent', async (id, entry, text) => {
     const row = criteriaRow({ opportunityId: 'rule', name: 'Rule Air', criteriaGroup: 'review',
       criteriaResult: { mustHaves: mustHaves({ [id]: entry }), failed: [id], unknown: [] } });
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ view: 'inbox', rows: [row],

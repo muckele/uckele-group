@@ -1,7 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { getConfig } from '../config.js';
 import { findCanonicalOpportunityMergeApprovalForException } from '../repairs/canonicalOpportunityMerge.js';
+import {
+  acquisitionLimits,
+  businessAgeYears,
+  businessIdentityText,
+  governingMultiple,
+  isSouthernCalifornia,
+  namesCustomerOfTrade,
+  namesSpecificTrade,
+  namesTargetIndustry,
+  onlyNamesCustomersOrTools,
+  ownershipConditionTerms,
+  targetStateCode,
+} from './acquisitionCriteria.js';
 import { matchDealNarrative } from './dealHunterSemanticMatcher.js';
+import { trustedTargetStates } from './targetStates.js';
 import { getStorage } from '../storage/index.js';
 import { sha256, signPayload, verifySignedPayload } from '../utils/security.js';
 import { createEventLoopSlicer, mapInSlices, runSteps, runStepsInSlices } from '../utils/eventLoopSlices.js';
@@ -86,6 +100,7 @@ const scoredSetAuthority = new WeakMap();
 const cimRequestScoreThreshold = 75;
 const highFitScoreThreshold = 75;
 const watchlistScoreThreshold = 60;
+const automaticFitScoreThreshold = 90;
 const cimRequestSentStatuses = ['sent', 'logged'];
 const cimRequestActiveStatuses = ['sent', 'logged', 'failed', 'ambiguous', 'follow_up_failed', 'follow_up_pending', 'follow_up_ambiguous'];
 const cimRequestTerminalStatuses = ['sent', 'logged', 'responded', 'delivery_issue', 'ambiguous', 'follow_up_failed', 'follow_up_pending', 'follow_up_ambiguous'];
@@ -114,7 +129,7 @@ const dealHunterCrmUserNotesHeading = 'User notes';
 const dealHunterCrmGeneratedStartMarker = 'Deal Hunter generated notes';
 const dealHunterCrmGeneratedEndMarker = 'End Deal Hunter generated notes';
 const dealHunterCrmImportPendingStaleMinutes = 30;
-const dealHunterScoringRuleVersion = 'deal-hunter-fit-v2';
+const dealHunterScoringRuleVersion = 'deal-hunter-fit-v3';
 const dealHunterCompletenessPolicyVersion = 'deal-hunter-completeness-v1';
 const dealOsParserVersion = 'deal-os-export-v2';
 const dealHunterManagedFields = [
@@ -126,9 +141,9 @@ const dealHunterManagedFields = [
 ];
 
 const profile = {
-  minAnnualProfit: 300000,
-  maxAnnualProfit: 750000,
-  targetStates: ['NY', 'CA', 'NJ', 'AZ', 'NV', 'CT'],
+  minAnnualProfit: acquisitionLimits.minimumAnnualProfit,
+  maxAnnualProfit: acquisitionLimits.maximumAnnualProfit,
+  targetStates: trustedTargetStates,
   preferredKeywords: [
     'recurring revenue',
     'recurring maintenance',
@@ -242,6 +257,8 @@ const profile = {
     'software',
     'app',
     'digital marketing',
+    'marketing agency',
+    'advertising agency',
     'seo',
     'web design',
     'staffing',
@@ -287,6 +304,42 @@ const profile = {
     'med spa',
     'medspa',
     'veterinary practice',
+  ],
+  // Practices and shops that are excluded businesses, but common customers of a trade: a cleaning
+  // company serving medical offices is a cleaning company. They count in the description only
+  // when the name and industry do not name a specific trade.
+  practiceAndShopKeywords: [
+    'coffee shop',
+    'coffee house',
+    'coffeehouse',
+    'bakery',
+    'law firm',
+    'law practice',
+    'law office',
+    'veterinary clinic',
+    'veterinary hospital',
+    'veterinarian',
+    'animal hospital',
+    'animal clinic',
+    'vet clinic',
+    'dental office',
+    'dental clinic',
+    'dental group',
+    'orthodont',
+    'endodont',
+    'periodont',
+    'oral surgery',
+    'medical clinic',
+    'medical office',
+    'walk-in clinic',
+    'health clinic',
+    'family practice',
+    'optometrist',
+    'pet store',
+    'pet shop',
+    'pet supplies',
+    'liquor store',
+    'convenience store',
   ],
   recessionProofKeywords: [
     'essential',
@@ -394,9 +447,6 @@ const profile = {
     'client accounts for',
   ],
   financialRiskKeywords: [
-    'declining revenue',
-    'revenue decline',
-    'sales decline',
     'negative trend',
     'project-based',
     'project based',
@@ -432,6 +482,92 @@ function normalizeText(value = '', maxLength = 5000) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLength);
+}
+
+const htmlEntities = Object.freeze({
+  nbsp: ' ', amp: '&', apos: "'", quot: '"', lt: '<', gt: '>', rsquo: "'", lsquo: "'", ldquo: '"',
+  rdquo: '"', ndash: '-', mdash: '-', hellip: '...', bull: '•', middot: '·', dollar: '$', percnt: '%',
+});
+const codePoint = (code, entity) => (code > 0 && code <= 0x10ffff ? String.fromCodePoint(code === 160 ? 32 : code) : entity);
+
+// Listing text keeps its line breaks, so a bullet list stays a list of separate statements.
+// HTML from listing pages becomes plain text: block tags end a line, other tags are dropped.
+const cellText = (html) => html.replace(/<[^<>]{0,200}>/g, ' ').replace(/\s+/g, ' ').trim();
+const tableYear = (text) => /^(?:fy\s?)?((?:19|20)\d{2})$/i.exec(text)?.[1] || '';
+
+/**
+ * A table of yearly figures as sentences, or null: "Year | Revenue | SDE" rows, or "Metric | 2022 |
+ * 2023" columns, become "Revenue $2.6M in 2022, SDE $700K in 2022."
+ */
+function yearTable(body) {
+  const rows = [...body.matchAll(/<tr\b[^<>]{0,200}>([\s\S]*?)<\/tr>/gi)]
+    .map((row) => [...row[1].matchAll(/<t[hd]\b[^<>]{0,200}>([\s\S]*?)<\/t[hd]>/gi)].map((cell) => cellText(cell[1])));
+  if (rows.length < 2 || rows[0].length < 2) return null;
+  const [header, ...rest] = rows;
+  const sentences = (pairs) => `\n${pairs.map((cells) => cells.join(', ')).join('.\n')}.\n`;
+  if (rest.every((row) => tableYear(row[0] || ''))) {
+    return sentences(rest.map((row) => row.slice(1).map((cell, at) => `${header[at + 1] || ''} ${cell} in ${tableYear(row[0])}`)));
+  }
+  if (header.slice(1).every((cell) => tableYear(cell))) {
+    return sentences(rest.map((row) => row.slice(1).map((cell, at) => `${row[0]} ${cell} in ${tableYear(header[at + 1] || '')}`)));
+  }
+  return null;
+}
+
+/** Each <table>…</table> of yearly figures as sentences (yearTable); found in one pass. */
+function convertYearTables(html) {
+  const lower = html.toLowerCase();
+  let result = '';
+  let from = 0;
+  for (;;) {
+    const open = lower.indexOf('<table', from);
+    if (open === -1) break;
+    const close = lower.indexOf('</table>', open);
+    if (close === -1) break;
+    const table = html.slice(open, close + 8);
+    result += html.slice(from, open) + (table.length <= 20_000 ? yearTable(table) ?? table : table);
+    from = close + 8;
+  }
+  return result + html.slice(from);
+}
+
+function normalizeMultilineText(value = '', maxLength = 5000) {
+  if (Array.isArray(value) || (value && typeof value === 'object')) return normalizeText(value, maxLength);
+  // The raw cell is capped too, so markup cannot make the patterns below slow.
+  return convertYearTables(String(value || '').slice(0, maxLength * 3))
+    // A table or definition row reads as "label: value".
+    .replace(/<\/(?:td|th|dt)>\s*<(?:td|th|dd)\b[^<>]{0,200}>/gi, ': ')
+    .replace(/<\/?(?:br|p|li|div|tr|h[1-6]|ul|ol|table|dt|dd)\b[^<>]{0,200}>/gi, '\n')
+    .replace(/<\/?[a-z][a-z0-9]*(?:\s[^<>]{0,200})?\/?>/gi, ' ')
+    .replace(/&#(\d{1,7});/g, (entity, code) => codePoint(Number(code), entity))
+    .replace(/&#x([0-9a-f]{1,6});/gi, (entity, code) => codePoint(Number.parseInt(code, 16), entity))
+    .replace(/&([a-z]+);/gi, (entity, name) => htmlEntities[name.toLowerCase()] ?? entity)
+    .replace(/\r\n?/g, '\n')
+    // A tab between a label and its value stays, for the reader: "Pending Litigation<tab>None".
+    .replace(/[^\S\n\t]+/g, ' ')
+    .replace(/ *\t[\t ]*/g, '\t')
+    .replace(/[ \t]?\n\s*/g, '\n')
+    .trim()
+    .slice(0, maxLength);
+}
+
+/** Years in business as a source wrote it: "21", "Founded 01/15/1999" (a year), "18 months". */
+function parseYearsEstablished(value, thisYear = new Date().getFullYear()) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const text = normalizeText(value, 100).toLowerCase().replace(/,/g, '');
+  // "3 years under current owner; established 1998": the founding year decides.
+  const founded = /\b(?:established|founded|est\.?|started|opened|incorporated|since)\s*(?:in\s+)?'?(1[7-9]\d{2}|20\d{2})(?!\d)/.exec(text);
+  const ownerSince = founded && /\b(?:owner|owners|ownership|owned|acquired|purchased|bought)\b[^;(),]{0,12}$/.test(text.slice(0, founded.index));
+  if (founded && !ownerSince && Number(founded[1]) <= thisYear) return Number(founded[1]);
+  // "30 (current owner since 2023)" is 30 years; "3/1/2023" is a date.
+  const leading = /^\s*(\d+(?:\.\d+)?)(?![\d/.-])/.exec(text);
+  if (leading && Number(leading[1]) <= 250 && !/^\s*\d+(?:\.\d+)?\s*(?:months?|mos?)\b/.test(text)) return Number(leading[1]);
+  const year = /(?:^|[^\d])(1[7-9]\d{2}|20\d{2})(?!\d)/.exec(text);
+  if (year && Number(year[1]) <= thisYear) return Number(year[1]);
+  const months = /(\d+(?:\.\d+)?)\s*(?:months?|mos?)\b/.exec(text);
+  if (months && !/\b(?:years?|yrs?)\b/.test(text)) return Number(months[1]) / 12;
+  const number = /-?\d+(?:\.\d+)?/.exec(text);
+  return number ? Number(number[0]) : null;
 }
 
 function normalizeEmail(value = '') {
@@ -731,13 +867,13 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const state = normalizeText(getField(rawRow, ['State', 'Province']), 40).toUpperCase();
   const country = normalizeText(getField(rawRow, ['Country']), 40);
   const industry = normalizeText(getField(rawRow, ['Industry', 'Industries', 'Category', 'Business Type', 'Sector']), 500);
-  const description = normalizeText(getField(rawRow, ['Description', 'Summary', 'Listing Description', 'Business Description', 'Notes']), 5000);
+  const description = normalizeMultilineText(getField(rawRow, ['Description', 'Summary', 'Listing Description', 'Business Description', 'Notes']), 20000);
   const annualProfit = parseNumber(getField(rawRow, ['Annual Profit', 'Cash Flow', 'SDE', 'EBITDA', 'TTM EBITDA', 'Earnings', 'Profit']));
   const annualRevenue = parseNumber(getField(rawRow, ['Annual Revenue', 'Revenue', 'TTM Revenue', 'Sales', 'Gross Revenue']));
   const askingPrice = parseNumber(getField(rawRow, ['Asking Price', 'Price', 'Purchase Price', 'List Price']));
   const profitMultiple = parseNumber(getField(rawRow, ['Profit Multiple', 'SDE Multiple', 'EBITDA Multiple', 'Multiple']));
   const netMargin = parseNumber(getField(rawRow, ['Net Margin', 'Profit Margin', 'EBITDA Margin', 'SDE Margin', 'Margin %', 'Margin']));
-  const yearsEstablished = parseNumber(getField(rawRow, ['Years Established', 'Years In Business', 'Business Age', 'Age']));
+  const yearsEstablished = parseYearsEstablished(getField(rawRow, ['Years Established', 'Years In Business', 'Business Age', 'Age']));
   const remoteFlag = normalizeText(getField(rawRow, ['Remote/Relocatable/Absentee-Run', 'Remote', 'Relocatable', 'Absentee', 'Absentee Run']), 100);
   const franchiseFlag = normalizeText(getField(rawRow, ['Franchise', 'Is Franchise', 'Include Franchises']), 100);
   const fiveYearsFlag = normalizeText(getField(rawRow, ['5+ Years In Business', '5+ Years', 'Five Years In Business']), 100);
@@ -766,7 +902,9 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const preferredBrokerContact = brokerContacts[0] || null;
   const brokerEmail = sourceBrokerEmail || preferredBrokerContact?.email || '';
   const brokerName = sourceBrokerName || preferredBrokerContact?.name || '';
-  const fullText = normalizeText([name, industry, description, city, county, state, remoteFlag, franchiseFlag].join(' '), 9000);
+  // One field per line: a name such as "Owner Not Involved" never runs into the description.
+  const fullText = normalizeMultilineText([name, industry, description, city, county, state, remoteFlag, franchiseFlag]
+    .filter(Boolean).join('\n'), 24000);
 
   return {
     id,
@@ -813,8 +951,14 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   };
 }
 
+// "Yes", and also "Yes - resale" or "Y (resale)".
 function isYes(value = '') {
-  return /^(yes|true|y|1)$/i.test(normalizeText(value, 40));
+  // "Yes - resale" and "1" are yes; "1 location" is not.
+  return /^(?:(?:yes|true|y)\b|1$)/i.test(normalizeText(value, 40));
+}
+
+function isNo(value = '') {
+  return /^(no|false|n|0)$/i.test(normalizeText(value, 40));
 }
 
 function buildQuestions(deal, matches, concerns) {
@@ -870,6 +1014,65 @@ function applyScoreCaps(score, caps, concerns) {
   return cappedScore;
 }
 
+// Excluded-category words in a listing, split by what they say about it. A listing whose name
+// or industry names a specific trade is judged by that: an HVAC company that serves restaurants
+// is an HVAC company. Other listings ("Healthcare Services") are excluded by a word anywhere in
+// their text, unless each mention reads as a customer or a tool. Listings let through this way
+// are held back from automatic outreach.
+// A place name is not a category: "Diamond Bar" is a city, not a bar.
+function withoutPlaces(text, deal) {
+  let result = String(text || '');
+  for (const place of [deal.city, deal.county]) {
+    const value = normalizeText(place, 120);
+    if (value) result = result.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' ');
+  }
+  return result;
+}
+
+function categoryText(deal) {
+  return withoutPlaces(deal.fullText, deal);
+}
+
+const franchiseWord = /(^|[^a-z])franchis(?:e|ed|ee|ees|es|ing|or)([^a-z]|$)/i;
+const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise|never (?:been )?a franchise|formerly a franchise|former franchise(?:e)?|no longer a franchise|left the franchise|independent(?:ly)? (?:owned|operated))([^a-z]|$)/i;
+// The business itself is a franchise: read before the denials, since a franchise resale often adds
+// the "independently owned and operated" disclaimer. A franchise the business serves is only a mention.
+const franchiseStated = /(^|[^a-z])(?:franchise resale|resale of an? (?:existing )?franchise|(?:business|company) is an? (?:[a-z-]+ )?franchise|this is an? (?:[a-z-]+ )?franchise|operates? as an? (?:[a-z-]+ )?franchise|royalt(?:y|ies)(?: fees?)? (?:paid )?to (?:the )?franchisor)(?![a-z])(?! (?:consult|develop|law|attorney|marketing|broker|sales|services))/i;
+
+/** 'named' when the flag, the name and industry or a plain statement say franchise; 'mentioned' otherwise. */
+function franchiseEvidence(deal) {
+  const identity = businessIdentityText(deal);
+  if (isYes(deal.franchiseFlag) || (franchiseWord.test(identity) && !notFranchise.test(identity))) return 'named';
+  const text = categoryText(deal);
+  if (franchiseStated.test(text)) return 'named';
+  return franchiseWord.test(text) && !notFranchise.test(text) ? 'mentioned' : '';
+}
+
+// A store or boutique in the name or industry is retail.
+const retailIdentityPattern = /(^|[^a-z])(store|stores|storefront|boutique)([^a-z]|$)/i;
+
+function excludedCategoryMatches(deal) {
+  const identity = withoutPlaces(businessIdentityText(deal), deal);
+  const retail = retailIdentityPattern.exec(identity)?.[2]?.toLowerCase();
+  const trade = namesSpecificTrade(deal);
+  const named = [...containsAny(identity, [...profile.excludedKeywords, ...profile.practiceAndShopKeywords]),
+    ...(retail ? [retail] : [])];
+  const everywhere = [...new Set([
+    ...containsAny(categoryText(deal), trade ? profile.excludedKeywords : [...profile.excludedKeywords, ...profile.practiceAndShopKeywords]),
+    ...named,
+  ])];
+  // "Restaurant Hood Cleaning" names who a cleaning business serves.
+  const servedByTrade = trade && named.every((term) => namesCustomerOfTrade(identity, term));
+  if (everywhere.length === 0
+    || (named.length > 0 && !servedByTrade)
+    || containsAny(deal.fullText, ownershipConditionTerms).length > 0) {
+    return { excluded: everywhere, mentioned: [] };
+  }
+  const aboutOthers = trade || (namesTargetIndustry(identity)
+    && everywhere.every((term) => onlyNamesCustomersOrTools(deal.description, term)));
+  return aboutOthers ? { excluded: [], mentioned: everywhere } : { excluded: everywhere, mentioned: [] };
+}
+
 function dealFieldPresent(value) {
   return value !== null && value !== undefined && (typeof value !== 'string' || value.trim() !== '');
 }
@@ -907,11 +1110,12 @@ export function scoreDeal(deal, ledger = null) {
   // directly as an array callback cannot corrupt scoring.
   const record = ledger && typeof ledger.baseline === 'function' ? ledger : null;
   const completeness = dealCompleteness(deal);
+  const category = excludedCategoryMatches(deal);
   const matches = {
     // Category gates keep raw substring matching. Suppressing a gate would
     // admit a disqualified listing, which is the expensive error; a false gate
     // is merely reviewable.
-    excluded: containsAny(deal.fullText, profile.excludedKeywords),
+    excluded: category.excluded,
     // Every other family is matched semantically: a term still matches wherever
     // it matched before unless a documented rule suppresses that occurrence.
     ...semantic.matches,
@@ -928,7 +1132,26 @@ export function scoreDeal(deal, ledger = null) {
     record?.gate('gate.excluded-category', `Excluded category match: ${matches.excluded.slice(0, 4).join(', ')}`, { field: 'fullText', terms: matches.excluded });
   }
 
-  if (isYes(deal.franchiseFlag)) {
+  if (category.mentioned.length > 0) {
+    const reason = `Mentions ${category.mentioned.slice(0, 4).join(', ')}; confirm these are customers or tools, not the business itself.`;
+    record?.absent('excluded-mention.present', { field: 'fullText', terms: category.mentioned });
+    addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'excluded-mention.present');
+  }
+
+  if (semantic.unclearRedFlags.length > 0) {
+    const reason = `Possible problem to check: ${semantic.unclearRedFlags.slice(0, 3).join('; ')}.`;
+    record?.absent('red-flag-mention.present', { field: 'fullText', terms: semantic.unclearRedFlags });
+    addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'red-flag-mention.present');
+  }
+
+  const franchise = franchiseEvidence(deal);
+  if (franchise === 'mentioned') {
+    const reason = 'Mentions a franchise; confirm the business is not one.';
+    record?.absent('franchise-mention.present', { field: 'fullText' });
+    addScoreCap(scoreCaps, automaticFitScoreThreshold - 1, reason, 'franchise-mention.present');
+  }
+
+  if (franchise === 'named') {
     removeReasons.push('Franchise listing, which is outside the current acquisition strategy.');
     record?.gate('gate.franchise', 'Franchise listing, which is outside the current acquisition strategy.', { field: 'franchiseFlag', value: deal.franchiseFlag });
   }
@@ -937,25 +1160,20 @@ export function scoreDeal(deal, ledger = null) {
     if (deal.annualProfit >= profile.minAnnualProfit && deal.annualProfit <= profile.maxAnnualProfit) {
       score += 18;
       record?.adjust('profit.in-band', 18, { field: 'annualProfit', value: deal.annualProfit });
-      strengths.push('Annual profit is inside the target $300k-$750k range.');
+      strengths.push('Annual profit is inside the target $350K-$1.25M range.');
     } else if (deal.annualProfit >= 200000 && deal.annualProfit < profile.minAnnualProfit) {
       score += 2;
       record?.adjust('profit.below-floor', 2, { field: 'annualProfit', value: deal.annualProfit });
-      concerns.push('Profit is below the target floor; review only if recurring revenue and management depth are unusually strong.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is below the $350K target floor.', 'profit.below-floor');
     } else if (deal.annualProfit < 200000) {
       score -= 22;
       record?.adjust('profit.well-below', -22, { field: 'annualProfit', value: deal.annualProfit });
       addScoreCap(scoreCaps, 52, 'Profit is well below the current acquisition target and should not qualify as a high-fit deal.', 'profit.well-below');
       concerns.push('Profit is well below the current acquisition target.');
-    } else if (deal.annualProfit > 1000000) {
+    } else {
       score -= 12;
       record?.adjust('profit.far-above-band', -12, { field: 'annualProfit', value: deal.annualProfit });
-      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is materially above the target band and likely requires a different capital structure.', 'profit.far-above-band');
-      concerns.push('Profit is materially above the current target band and likely needs a larger equity check.');
-    } else {
-      score -= 4;
-      record?.adjust('profit.above-band', -4, { field: 'annualProfit', value: deal.annualProfit });
-      concerns.push('Profit is above the current target band and may require a larger equity check.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is above the $1.25M target maximum.', 'profit.far-above-band');
     }
   } else {
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Annual profit is missing, so the listing cannot qualify as high fit yet.', 'profit.missing');
@@ -963,23 +1181,39 @@ export function scoreDeal(deal, ledger = null) {
     concerns.push('Annual profit is missing.');
   }
 
-  if (deal.yearsEstablished !== null) {
-    if (deal.yearsEstablished >= 5) {
+  if (deal.annualRevenue) {
+    const below = deal.annualRevenue < acquisitionLimits.minimumAnnualRevenue;
+    if (below || deal.annualRevenue > acquisitionLimits.maximumAnnualRevenue) {
+      const ruleId = below ? 'revenue.below-band' : 'revenue.above-band';
+      score -= 4;
+      record?.adjust(ruleId, -4, { field: 'annualRevenue', value: deal.annualRevenue });
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, `Annual revenue is ${below ? 'below' : 'above'} the $1M-$5M target range.`, ruleId);
+    }
+  }
+
+  const businessAge = businessAgeYears(deal.yearsEstablished);
+  if (businessAge !== null) {
+    if (businessAge >= acquisitionLimits.minimumYearsEstablished) {
       score += 6;
       record?.adjust('age.established', 6, { field: 'yearsEstablished', value: deal.yearsEstablished });
       strengths.push('Business age clears the 5+ year preference.');
     } else {
       score -= 8;
       record?.adjust('age.young', -8, { field: 'yearsEstablished', value: deal.yearsEstablished });
-      concerns.push('Business appears younger than the 5+ year preference.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
     }
   } else if (isYes(deal.fiveYearsFlag)) {
     score += 5;
     record?.adjust('age.flagged', 5, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
     strengths.push('Source marks this as 5+ years in business.');
+  } else if (isNo(deal.fiveYearsFlag)) {
+    score -= 8;
+    record?.adjust('age.young', -8, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
+    addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
   }
 
-  if (deal.profitMultiple !== null) {
+  const multiple = governingMultiple(deal);
+  if (multiple?.stated) {
     if (deal.profitMultiple > 0 && deal.profitMultiple <= 3.25) {
       score += 12;
       record?.adjust('multiple.financeable', 12, { field: 'profitMultiple', value: deal.profitMultiple });
@@ -991,16 +1225,15 @@ export function scoreDeal(deal, ledger = null) {
     } else if (deal.profitMultiple > 4 && deal.profitMultiple <= 5) {
       score -= 8;
       record?.adjust('multiple.above-preferred', -8, { field: 'profitMultiple', value: deal.profitMultiple });
-      addScoreCap(scoreCaps, 82, 'Profit multiple is above the preferred range; require strong financing and growth evidence.', 'multiple.above-preferred');
-      concerns.push('Profit multiple is above the preferred range for the current buying strategy.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit multiple is above the 4x maximum.', 'multiple.above-preferred');
     } else if (deal.profitMultiple > 5) {
       score -= 16;
       record?.adjust('multiple.too-high', -16, { field: 'profitMultiple', value: deal.profitMultiple });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit multiple is too high for a high-fit rating without exceptional structure.', 'multiple.too-high');
       concerns.push('Profit multiple is high for the current buying strategy.');
     }
-  } else if (deal.askingPrice && deal.annualProfit) {
-    const impliedMultiple = deal.askingPrice / deal.annualProfit;
+  } else if (multiple) {
+    const impliedMultiple = multiple.value;
 
     if (impliedMultiple <= 3.25) {
       score += 10;
@@ -1013,8 +1246,7 @@ export function scoreDeal(deal, ledger = null) {
     } else if (impliedMultiple <= 5) {
       score -= 8;
       record?.adjust('implied-multiple.above-preferred', -8, { field: 'impliedMultiple', value: impliedMultiple });
-      addScoreCap(scoreCaps, 82, 'Implied multiple is above the preferred range; require stronger diligence before advancing.', 'implied-multiple.above-preferred');
-      concerns.push('Implied asking-price-to-profit multiple is above the preferred range.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Implied asking-price-to-profit multiple is above the 4x maximum.', 'implied-multiple.above-preferred');
     } else if (impliedMultiple > 5) {
       score -= 16;
       record?.adjust('implied-multiple.too-high', -16, { field: 'impliedMultiple', value: impliedMultiple });
@@ -1024,15 +1256,14 @@ export function scoreDeal(deal, ledger = null) {
   }
 
   if (deal.askingPrice) {
-    if (deal.askingPrice >= 500000 && deal.askingPrice <= 1500000) {
+    if (deal.askingPrice >= 500000 && deal.askingPrice <= acquisitionLimits.maximumAskingPrice) {
       score += 7;
       record?.adjust('asking.in-band', 7, { field: 'askingPrice', value: deal.askingPrice });
       strengths.push('Asking price is within a plausible range for ROBS cash plus SBA, seller note, or investors.');
-    } else if (deal.askingPrice > 2000000) {
+    } else if (deal.askingPrice > acquisitionLimits.maximumAskingPrice) {
       score -= 14;
       record?.adjust('asking.too-large', -14, { field: 'askingPrice', value: deal.askingPrice });
-      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Asking price likely requires outside equity or unusually favorable seller financing.', 'asking.too-large');
-      concerns.push('Asking price likely needs outside equity or unusually favorable seller financing.');
+      addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Asking price is above the $2M maximum.', 'asking.too-large');
     } else if (deal.askingPrice < 250000) {
       score -= 5;
       record?.adjust('asking.too-small', -5, { field: 'askingPrice', value: deal.askingPrice });
@@ -1134,10 +1365,15 @@ export function scoreDeal(deal, ledger = null) {
     addScoreCap(scoreCaps, 72, `Financial quality risk language found: ${nonCapexFinancialRisks.slice(0, 3).join(', ')}.`, 'financial-risk.present');
   }
 
-  if (deal.state && profile.targetStates.includes(deal.state)) {
+  const stateCode = targetStateCode(deal.state);
+  if (isSouthernCalifornia(deal)) {
+    score += 6;
+    record?.adjust('geography.southern-california', 6, { field: 'location', value: deal.location || deal.city || deal.county });
+    strengths.push('Located in Southern California.');
+  } else if (stateCode) {
     score += 3;
-    record?.adjust('geography.target-state', 3, { field: 'state', value: deal.state });
-    strengths.push(`Located in target state ${deal.state}.`);
+    record?.adjust('geography.target-state', 3, { field: 'state', value: stateCode });
+    strengths.push(`Located in target state ${stateCode}.`);
   } else if (/yes/i.test(deal.remoteFlag)) {
     score += 3;
     record?.adjust('geography.remote', 3, { field: 'remoteFlag', value: deal.remoteFlag });
@@ -1308,7 +1544,7 @@ function* parseCsvRowsSteps(csvText = '') {
       throw new Error(`CSV line ${rowLines[recordIndex + 1]} has more populated fields than the header. Check delimiters and export again.`);
     }
     records.push(headers.reduce((record, header, index) => {
-      record[header] = normalizeText(values[index] || '', 5000);
+      record[header] = normalizeMultilineText(values[index] || '', 20000);
       return record;
     }, Object.create(null)));
     yield;
@@ -1521,7 +1757,7 @@ function* extractWorksheetListingUrlsSteps(worksheetXml = '', relationshipsXml =
     if (dataIndex === undefined) continue;
     const rawRow = rowCells.reduce((record, cell) => {
       const headerName = headersByColumn.get(worksheetColumn(cell.ref));
-      if (headerName) record[headerName] = normalizeText(cell.value, 5000);
+      if (headerName) record[headerName] = normalizeMultilineText(cell.value, 20000);
       return record;
     }, Object.create(null));
     const name = normalizeComparableText(getField(rawRow, ['Name', 'Business Name', 'Company', 'Title', 'Listing Title']));
@@ -1884,7 +2120,7 @@ function extractDealOsWorksheetRows(worksheetXml = '', relationshipsXml = '', sh
       if (!header) return record;
       const formulaUrl = normalizeUrl(extractHyperlinkFormulaTarget(cell.formula));
       const relationshipUrl = relationshipHyperlinks.get(cell.ref) || '';
-      record[header] = normalizeText(relationshipUrl || formulaUrl || cell.value, 5000);
+      record[header] = normalizeMultilineText(relationshipUrl || formulaUrl || cell.value, 20000);
       return record;
     }, Object.create(null)))
     .filter((row) => Object.values(row).some((value) => normalizeText(value) !== ''));

@@ -55,35 +55,38 @@ test('PostgreSQL inbox places 75+ rows into criteria areas on fresh and upgraded
   const currentSchema = fs.readFileSync(path.join(root, 'supabase/schema.sql'), 'utf8');
   const previousSchema = execFileSync('git', ['show', `${schemaBeforeBestFirst}:supabase/schema.sql`],
     { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  const migration = fs.readFileSync(path.join(root,
-    'supabase/migrations/20261102120000_best_first_deal_list.sql'), 'utf8');
+  // Every migration from the best-first list on, as an upgraded database would run them.
+  const migrationDirectory = path.join(root, 'supabase/migrations');
+  const migrations = fs.readdirSync(migrationDirectory).sort()
+    .filter((name) => name >= '20261102120000_best_first_deal_list.sql')
+    .map((name) => fs.readFileSync(path.join(migrationDirectory, name), 'utf8'));
   psql(container, 'criteria_fresh', currentSchema);
   psql(container, 'criteria_upgrade', previousSchema);
-  psql(container, 'criteria_upgrade', migration);
-  psql(container, 'criteria_upgrade', migration); // forward-only and re-runnable
+  for (const migration of migrations) psql(container, 'criteria_upgrade', migration);
+  psql(container, 'criteria_upgrade', migrations.at(-1)); // re-runnable
   for (const database of ['criteria_fresh', 'criteria_upgrade']) {
     // Criteria areas: placement, exclusions, ordering, paging, and runner-owned blockers.
     const cases = [
-      ['auto', 90, 'auto', 'uckele-criteria-v1', null, true],
-      ['blocked', 91, 'auto', 'uckele-criteria-v1', 'generic_mailbox', true],
+      ['auto', 90, 'auto', 'uckele-criteria-v2', null, true],
+      ['blocked', 91, 'auto', 'uckele-criteria-v2', 'generic_mailbox', true],
       ['stale', 92, 'auto', 'uckele-criteria-v0', null, true],
       ['unscored', 93, null, null, null, true],
-      ['review-hi', 88, 'review', 'uckele-criteria-v1', null, true],
-      ['review-lo', 80, 'review', 'uckele-criteria-v1', null, true],
-      ['info', 85, 'needs-info', 'uckele-criteria-v1', null, true],
-      ['miss', 86, 'near-miss', 'uckele-criteria-v1', null, true],
-      ['below', 70, 'below-review', 'uckele-criteria-v1', null, true],
+      ['review-hi', 88, 'review', 'uckele-criteria-v2', null, true],
+      ['review-lo', 80, 'review', 'uckele-criteria-v2', null, true],
+      ['info', 85, 'needs-info', 'uckele-criteria-v2', null, true],
+      ['miss', 86, 'near-miss', 'uckele-criteria-v2', null, true],
+      ['below', 70, 'below-review', 'uckele-criteria-v2', null, true],
       ['stale-low', 70, 'review', 'uckele-criteria-v0', null, true],
-      ['removed', 95, 'review', 'uckele-criteria-v1', null, true],
-      ['dismissed', 96, 'review', 'uckele-criteria-v1', null, true],
-      ['ineligible', 97, 'review', 'uckele-criteria-v1', null, false],
+      ['removed', 95, 'review', 'uckele-criteria-v2', null, true],
+      ['dismissed', 96, 'review', 'uckele-criteria-v2', null, true],
+      ['ineligible', 97, 'review', 'uckele-criteria-v2', null, false],
       // Decided deals (latest owner decision watch or pursue, any policy) sit in no criteria area.
-      ['watched', 94, 'auto', 'uckele-criteria-v1', null, true],
-      ['pursued', 89, 'review', 'uckele-criteria-v1', null, true],
-      ['auto-pursued', 95, 'auto', 'uckele-criteria-v1', null, true],
+      ['watched', 94, 'auto', 'uckele-criteria-v2', null, true],
+      ['pursued', 89, 'review', 'uckele-criteria-v2', null, true],
+      ['auto-pursued', 95, 'auto', 'uckele-criteria-v2', null, true],
       // Enough extra review rows that your-review spans more than one page.
       ...Array.from({ length: 8 }, (_, index) => [`fill-${index}`, 76, 'review',
-        'uckele-criteria-v1', null, true]),
+        'uckele-criteria-v2', null, true]),
     ];
     const criteriaId = (name) => `crit-${name}-${database}`;
     for (const [name, fit, group, version, blocker, eligible] of cases) {
@@ -138,7 +141,7 @@ test('PostgreSQL inbox places 75+ rows into criteria areas on fresh and upgraded
     assert.ok(defaultInbox.areas.find((area) => area.id === 'your-review').rows.length <= 10);
     const criteriaRow = areaRows('auto-pursue').rows[0];
     assert.equal(criteriaRow.criteria_group, 'auto');
-    assert.equal(criteriaRow.criteria_profile_version, 'uckele-criteria-v1');
+    assert.equal(criteriaRow.criteria_profile_version, 'uckele-criteria-v2');
     assert.ok('auto_pursue_blocker' in criteriaRow && 'criteria_result' in criteriaRow);
     // The automatic-Pursue staleness check reads these from the same inbox row.
     for (const key of ['scored_at', 'last_material_change_at', 'material_revision', 'name', 'state',
@@ -177,7 +180,7 @@ test('PostgreSQL inbox places 75+ rows into criteria areas on fresh and upgraded
         'fit_score', 91, 'confidence', 'high', 'score_fingerprint', 'criteria-auto-rescored',
         'engine_version', 'test', 'rules_version', 'test', 'profile_version', 'test',
         'completeness_policy_version', 'test', 'criteria_group', 'auto',
-        'criteria_profile_version', 'uckele-criteria-v1'), '[]'::jsonb);`);
+        'criteria_profile_version', 'uckele-criteria-v2'), '[]'::jsonb);`);
     assert.deepEqual(JSON.parse(psql(container, database, `select to_jsonb(scores) - 'summary'
       from public.deal_hunter_opportunity_scores as scores
       where opportunity_id = '${criteriaId('auto')}';`)).auto_pursue_blocker, 'generic_mailbox');

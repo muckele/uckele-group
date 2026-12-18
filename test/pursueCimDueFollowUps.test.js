@@ -295,7 +295,7 @@ test('payload threads to the initial Message-ID', async (t) => {
   assert.deepEqual(payload.tags, [
     `cim_conversation_id=${ids.conversationId}`,
     `cim_touch_id=${candidate.touch_id}`,
-    'cim_template=pursue-cim-follow-up-v3',
+    'cim_template=pursue-cim-follow-up-v4',
     `cim_wording=${pursueCimWordingDigest(SENDER_SETTINGS, fixtureSignature())}`,
     `cim_in_reply_to=${initialMessageId}`,
   ]);
