@@ -49,6 +49,8 @@ import {
   validateGmailReplyMessage, validateGmailReplyMessageLookup, validateGmailSentIdentityLookup,
   validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
+  brokerAddressTagPattern, brokerPriorEmails, groupBrokerContacts, SENT_COMMUNICATION_STATES,
+  validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_CIM_DOCUMENT_TYPES,
@@ -11832,6 +11834,57 @@ ${cimCapacityConsumeTriggerSql}
           SELECT DISTINCT conversation_id FROM deal_hunter_gmail_reply_messages WHERE applied = 0
           ORDER BY conversation_id
         `).all().map((row) => row.conversation_id);
+      },
+
+      /**
+       * What was sent to each broker address and heard back, across every listing
+       * (groupBrokerContacts). One address, or every one the app has a conversation with.
+       */
+      async listPursueBrokerContacts(command = {}) {
+        const { recipientAddress } = validateBrokerContactLookup(command);
+        return database.transaction(() => {
+          // The address itself, or any +tag form of it (normalizeBrokerAddress).
+          const scope = recipientAddress === null ? ''
+            : ` WHERE (lower(trim(v.recipient_address)) = @address
+              OR lower(trim(v.recipient_address)) LIKE @tagged ESCAPE '\\')`;
+          const parameters = recipientAddress === null ? {} : { address: recipientAddress,
+            tagged: brokerAddressTagPattern(recipientAddress) ?? recipientAddress,
+            domain: recipientAddress.slice(recipientAddress.lastIndexOf('@')) };
+          const read = (sql) => database.prepare(sql).all(parameters);
+          return groupBrokerContacts({
+            conversations: read(`SELECT v.id, v.recipient_address, v.gmail_thread_id, v.state
+              FROM deal_hunter_broker_conversations v${scope}`),
+            campaigns: read(`SELECT c.id, c.conversation_id, c.opportunity_id, c.state,
+                c.terminal_revision, c.row_version, c.created_at,
+                e.created_at AS enrollment_created_at
+              FROM deal_hunter_cim_campaigns c
+              JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
+              LEFT JOIN deal_hunter_pursuit_enrollments e ON e.id = c.enrollment_id${scope}`),
+            transmissions: read(`SELECT tr.id, tr.conversation_id, tr.state, tr.created_at,
+                tr.provider_seam_entered_at, tr.provider_invocation_authorized_at
+              FROM deal_hunter_cim_transmissions tr
+              JOIN deal_hunter_broker_conversations v ON v.id = tr.conversation_id${scope}`),
+            // Broker answers are few; the grouping matches them by conversation and by sender.
+            replies: database.prepare(`SELECT * FROM deal_hunter_gmail_reply_messages
+              WHERE classification IN ('reply', 'stop')`).all(),
+            // Emails sent another way (Stage 1 CIM requests, CRM email): the grouping keeps the
+            // ones to an address it knows and decides which count as sent.
+            priorEmails: brokerPriorEmails({
+              cimRequests: read(`SELECT recipient_email, created_at, first_requested_at,
+                  first_provider_accepted_at, provider_message_id
+                FROM deal_hunter_cim_requests
+                WHERE (first_provider_accepted_at IS NOT NULL OR provider_message_id IS NOT NULL)${
+  recipientAddress === null ? '' : ` AND (lower(trim(recipient_email)) = @address
+                  OR lower(trim(recipient_email)) LIKE @tagged ESCAPE '\\')`}`),
+              communications: read(`SELECT direction, channel, delivery_state, to_addresses, occurred_at
+                FROM crm_communications
+                WHERE direction = 'outbound' AND channel = 'email'
+                  AND delivery_state IN (${SENT_COMMUNICATION_STATES.map((state) => `'${state}'`).join(', ')})${
+  recipientAddress === null ? '' : ' AND instr(lower(to_addresses), @domain) > 0'}`),
+            }),
+            address: recipientAddress,
+          });
+        })();
       },
 
       async getPursuitStageEventByIdempotencyKey(key) {

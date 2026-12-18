@@ -47,9 +47,10 @@ test('mailer-daemon or a delivery-status report is a bounce', () => {
     contentType: 'multipart/report; report-type="delivery-status"; boundary="b1"' } })), 'bounce');
   assert.equal(classify(message({ headers: { from: 'postmaster@example.test',
     contentType: 'Multipart/Report; Report-Type=Delivery-Status' } })), 'bounce');
-  // A disposition (read receipt) report is not a bounce.
+  // A disposition (read receipt) report is not a bounce; nor is it a reply (it is read as an
+  // automatic reply).
   assert.equal(classify(message({ headers: { from: 'postmaster@example.test',
-    contentType: 'multipart/report; report-type=disposition-notification' } })), 'reply');
+    contentType: 'multipart/report; report-type=disposition-notification' } })), 'auto-reply');
   // A bounce outranks auto-reply headers.
   assert.equal(classify(message({ headers: { from: 'mailer-daemon@example.test',
     autoSubmitted: 'auto-replied' } })), 'bounce');
@@ -71,6 +72,89 @@ test('each auto-reply header marks an auto-reply', () => {
   for (const headers of [{ autoSubmitted: 'no' }, { autoSubmitted: ' No ' },
     { precedence: 'list' }, { autoSubmitted: '' }]) {
     assert.equal(classify(message({ headers })), 'reply', JSON.stringify(headers));
+  }
+});
+
+test('an automatic email from a broker\'s own address is their reply; only an out-of-office is not', () => {
+  // The broker's system sends an NDA, or their newsletter goes out marked as bulk mail: the broker
+  // wrote. It is never read as an opt-out, whatever its footer says.
+  for (const headers of [{ autoSubmitted: 'auto-generated' }, { autoSubmitted: 'auto-notified' },
+    { precedence: 'bulk' }, { precedence: 'Junk' }]) {
+    assert.equal(classify(message({ headers, bodyPrefix: 'Sign here. To unsubscribe, click below.' }),
+      { fromBroker: true }), 'reply', JSON.stringify(headers));
+  }
+  // An out-of-office or vacation reply is not.
+  for (const headers of [{ autoSubmitted: 'auto-replied' }, { autoSubmitted: 'Auto-Replied; vacation' },
+    { xAutoreply: 'yes' }, { xAutorespond: 'Out of office' }, { precedence: 'auto_reply' }]) {
+    assert.equal(classify(message({ headers }), { fromBroker: true }), 'auto-reply', JSON.stringify(headers));
+  }
+  // Nor is a delivery failure, from the broker's address or not.
+  assert.equal(classify(message({ headers: { contentType: 'multipart/report; report-type=delivery-status',
+    autoSubmitted: 'auto-generated' } }), { fromBroker: true }), 'bounce');
+});
+
+test('out-of-office replies and read receipts are never a broker\'s reply', () => {
+  const outOfOffice = [
+    // Marks that alone mean an automatic reply.
+    { autoSubmitted: 'Auto-Replied; vacation' },
+    { xAutoreply: 'yes' },
+    { xAutorespond: 'Out of office' },
+    { precedence: 'auto_reply' },
+    { contentType: 'multipart/report; report-type=disposition-notification; boundary="b"' },
+    // An out-of-office or read-receipt subject on mail stamped Auto-Submitted.
+    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' },
+    { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated', xAutoResponseSuppress: 'All',
+      xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    { subject: 'AutoReply: Acme Plumbing', autoSubmitted: 'auto-generated' },
+    { subject: 'Out of Office: back Monday', autoSubmitted: 'auto-generated' },
+    { subject: 'OOO until 11/4', autoSubmitted: 'auto-notified' },
+    { subject: 'Read: Acme Plumbing', autoSubmitted: 'auto-generated' },
+    { subject: 'Away: Acme Plumbing', autoSubmitted: 'auto-generated', xMsExchangeAutoResponse: 'true' },
+  ];
+  for (const headers of outOfOffice) {
+    for (const fromBroker of [true, false]) {
+      assert.equal(classify(message({ headers, bodyPrefix: 'Please stop by later.' }), { fromBroker }),
+        'auto-reply', JSON.stringify({ headers, fromBroker }));
+    }
+  }
+});
+
+test('a subject or an Outlook header alone never hides a reply a person may have typed', () => {
+  for (const headers of [
+    // An out-of-office or read-receipt subject with no automatic marker.
+    { subject: 'OOO until Monday' },
+    { subject: 'Automatic reply: Acme Plumbing' },
+    { subject: 'Read: Acme Plumbing', autoSubmitted: 'no' },
+    // Outlook's and Exchange's automatic markers, without an out-of-office subject.
+    { subject: 'Re: Acme Plumbing', xAutoResponseSuppress: 'All' },
+    { subject: 'NDA attached', xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    // Exchange's AutoResponse* family includes AutoResponseSuppress, which a typed reply may carry.
+    { subject: 'Re: Acme Plumbing', xMsExchangeAutoResponse: 'All' },
+    // Without the Auto-Submitted stamp, no other mark makes an out-of-office subject an auto-reply.
+    { subject: 'Out of office Friday - CIM attached', xMsExchangeInboxRulesLoop: 'broker@example.test' },
+    { subject: 'AutoReply: Acme Plumbing', xAutoResponseSuppress: 'All' },
+    { subject: 'Away: Acme Plumbing', xMsExchangeAutoResponse: 'true' },
+  ]) {
+    for (const fromBroker of [true, false]) {
+      assert.equal(classify(message({ headers }), { fromBroker }), 'reply', JSON.stringify({ headers, fromBroker }));
+    }
+  }
+  // Automatic mail from the broker's own address is their reply; from anyone else it is not.
+  const inboxRule = { subject: 'Thanks for your inquiry', autoSubmitted: 'auto-generated',
+    xMsExchangeInboxRulesLoop: 'broker@example.test' };
+  assert.equal(classify(message({ headers: inboxRule }), { fromBroker: true }), 'reply');
+  assert.equal(classify(message({ headers: inboxRule }), { fromBroker: false }), 'auto-reply');
+  // A broker's bulk newsletter is their reply, whatever its subject; from anyone else it is not.
+  for (const precedence of ['bulk', 'junk']) {
+    const newsletter = { subject: 'Auto: body shop CIM', precedence };
+    assert.equal(classify(message({ headers: newsletter }), { fromBroker: true }), 'reply', precedence);
+    assert.equal(classify(message({ headers: newsletter }), { fromBroker: false }), 'auto-reply', precedence);
+  }
+  // A subject that only mentions those words later is the broker's own, whatever marks it.
+  for (const subject of ['Re: Automatic reply settings', 'Ready: NDA attached', 'Oooh, good timing',
+    'Autumn listings', 'Re: Out of Office']) {
+    assert.equal(classify(message({ headers: { subject, xAutoResponseSuppress: 'All' } }), { fromBroker: true }),
+      'reply', subject);
   }
 });
 

@@ -5,9 +5,13 @@ import {
   CIM_BODY_PREFIX_CHARS,
   CIM_SEND_OUTCOMES,
   CIM_THREAD_MESSAGE_HEADERS,
+  CIM_THREAD_MESSAGE_HEADER_PREFIXES,
+  cimMessageSenders,
   cimRfcMessageId,
   cimSendResult,
 } from './cimMailProvider.js';
+import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
+import { replyFromAddress } from './pursueCimReplyClassifier.js';
 import { RFC_MESSAGE_ID, buildRfc5322Message, formatMailboxHeader } from './rfc5322.js';
 
 // The signature the fake mailbox reports until a test sets another (placeholder values only).
@@ -34,7 +38,8 @@ function invalidMessage() {
  * @param {string} [options.name]
  * @returns provider & { sent[], attempts[], injectReply(threadId, message), failNext(outcome, opts?),
  *   quotaNext(), expireCheckpointNext(), setReadinessReasons(reasons), rewriteMessageIds(),
- *   failReadMessageIdNext(), setSignature(html), failSignatureNext(code), signatureReads }
+ *   failReadMessageIdNext(), setSignature(html), failSignatureNext(code), signatureReads,
+ *   injectNewThread(message), failSenderCheckNext(code), failSenderCheckFor(address), senderChecks }
  */
 export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com', name = 'fake' } = {}) {
   const clock = typeof now === 'function' ? now : () => (now === undefined ? new Date() : new Date(now));
@@ -53,11 +58,16 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
   let signatureHtml = FAKE_CIM_SIGNATURE_HTML;
   const signatureFailures = [];
   const signatureReads = [];
+  const senderCheckFailures = [];
+  const brokerCheckFailures = new Set();
+  // The addresses each listMessagesFrom asked the mailbox for.
+  const senderChecks = [];
 
   function addToMailbox(message) {
     historyCounter += 1;
     const headers = {};
-    for (const key of Object.keys(CIM_THREAD_MESSAGE_HEADERS)) headers[key] = message.headers?.[key] ?? null;
+    for (const key of [...Object.keys(CIM_THREAD_MESSAGE_HEADERS),
+      ...Object.keys(CIM_THREAD_MESSAGE_HEADER_PREFIXES)]) headers[key] = message.headers?.[key] ?? null;
     const stored = {
       id: message.id,
       threadId: message.threadId,
@@ -66,16 +76,29 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
       labelIds: Array.isArray(message.labelIds) ? [...message.labelIds] : ['INBOX'],
       headers,
       bodyPrefix: typeof message.bodyPrefix === 'string' ? message.bodyPrefix.slice(0, CIM_BODY_PREFIX_CHARS) : null,
+      listMail: message.listMail === true,
     };
     mailbox.push(stored);
     return stored;
   }
 
   function copyMessage(stored, withBodyPrefix) {
-    const { bodyPrefix, ...rest } = stored;
+    const { bodyPrefix, listMail: _listMail, ...rest } = stored;
     const message = { ...rest, labelIds: [...rest.labelIds], headers: { ...rest.headers } };
     if (withBodyPrefix) message.bodyPrefix = bodyPrefix;
     return message;
+  }
+
+  /** Adds a message from someone else to a thread; `message` takes the CimThreadMessage shape. */
+  function injectReply(threadId, message = {}) {
+    sequence += 1;
+    const stored = addToMailbox({
+      ...message,
+      id: message.id ?? `fake-msg-${sequence}`,
+      threadId,
+      headers: { messageId: `<fake-reply-${sequence}@fake.invalid>`, ...message.headers },
+    });
+    return copyMessage(stored, true);
   }
 
   return {
@@ -84,6 +107,7 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
     attempts,
 
     signatureReads,
+    senderChecks,
 
     async readiness() {
       return { ready: readinessReasons.length === 0, reasons: [...readinessReasons] };
@@ -178,16 +202,48 @@ export function createFakeCimProvider({ now, senderAddress = 'owner@domain.com',
       return { messages, nextCheckpoint: String(historyCounter), checkpointExpired: expired };
     },
 
-    /** Adds a message from someone else to a thread; `message` takes the CimThreadMessage shape. */
-    injectReply(threadId, message = {}) {
-      sequence += 1;
-      const stored = addToMailbox({
-        ...message,
-        id: message.id ?? `fake-msg-${sequence}`,
-        threadId,
-        headers: { messageId: `<fake-reply-${sequence}@fake.invalid>`, ...message.headers },
+    /** New messages from the given senders only, in any thread, like the Gmail provider. */
+    async listMessagesFrom({ senders = [], recordedIds = async () => [], withBodyPrefix = false } = {}) {
+      const { searches, failed: refused } = cimMessageSenders(senders, senderAddress);
+      senderChecks.push([...searches.keys()]);
+      const code = senderCheckFailures.shift();
+      if (code) {
+        const error = new Error(code);
+        error.code = code;
+        throw error;
+      }
+      const failed = new Set(refused);
+      for (const address of searches.keys()) {
+        if (brokerCheckFailures.delete(address)) failed.add(address);
+      }
+      const found = mailbox.filter((stored) => {
+        const search = searches.get(normalizeBrokerAddress(replyFromAddress(stored.headers.from)));
+        return search !== undefined && Date.parse(stored.internalDate) >= search.after
+          && !stored.labelIds.includes('DRAFT')
+          && !failed.has(normalizeBrokerAddress(replyFromAddress(stored.headers.from)));
       });
-      return copyMessage(stored, true);
+      const recorded = new Set(found.length > 0 ? await recordedIds(found.map(({ id }) => id)) : []);
+      return { messages: found.filter(({ id }) => !recorded.has(id)).map((stored) => ({
+        ...copyMessage(stored, withBodyPrefix),
+        ...(withBodyPrefix && stored.listMail ? { bodyPrefix: null } : {}),
+        listMail: stored.listMail })), failed: [...failed].sort() };
+    },
+
+    injectReply,
+
+    /** Adds a message from someone else that starts its own thread. */
+    injectNewThread(message = {}) {
+      return injectReply(`fake-new-thread-${sequence + 1}`, message);
+    },
+
+    /** The next listMessagesFrom fails as a whole with `code` (the mailbox cannot be reached). */
+    failSenderCheckNext(code = 'gmail_broker_check_failed') {
+      senderCheckFailures.push(code);
+    },
+
+    /** The next listMessagesFrom that asks for `address` cannot search that broker's mail. */
+    failSenderCheckFor(address) {
+      brokerCheckFailures.add(normalizeBrokerAddress(address));
     },
 
     /** The next send returns `outcome`; `delivered: true` (ambiguous only) still reaches the mailbox. */

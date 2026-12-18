@@ -297,6 +297,12 @@ export async function brokerReplies(world, campaign, { body, from = `Jordan Lee 
     bodyPrefix: body });
 }
 
+/** The broker writes the owner a new email, outside every campaign's thread. */
+export function brokerWritesNewEmail(world, { body, from = `Jordan Lee <${BROKER_EMAIL}>` }) {
+  return world.mailProvider.injectNewThread({ internalDate: world.clock.peek().toISOString(),
+    headers: { from, contentType: 'text/plain; charset=UTF-8' }, bodyPrefix: body });
+}
+
 /** The exact copy the owner approved, for one email of a campaign: it ends with the Gmail signature. */
 async function expectedEmail(world, { kind, followUpNumber, isFinal = false, name }) {
   const signature = await readUsablePursueSignature({ storage: world.storage, config: world.config });
@@ -512,6 +518,75 @@ async function stopSuppressesBroker(t, createBackend) {
   }
   assert.equal(world.mailProvider.sent.length, 1);
   assert.equal(world.mailProvider.attempts.length, 1);
+}
+
+/**
+ * The owner's rules for one broker with two listings: one email a day between them, and any
+ * answer, whatever it says and wherever it arrives, ends both for good. A later Request SIM to
+ * that broker starts nothing, and automatic Pursue leaves their next listing alone.
+ */
+function brokerAnswerEndsEverything({ body, inThread }) {
+  return async (t, createBackend) => {
+    const world = await createWorld(t, createBackend, { start: START });
+    await ownerTurnsSendingOn(world);
+    await ownerActivatesAutoPursue(world);
+    const ids = [
+      await seedDeal(world, { opportunityId: 'opp-one', name: 'Bayside HVAC', fitScore: 82, criteriaGroup: 'review' }),
+      await seedDeal(world, { opportunityId: 'opp-two', name: 'Harbor Electric', fitScore: 85, criteriaGroup: 'review',
+        brokerEmail: 'Jordan.Lee@brokerfirm.test' })];
+    for (const id of ids) {
+      assert.equal((await ownerRequestsSim(world, id)).enrollment.state, 'campaign-created');
+    }
+
+    // One email a day: one listing goes out on Monday, the other on Tuesday.
+    const monday = await sendAt(world, pacific('2030-01-07', '08:05'));
+    assert.deepEqual([monday.sentInitial, monday.skipped.recipient_daily_limit], [1, 1], JSON.stringify(monday));
+    const tuesday = await sendAt(world, pacific('2030-01-08', '08:05'));
+    assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
+    const campaigns = [await world.campaignFor(ids[0]), await world.campaignFor(ids[1])];
+    assert.deepEqual(campaigns.map(({ state }) => state), ['active-follow-up', 'active-follow-up']);
+
+    // The broker answers about the first listing, or in an email of its own.
+    world.clock.set(pacific('2030-01-08', '11:00'));
+    if (inThread) await brokerReplies(world, campaigns[0], { body });
+    else brokerWritesNewEmail(world, { body });
+    const poll = await pollAt(world, pacific('2030-01-08', '11:05'));
+    assert.deepEqual([poll.responded, poll.stoppedElsewhere], [1, inThread ? 1 : 2], JSON.stringify(poll));
+    const elsewhere = ['stopped', 'broker_replied_elsewhere'];
+    const ended = async (id) => {
+      const campaign = await world.campaignFor(id);
+      assert.deepEqual(await world.scheduled(campaign), []);
+      return [campaign.state, campaign.reason_code];
+    };
+    assert.deepEqual([await ended(ids[0]), await ended(ids[1])],
+      [inThread ? ['responded', 'reply_received'] : elsewhere, elsewhere]);
+    // Not an opt-out: the address is not suppressed for the rest of the app.
+    assert.deepEqual(await world.suppressions(), []);
+
+    // A later Request SIM to the same broker starts nothing and says why.
+    world.clock.set(pacific('2030-01-09', '07:00'));
+    const third = await seedDeal(world, { opportunityId: 'opp-three', name: 'Valley Fire Protection', fitScore: 84,
+      criteriaGroup: 'review' });
+    const command = await ownerRequestsSim(world, third);
+    assert.equal(command.enrollment.state, 'action-required', JSON.stringify(command));
+    assert.deepEqual(command.notice, { code: 'broker_already_replied',
+      message: "This broker has already emailed you, so the app won't email them. Write to them yourself." });
+    assert.equal((await world.enrollmentFor(third)).reason_code, 'broker_already_replied');
+    assert.equal(await world.campaignFor(third), undefined);
+    // Nor does automatic Pursue, on a 90+ listing.
+    const fourth = await seedDeal(world, { opportunityId: 'opp-four', name: 'Acme Plumbing', fitScore: 95,
+      criteriaGroup: 'auto' });
+    const run = await autoPursueRuns(world);
+    assert.equal(run.commands, 0, JSON.stringify(run));
+    assert.equal(await world.campaignFor(fourth), undefined);
+
+    for (const at of [pacific('2030-01-09', '08:05'), pacific('2030-01-10', '08:05'), pacific('2030-01-11', '08:05'),
+      pacific('2030-01-21', '08:05')]) {
+      const later = await sendAt(world, at);
+      assert.deepEqual([later.sentInitial, later.sentFollowUps], [0, 0], JSON.stringify(later));
+    }
+    assert.equal(world.mailProvider.attempts.length, 2);
+  };
 }
 
 /**
@@ -855,6 +930,12 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     requestSimToExpiry],
   ['stop reply suppresses broker; a second listing from the same broker is refused recipient_suppressed',
     stopSuppressesBroker],
+  ...["It's under LOI", 'No longer available'].flatMap((body) => [
+    [`"${body}" in one listing's thread ends every listing of that broker, and a later Request SIM is refused`,
+      brokerAnswerEndsEverything({ body, inThread: true })],
+    [`"${body}" in a new email ends every listing of that broker, and a later Request SIM is refused`,
+      brokerAnswerEndsEverything({ body, inThread: false })],
+  ]),
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],
   ['Live sending off mid-campaign stops the next follow-up; on again resumes it', liveSendingOffAndOn],
   ['a reply that arrives while Gmail is disconnected stops the campaign after reconnect, with no follow-up sent',

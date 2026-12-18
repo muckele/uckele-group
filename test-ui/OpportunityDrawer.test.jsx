@@ -438,6 +438,7 @@ describe('Opportunity drawer', () => {
     ['after the first email', 'watch-selected', 'accepted', 'Stopped after the first email'],
     ['with the first email unconfirmed', 'pass-selected', 'provider-pending', 'Stopped before the first email was confirmed'],
     ['when the owner replied in Gmail', 'owner_replied', 'accepted', 'You replied in the Gmail thread'],
+    ['when the broker emailed the owner', 'broker_replied_elsewhere', 'accepted', 'This broker emailed you, so emails stopped'],
     ['when the address is suppressed', 'recipient_suppressed', 'accepted', 'The broker address is suppressed'],
     ['for unsafe delivery', 'unsafe_delivery', 'accepted', 'Delivery to this address was unsafe'],
     ['because materials arrived', 'materials_received', 'scheduled', 'Materials arrived before the first email'],
@@ -454,6 +455,33 @@ describe('Opportunity drawer', () => {
     })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
 
     expect(within(screen.getByRole('region', { name: 'Pursue next action' })).getByText(title)).toBeVisible();
+  });
+
+  test.each([
+    ['who has already emailed the owner', 'broker_already_replied', 'This broker has already emailed you'],
+    ['whose address the inbox check cannot search', 'broker_address_unsearchable',
+      "The app can't check this broker's mail"],
+  ])('says why no campaign was started for a broker %s', (_name, reasonCode, title) => {
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({
+      status: { code: 'action_required', reason: reasonCode, actionRequired: true },
+      enrollment: { state: 'action-required', reasonCode, createdAt: '2026-10-01T15:00:00.000Z' },
+      campaign: null, initialTouch: null, transmission: null, actions: { canStop: false },
+    })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
+    expect(region.getByText(title)).toBeVisible();
+    expect(region.getByText(/Write to them yourself/)).toBeVisible();
+  });
+
+  test('says a running campaign waits because the app can\'t check its broker\'s mail', () => {
+    const fixture = cimReleaseFixture();
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({
+      recipientAuthority: { ...fixture.recipientAuthority, address: '-jordan@example.test', searchable: false },
+    })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
+    expect(region.getByText("The app can't check this broker's mail")).toBeVisible();
+    expect(region.getByText(/Write to them yourself/)).toBeVisible();
   });
 
   test('closes an open near-miss confirmation if a campaign turns out to own the listing', () => {

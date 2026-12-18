@@ -7,6 +7,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 
 import { createSqliteStorage } from '../server/storage/sqlite.js';
+import { createSupabaseStorage } from '../server/storage/supabase.js';
 
 const at = '2026-11-03T15:00:00.000Z';
 const later = '2026-11-03T16:00:00.000Z';
@@ -451,4 +452,247 @@ test('gmail signature snapshot: stored on success, kept with the code on a faile
     { ok: true, ...snapshot, sendAsEmail: ' x@y.z', now: at }, { ok: 'yes', now: at }]) {
     await assert.rejects(storage.recordGmailSignatureRefresh(bad), /Invalid/);
   }
+});
+
+/**
+ * A PostgREST stand-in over the same SQLite rows: the select, filter, order and range calls the
+ * Supabase adapter makes, with PostgREST's cap of 1000 rows a response.
+ */
+function postgrestOver(database, reads = []) {
+  return { from(table) {
+    const where = [];
+    const values = [];
+    const orders = [];
+    let columns = '*';
+    const query = {
+      select(list) { columns = list; return query; },
+      // A jsonb column holding every one of the items in `json`. Like PostgREST, only JSON text
+      // works: an array is sent as cs.{a,b}, which a jsonb column rejects.
+      contains(column, json) {
+        assert.equal(typeof json, 'string', 'contains on a jsonb column takes JSON text, not an array');
+        const items = JSON.parse(json);
+        assert.ok(Array.isArray(items), 'contains on a JSON array column takes a JSON array');
+        for (const item of items) {
+          // (Postgres holds only valid JSON; text that isn't contains nothing.)
+          where.push(`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${column}) THEN ${column} ELSE '[]' END)
+            WHERE json_each.value = ?)`);
+          values.push(item);
+        }
+        return query;
+      },
+      in(column, items) {
+        where.push(`${column} IN (${items.map(() => '?').join(', ')})`);
+        values.push(...items);
+        return query;
+      },
+      ilike(column, pattern) {
+        where.push(`${column} LIKE ? ESCAPE '\\'`);
+        values.push(pattern);
+        return query;
+      },
+      eq(column, value) {
+        where.push(`${column} = ?`);
+        values.push(value);
+        return query;
+      },
+      order(column) { orders.push(column); return query; },
+      async range(from, to) {
+        assert.ok(orders.length > 0, 'a paged read is ordered');
+        reads.push({ table, where: [...where] });
+        const data = database.prepare(`SELECT ${columns} FROM ${table}
+          ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${orders.join(', ')}
+          LIMIT ? OFFSET ?`).all(...values, Math.min(to - from + 1, 1000), from);
+        return { data, error: null };
+      },
+    };
+    return query;
+  } };
+}
+
+test('broker contacts group every listing by address, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const suffix of ['a', 'b', 'c', 'd', 'e']) seedConversation(database, suffix);
+  const address = database.prepare(`UPDATE deal_hunter_broker_conversations SET recipient_address = ?,
+    gmail_thread_id = ?, state = ? WHERE id = ?`);
+  address.run('Jo_Lee@Firm.test', 'gmail-a', 'open', 'conversation-a');
+  address.run('jo_lee@firm.test', null, 'provider-ambiguous', 'conversation-b');
+  address.run('joXlee@firm.test', null, 'open', 'conversation-c');
+  address.run('old@firm.test', 'gmail-d', 'responded', 'conversation-d');
+  const campaign = database.prepare('UPDATE deal_hunter_cim_campaigns SET state = ? WHERE id = ?');
+  campaign.run('provider-ambiguous', 'campaign-b');
+  campaign.run('responded', 'campaign-d');
+  campaign.run('stopped', 'campaign-e');
+  database.exec('PRAGMA foreign_keys = OFF');
+  const send = database.prepare(`INSERT INTO deal_hunter_cim_transmissions (id, conversation_id,
+    member_digest, preparation_generation, payload_version, payload_digest, from_address, to_addresses,
+    reply_to_address, subject, provider_idempotency_key, communication_id, outbox_id, state, release_state,
+    provider_invocation_authorized_at, provider_seam_entered_at, created_at, updated_at)
+    VALUES (?, ?, ?, 1, 'v1', ?, 'owner@uckele.test', '[]', 'owner@uckele.test', 'Subject', ?, ?, ?, ?,
+      'ordinary', ?, ?, ?, ?)`);
+  const transmission = (id, conversation, state, seam, authorized = null) => send.run(id, conversation, hex(id),
+    hex(id), `key-${id}`, `communication-${id}`, `outbox-${id}`, state, authorized, seam, at, at);
+  transmission('t-accepted', 'conversation-a', 'accepted', '2026-11-03T15:30:00.000Z');
+  transmission('t-ambiguous', 'conversation-b', 'ambiguous', '2026-11-03T15:10:00.000Z');
+  transmission('t-pending', 'conversation-b', 'provider-pending', null, '2026-11-03T15:20:00.000Z');
+  for (const state of ['prepared', 'final-gate-blocked', 'definitive-failure', 'cancelled-before-provider']) {
+    transmission(`t-${state}`, 'conversation-a', state, null);
+  }
+  const reply = (gmailMessageId, conversationId, classification, from) => storage.recordGmailReplyMessage({
+    gmailMessageId, gmailThreadId: 'gmail-x', conversationId, classification, fromFingerprint: hex(from),
+    messageAt: at, applied: true, now: later });
+  await reply('m-reply', 'conversation-a', 'reply', 'assistant@firm.test');
+  await reply('m-auto', 'conversation-c', 'auto-reply', 'joxlee@firm.test');
+  await reply('m-bounce', 'conversation-c', 'bounce', 'mailer-daemon@googlemail.com');
+  // A second broker answers from an address the app has emailed about another listing.
+  await reply('m-stop', 'conversation-a', 'stop', 'broker-e@example.test');
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => contact.address),
+    ['broker-e@example.test', 'jo_lee@firm.test', 'joxlee@firm.test', 'old@firm.test']);
+  const [second, jo, other, old] = all;
+  assert.deepEqual(jo.conversations, [
+    { conversationId: 'conversation-a', gmailThreadId: 'gmail-a', state: 'open' },
+    { conversationId: 'conversation-b', gmailThreadId: null, state: 'provider-ambiguous' }]);
+  assert.deepEqual(jo.openCampaigns, [
+    { campaignId: 'campaign-a', conversationId: 'conversation-a', opportunityId: 'opportunity-a',
+      state: 'active-follow-up', terminalRevision: 0, rowVersion: 1 },
+    { campaignId: 'campaign-b', conversationId: 'conversation-b', opportunityId: 'opportunity-b',
+      state: 'provider-ambiguous', terminalRevision: 0, rowVersion: 1 }]);
+  // Only what the broker may have received counts, at the instant it was handed over.
+  assert.deepEqual(jo.sends.map((item) => [item.transmissionId, item.at]), [
+    ['t-ambiguous', '2026-11-03T15:10:00.000Z'], ['t-pending', '2026-11-03T15:20:00.000Z'],
+    ['t-accepted', '2026-11-03T15:30:00.000Z']]);
+  assert.deepEqual(jo.answers.map((item) => item.gmailMessageId), ['m-reply', 'm-stop']);
+  assert.equal(jo.responded, false);
+  // An auto-reply or a bounce is not an answer.
+  assert.deepEqual([other.answers, other.responded, other.openCampaigns.length], [[], false, 1]);
+  // A conversation that ended with a reply before messages were logged still counts.
+  assert.deepEqual([old.answers, old.responded, old.openCampaigns], [[], true, []]);
+  assert.deepEqual([second.answers.map((item) => item.gmailMessageId), second.openCampaigns], [['m-stop'], []]);
+
+  // One address, in any case, without matching another through the underscore.
+  assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: ' JO_lee@firm.test ' }), [jo]);
+  assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
+  await assert.rejects(storage.listPursueBrokerContacts({ recipientAddress: '' }), /Invalid recipientAddress/);
+  // Someone who answered in another broker's thread is known by address before we ever email them.
+  const [assistant] = await storage.listPursueBrokerContacts({ recipientAddress: 'Assistant@firm.test' });
+  assert.deepEqual([assistant.address, assistant.conversations, assistant.answers.map((item) => item.gmailMessageId)],
+    ['assistant@firm.test', [], ['m-reply']]);
+
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'JO_lee@firm.test' }), [jo]);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'assistant@firm.test' }), [assistant]);
+});
+
+test('broker contacts treat a +tag address as the same broker, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const suffix of ['a', 'b', 'c', 'd']) seedConversation(database, suffix);
+  const address = database.prepare('UPDATE deal_hunter_broker_conversations SET recipient_address = ? WHERE id = ?');
+  address.run('Jo+Deals@Firm.test', 'conversation-a');
+  address.run('jo@firm.test', 'conversation-b');
+  address.run('jo.x@firm.test', 'conversation-c');
+  address.run('joe+jo@firm.test', 'conversation-d');
+  // An answer recorded under the exact tagged address the app wrote to still belongs to the broker.
+  await storage.recordGmailReplyMessage({ gmailMessageId: 'm-tagged', gmailThreadId: 'gmail-x',
+    conversationId: 'conversation-c', classification: 'reply', fromFingerprint: hex('jo+deals@firm.test'),
+    messageAt: at, applied: true, now: later });
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => [contact.address, contact.variants,
+    contact.conversations.map(({ conversationId }) => conversationId)]), [
+    ['jo.x@firm.test', ['jo.x@firm.test'], ['conversation-c']],
+    ['jo@firm.test', ['jo+deals@firm.test', 'jo@firm.test'], ['conversation-a', 'conversation-b']],
+    ['joe@firm.test', ['joe+jo@firm.test', 'joe@firm.test'], ['conversation-d']]]);
+  const jo = all[1];
+  assert.deepEqual(jo.answers.map((item) => item.gmailMessageId), ['m-tagged']);
+  for (const asked of ['jo@firm.test', 'JO+other@firm.test', ' jo+deals@firm.test']) {
+    assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: asked }), [jo], asked);
+    assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: asked }), [jo], asked);
+  }
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+});
+
+test('a broker\'s mail counts from the listing\'s enrollment or the app\'s first email to them, whichever came first', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const suffix of ['a', 'b', 'c']) seedConversation(database, suffix);
+  database.prepare(`UPDATE deal_hunter_broker_conversations SET recipient_address = 'jo@firm.test'
+    WHERE id IN ('conversation-a', 'conversation-b')`).run();
+  const created = database.prepare('UPDATE deal_hunter_cim_campaigns SET created_at = ?, state = ? WHERE id = ?');
+  created.run('2026-11-02T10:00:00.000Z', 'initial-pending', 'campaign-a');
+  // A closed campaign's own start does not count; its emails would.
+  created.run('2026-10-01T10:00:00.000Z', 'stopped', 'campaign-b');
+  database.prepare(`UPDATE deal_hunter_pursuit_enrollments SET created_at = '2026-11-01T09:00:00.000Z'
+    WHERE id = 'enrollment-a'`).run();
+  const contactOf = async (adapter, address) => (await adapter.listPursueBrokerContacts({ recipientAddress: address }))[0];
+  assert.equal((await contactOf(storage, 'jo@firm.test')).firstContactAt, '2026-11-01T09:00:00.000Z');
+  assert.equal((await contactOf(storage, 'broker-c@example.test')).firstContactAt, at);
+
+  // A Stage 1 CIM request the provider accepted, to a +tag form of the address, case aside.
+  const request = database.prepare(`INSERT INTO deal_hunter_cim_requests (id, created_at, updated_at, deal_key,
+    recipient_email, status, provider_message_id, first_requested_at, first_provider_accepted_at)
+    VALUES (?, ?, ?, 'deal:x', ?, ?, ?, ?, ?)`);
+  request.run('request-sent', '2026-10-20T08:00:00.000Z', at, 'Jo+Listings@Firm.test', 'sent', 'resend-1',
+    '2026-10-20T08:00:00.000Z', '2026-10-20T08:01:00.000Z');
+  // One that never reached the provider does not count.
+  request.run('request-failed', '2026-09-01T08:00:00.000Z', at, 'jo@firm.test', 'failed', null, null, null);
+  assert.equal((await contactOf(storage, 'jo@firm.test')).firstContactAt, '2026-10-20T08:01:00.000Z');
+
+  // An earlier outbound CRM email the provider accepted; a draft or a failed one does not count.
+  const email = database.prepare(`INSERT INTO crm_communications (id, direction, channel, source, to_addresses,
+    delivery_state, occurred_at, created_at, updated_at) VALUES (?, ?, 'email', 'crm', ?, ?, ?, ?, ?)`);
+  email.run('email-delivered', 'outbound', '["sam@else.test","jo@firm.test"]', 'delivered', '2026-10-05T12:00:00.000Z', at, at);
+  email.run('email-failed', 'outbound', '["jo@firm.test"]', 'failed', '2026-09-02T12:00:00.000Z', at, at);
+  email.run('email-draft', 'outbound', '["jo@firm.test"]', 'not-attempted', '2026-09-03T12:00:00.000Z', at, at);
+  email.run('email-inbound', 'inbound', '["jo@firm.test"]', 'delivered', '2026-09-04T12:00:00.000Z', at, at);
+  email.run('email-unparsable', 'outbound', 'not json', 'delivered', '2026-09-05T12:00:00.000Z', at, at);
+  const jo = await contactOf(storage, 'jo@firm.test');
+  assert.equal(jo.firstContactAt, '2026-10-05T12:00:00.000Z');
+  assert.equal((await contactOf(storage, 'broker-c@example.test')).firstContactAt, at);
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.find((contact) => contact.address === 'jo@firm.test'), jo);
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  assert.deepEqual(await contactOf(supabase, 'JO+x@firm.test'), jo);
+
+  // A CRM email counts when it went to a form of the address the app knows for this broker: one
+  // a listing or a CIM request used. Another +tag form, never used for them, does not.
+  email.run('email-other-form', 'outbound', '["jo+crm@firm.test"]', 'delivered', '2026-09-10T12:00:00.000Z', at, at);
+  assert.deepEqual(await contactOf(storage, 'jo@firm.test'), jo);
+  email.run('email-request-form', 'outbound', '["jo+listings@firm.test"]', 'delivered', '2026-09-15T12:00:00.000Z', at, at);
+  const earlier = await contactOf(storage, 'jo@firm.test');
+  assert.equal(earlier.firstContactAt, '2026-09-15T12:00:00.000Z');
+  assert.deepEqual(await storage.listPursueBrokerContacts(), await supabase.listPursueBrokerContacts());
+  assert.deepEqual((await storage.listPursueBrokerContacts()).find((contact) => contact.address === 'jo@firm.test'),
+    earlier);
+  // Supabase reads only the CRM emails to those forms for one broker.
+  const reads = [];
+  const scoped = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database, reads) });
+  assert.deepEqual(await contactOf(scoped, 'jo@firm.test'), earlier);
+  const crmReads = reads.filter((read) => read.table === 'crm_communications');
+  assert.ok(crmReads.length > 0);
+  assert.ok(crmReads.every((read) => read.where.some((clause) => clause.startsWith('EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(to_addresses)'))),
+    JSON.stringify(crmReads));
+});
+
+test('the Supabase broker contact read pages past 1000 rows', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  database.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1205)
+    INSERT INTO deal_hunter_broker_conversations (id, recipient_authority_id, recipient_fingerprint,
+      recipient_address, sender_policy_version, reply_policy_version, reply_alias_token_digest,
+      rfc_thread_key, state, batching_policy_version, created_at, updated_at)
+    SELECT 'conversation-' || i, 'authority', ?, 'broker-' || i || '@example.test', 'v1', 'v1',
+      printf('%064d', i), 'thread-' || i, 'open', 'batching-off-v1', ?, ? FROM n`).run(hex('r'), at, at);
+  const contacts = await supabase.listPursueBrokerContacts();
+  assert.equal(contacts.length, 1205);
+  assert.deepEqual(contacts, await storage.listPursueBrokerContacts());
 });

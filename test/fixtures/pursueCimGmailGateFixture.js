@@ -60,16 +60,16 @@ export const FIXTURE_RECIPIENT = Object.freeze({ email: BROKER, displayName: 'Jo
   firstName: 'Jordan', provenanceFingerprint: fill('9'), permissionProvenanceFingerprint: fill('a'),
   contactAuthorityRevision: fill('b') });
 
-/** The recipient fingerprint a fixture campaign for `opportunityId` carries. */
-export function fixtureRecipientFingerprint(opportunityId) {
-  return sha256(stableCanonicalJson({ opportunityId, emailHash: sha256(FIXTURE_RECIPIENT.email),
+/** The recipient fingerprint a fixture campaign for `opportunityId` (to `broker`) carries. */
+export function fixtureRecipientFingerprint(opportunityId, broker = FIXTURE_RECIPIENT.email) {
+  return sha256(stableCanonicalJson({ opportunityId, emailHash: sha256(broker),
     provenanceFingerprint: FIXTURE_RECIPIENT.provenanceFingerprint,
     contactAuthorityRevision: FIXTURE_RECIPIENT.contactAuthorityRevision }));
 }
 
 /** Broker-materials authority for a fixture opportunity: the recipient, nothing received. */
-export function fixtureMemberAuthority(opportunityId) {
-  return { opportunityId, recipientOptions: [{ ...FIXTURE_RECIPIENT }],
+export function fixtureMemberAuthority(opportunityId, broker = FIXTURE_RECIPIENT.email) {
+  return { opportunityId, recipientOptions: [{ ...FIXTURE_RECIPIENT, email: broker }],
     materialsState: { materialsReceived: false, advancedBeyondBrokerOutreach: false,
       evidenceCodes: [] }, preparationBlockers: [], suppression: null, terminalReason: '',
     existingRequest: null, opportunityClaim: null, currentDispositionState: 'pursued',
@@ -132,7 +132,7 @@ export async function setSendControl(storage, controlKey, enabled, extra = {}) {
     expectedRevision: controls[name].revision, actor: 'fixture-owner', now: seededAt });
 }
 
-export function seedCampaign(database, suffix, recipientFingerprint, { followUp, now }) {
+export function seedCampaign(database, suffix, recipientFingerprint, { followUp, now, broker = BROKER }) {
   const opportunityId = `opp-gmail-${suffix}`;
   const ids = { opportunityId, decisionId: `decision-${suffix}`, enrollmentId: `enrollment-${suffix}`,
     conversationId: `conversation-${suffix}`, campaignId: `campaign-${suffix}`,
@@ -160,7 +160,7 @@ export function seedCampaign(database, suffix, recipientFingerprint, { followUp,
     reply_alias_token_digest, rfc_thread_key, state, terminal_revision, batching_policy_version,
     created_at, updated_at, row_version) VALUES (?, 'recipient-authority', ?, ?,
     'deal-hunter-cim-autopilot-v1', 'deal-hunter-cim-autopilot-v1', ?, ?, 'open', 0,
-    'batching-off-v1', ?, ?, 1)`).run(ids.conversationId, recipientFingerprint, BROKER,
+    'batching-off-v1', ?, ?, 1)`).run(ids.conversationId, recipientFingerprint, broker,
     sha256(`reply-alias:${suffix}`), `thread-${suffix}`, seededAt, seededAt);
   database.prepare(`INSERT INTO deal_hunter_cim_campaigns (id, opportunity_id, generation,
     enrollment_id, decision_event_id, policy_version, template_version, template_digest,
@@ -182,7 +182,7 @@ export function seedCampaign(database, suffix, recipientFingerprint, { followUp,
     delivery_provider, delivery_status, crm_status, source, ip_hash, name, email, message,
     deal_hunter_opportunity_id) VALUES (?, ?, ?, 'open', 'none', 'not-attempted', 'active',
     'synthetic', 'synthetic-ip', 'Synthetic broker', ?, 'Synthetic CRM owner', ?)`)
-    .run(ids.submissionId, seededAt, seededAt, BROKER, opportunityId);
+    .run(ids.submissionId, seededAt, seededAt, broker, opportunityId);
   database.prepare('UPDATE deal_hunter_opportunities SET primary_submission_id = ? WHERE opportunity_id = ?')
     .run(ids.submissionId, opportunityId);
   const crmRevision = database.prepare(`SELECT MAX(revision) AS revision
@@ -197,7 +197,7 @@ export function seedCampaign(database, suffix, recipientFingerprint, { followUp,
     source_id, source_name, source_record_id, field, value, observed_at, accepted_at,
     accepted_run_id, created_at, updated_at) VALUES (?, ?, 'sheet-0', 'Synthetic Sheet', ?,
     'broker_email', ?, ?, ?, 'source-run', ?, ?)`).run(`source-row-${suffix}`, opportunityId,
-    `source-record-${suffix}`, BROKER, seededAt, seededAt, seededAt, seededAt);
+    `source-record-${suffix}`, broker, seededAt, seededAt, seededAt, seededAt);
   if (followUp) {
     // The follow-up capacity trigger reads the wall clock, so the campaign window is anchored
     // to an initial accepted a day before now.

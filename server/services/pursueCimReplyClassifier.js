@@ -3,8 +3,12 @@
 //   ours        its Message-ID is one of our transmissions (or its Gmail id is a stored send)
 //   owner       From is the connected mailbox, and it is not a transmission
 //   bounce      a mailer-daemon sender, or multipart/report; report-type=delivery-status
-//   auto-reply  Auto-Submitted other than "no", X-Autoreply, X-Autorespond, or
-//               Precedence auto_reply / bulk / junk
+//   auto-reply  an out-of-office or vacation reply, or a read receipt (isOutOfOffice; a subject
+//               alone is never enough): never a broker's reply; and, unless it comes from a
+//               broker's own address, any other automatic mail: Auto-Submitted other than "no",
+//               Precedence bulk / junk
+//   reply       automatic mail from a broker's own address (an NDA their system sends, their
+//               newsletter), never read for stop words: the broker wrote
 //   stop        a stop word as a whole word in the first 4096 characters of the text part
 //   reply       anything else from someone else (the match is on the thread, not the sender)
 // The body prefix is read here and nowhere else; it is never returned or stored.
@@ -45,18 +49,44 @@ export function normalizeRfcMessageId(value) {
   return inner ? `<${inner}>` : '';
 }
 
-function isBounce(from, contentType) {
-  if (from.split('@')[0] === 'mailer-daemon') return true;
+/** The report-type of a multipart/report, or ''. */
+function reportType(contentType) {
   const type = headerText(contentType).toLowerCase();
-  if (!/^multipart\/report\s*(?:;|$)/.test(type)) return false;
-  const reportType = type.match(/(?:^|;)\s*report-type\s*=\s*"?([^";\s]+)"?/);
-  return reportType?.[1] === 'delivery-status';
+  if (!/^multipart\/report\s*(?:;|$)/.test(type)) return '';
+  return type.match(/(?:^|;)\s*report-type\s*=\s*"?([^";\s]+)"?/)?.[1] ?? '';
 }
 
-function isAutoReply(headers) {
+function isBounce(from, contentType) {
+  if (from.split('@')[0] === 'mailer-daemon') return true;
+  return reportType(contentType) === 'delivery-status';
+}
+
+// The start of an out-of-office reply's or a read receipt's subject, as Outlook, Exchange, Gmail
+// and common vacation responders write it.
+const OUT_OF_OFFICE_SUBJECT = /^\s*(?:automatic\s+reply\s*:|auto[-\s]?reply|away\s*:|out\s+of\s+(?:the\s+)?office|ooo(?![\p{L}\p{N}])|read\s*:)/iu;
+
+/**
+ * An out-of-office or vacation reply, or a read receipt. Some marks say so alone: RFC 3834
+ * auto-replied, X-Autoreply, X-Autorespond, Precedence auto_reply, a disposition-notification
+ * report. A subject that says so counts only on mail stamped Auto-Submitted (other than "no"),
+ * as Outlook and Exchange stamp their out-of-office "auto-generated". Nothing weaker will do: a
+ * person may type "OOO until Monday" above a real answer, Outlook may add X-Auto-Response-Suppress
+ * to typed mail, and a broker's newsletter is bulk; a missed reply is worse than a false stop.
+ * These are read before other automatic mail.
+ */
+function isOutOfOffice(headers) {
+  const autoSubmitted = headerText(headers.autoSubmitted).toLowerCase();
+  if (/^auto-replied\s*(?:;|$)/.test(autoSubmitted)) return true;
+  if (['xAutoreply', 'xAutorespond'].some((key) => headerText(headers[key]))) return true;
+  if (headerText(headers.precedence).toLowerCase() === 'auto_reply') return true;
+  if (reportType(headers.contentType) === 'disposition-notification') return true;
+  return OUT_OF_OFFICE_SUBJECT.test(headerText(headers.subject)) && Boolean(autoSubmitted) && autoSubmitted !== 'no';
+}
+
+/** Any other automatic mail: generated or notified by a system, or bulk. */
+function isAutomatic(headers) {
   const autoSubmitted = headerText(headers.autoSubmitted).toLowerCase();
   if (autoSubmitted && autoSubmitted !== 'no') return true;
-  if (headerText(headers.xAutoreply) || headerText(headers.xAutorespond)) return true;
   return AUTO_PRECEDENCE.has(headerText(headers.precedence).toLowerCase());
 }
 
@@ -110,10 +140,11 @@ function ownWords(bodyPrefix, signatureText) {
  * @param {Iterable<string>} [input.knownMessageIds] RFC Message-IDs of our transmissions
  * @param {Iterable<string>} [input.knownProviderMessageIds] Gmail ids of our accepted sends
  * @param {string} [input.signatureText] the plain text of our stored Gmail signature
+ * @param {boolean} [input.fromBroker] From is the address of a broker the app emails
  * @returns {'ours'|'owner'|'bounce'|'auto-reply'|'stop'|'reply'}
  */
 export function classifyPursueCimReply({ message, connectedAddress, knownMessageIds = [],
-  knownProviderMessageIds = [], signatureText = '' } = {}) {
+  knownProviderMessageIds = [], signatureText = '', fromBroker = false } = {}) {
   const headers = message?.headers && typeof message.headers === 'object' ? message.headers : {};
   const known = new Set(Array.from(knownMessageIds, normalizeRfcMessageId).filter(Boolean));
   const messageId = normalizeRfcMessageId(headers.messageId);
@@ -124,7 +155,8 @@ export function classifyPursueCimReply({ message, connectedAddress, knownMessage
   const connected = headerText(connectedAddress).toLowerCase();
   if (from && connected && from === connected) return 'owner';
   if (isBounce(from, headers.contentType)) return 'bounce';
-  if (isAutoReply(headers)) return 'auto-reply';
+  if (isOutOfOffice(headers)) return 'auto-reply';
+  if (isAutomatic(headers)) return fromBroker ? 'reply' : 'auto-reply';
   if (STOP_WORDS.test(ownWords(message?.bodyPrefix, signatureText))) return 'stop';
   return 'reply';
 }

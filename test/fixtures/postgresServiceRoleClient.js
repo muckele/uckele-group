@@ -156,6 +156,8 @@ function condition(column, operator, value) {
     case 'lte': sql = `${target} <= ${literal(value)}`; break;
     case 'like': sql = `${target}::text like ${literal(String(value).replace(/\*/g, '%'))}`; break;
     case 'ilike': sql = `${target}::text ilike ${literal(String(value).replace(/^"|"$/g, '').replace(/\*/g, '%'))}`; break;
+    // PostgREST's cs: the literal takes the column's type, so a jsonb column needs JSON text.
+    case 'cs': sql = `${target} @> ${literal(value)}`; break;
     case 'is': {
       const normalized = value === null ? 'null' : String(value).toLowerCase();
       if (!['null', 'true', 'false'].includes(normalized)) throw new Error(`unsupported is ${value}`);
@@ -380,6 +382,13 @@ export function createServiceRoleClient(session, { now = () => new Date().toISOS
       lte(column, value) { where.push(condition(column, 'lte', value)); return builder; },
       like(column, value) { where.push(condition(column, 'like', value)); return builder; },
       ilike(column, value) { where.push(condition(column, 'ilike', value)); return builder; },
+      // As postgrest-js encodes it: text as is, an array as {a,b}, anything else as JSON.
+      contains(column, value) {
+        const encoded = typeof value === 'string' ? value
+          : Array.isArray(value) ? `{${value.join(',')}}` : JSON.stringify(value);
+        where.push(condition(column, 'cs', encoded));
+        return builder;
+      },
       in(column, values) { where.push(condition(column, 'in', values)); return builder; },
       is(column, value) { where.push(condition(column, 'is', value)); return builder; },
       not(column, operator, value) { where.push(condition(column, `not.${operator}`, value)); return builder; },

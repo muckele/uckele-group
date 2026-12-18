@@ -286,3 +286,14 @@ test('storage refuses a listing-broker basis once the rule is off or under anoth
     });
   }
 });
+
+test('an address the mailbox search cannot take is refused before any campaign starts', async (t) => {
+  // A broker's answer from this address could never be found, so the app never emails it.
+  const fixture = await seed(t, { brokerEmail: '-jordan.lee@brokerfirm.test', enrollmentActivation: false });
+  await setContactRule(fixture.storage, true, fixture.now);
+  const result = await enroll(fixture);
+  assert.deepEqual([result.enrollment.state, result.enrollment.reason_code],
+    ['action-required', 'broker_address_unsearchable']);
+  assert.equal(count(fixture.db, 'deal_hunter_cim_campaigns'), 0);
+  assert.equal(count(fixture.db, 'deal_hunter_broker_conversations'), 0);
+});

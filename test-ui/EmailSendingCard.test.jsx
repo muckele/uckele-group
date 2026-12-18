@@ -433,6 +433,38 @@ describe('Email sending card', () => {
     expect(screen.getByText(/pursue_reply_poller_failed/)).toBeVisible();
   });
 
+  test('counts brokers stopped elsewhere, and says plainly when the inbox could not be checked', async () => {
+    stubFetch(status({ lastRuns: {
+      sender: { status: 'completed', updatedAt: '2026-11-03T15:15:00.000Z', completedAt: '2026-11-03T15:15:00.000Z',
+        counts: { sentInitial: 0, sentFollowUps: 0, expired: 0 }, stoppedFor: 'broker_mail_check_failed',
+        notReadyReasons: [], error: null },
+      replyPoller: { status: 'completed', updatedAt: '2026-11-03T15:10:00.000Z', completedAt: '2026-11-03T15:10:00.000Z',
+        counts: { processed: 2, responded: 1, stopped: 0, stoppedElsewhere: 3 }, stoppedFor: null,
+        notReadyReasons: [], error: null },
+    } }));
+    render(<EmailSendingCard />);
+
+    expect(await screen.findByText(/Couldn't check your inbox, so nothing was sent\./)).toBeVisible();
+    expect(screen.queryByText(/broker_mail_check_failed/)).not.toBeInTheDocument();
+    expect(screen.getByText(/2 messages checked · 1 replies · 0 stopped · 3 stopped on other listings/)).toBeVisible();
+  });
+
+  test('says how many brokers it couldn\'t check, so they weren\'t emailed', async () => {
+    stubFetch(status({ lastRuns: {
+      sender: { status: 'completed', updatedAt: '2026-11-03T15:15:00.000Z', completedAt: '2026-11-03T15:15:00.000Z',
+        counts: { sentInitial: 1, sentFollowUps: 0, expired: 0, brokersUnchecked: 2 }, stoppedFor: null,
+        notReadyReasons: [], error: null },
+      replyPoller: { status: 'completed', updatedAt: '2026-11-03T15:10:00.000Z', completedAt: '2026-11-03T15:10:00.000Z',
+        counts: { processed: 0, responded: 0, stopped: 0, brokersUnchecked: 1 }, stoppedFor: null,
+        notReadyReasons: [], error: null },
+    } }));
+    render(<EmailSendingCard />);
+
+    expect(await screen.findByText(/1 initial email · 0 follow-ups · 0 expired · Couldn't check your inbox for 2 brokers, so they weren't emailed\./))
+      .toBeVisible();
+    expect(screen.getByText(/0 stopped on other listings · Couldn't check your inbox for 1 broker\./)).toBeVisible();
+  });
+
   test('shows the result of the Gmail connect redirect as a sentence', async () => {
     window.history.replaceState(null, '', '/admin/deal-hunter?view=operations&gmail=gmail_address_mismatch');
     stubFetch(status());

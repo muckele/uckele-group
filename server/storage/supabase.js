@@ -9,6 +9,8 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
+  brokerAddressTagPattern, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
+  SENT_COMMUNICATION_STATES, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_SIM_INTAKE_CONFLICTS,
@@ -872,6 +874,9 @@ function normalizeList(values, maxLength = 5000) {
   ).slice(0, maxLength);
 }
 
+// Every row a broker-contact read may need, far above any real mailbox.
+const BROKER_CONTACT_ROWS = 100000;
+
 async function collectPagedRows(buildQuery, limit = 1000, maximum = 100000) {
   const safeLimit = Math.max(1, Math.min(Number(limit) || 1000, maximum));
   const pageSize = Math.min(1000, safeLimit);
@@ -1181,6 +1186,29 @@ function safeDealHunterDisposition(record = {}) {
   };
 }
 
+/**
+ * A page of due Pursue touches (`rpc` names the list without its version). The first page uses
+ * the _v1 list; a later one (`after`: the due_at and touch id of the last row before) the _v2
+ * list, which adds that cursor.
+ */
+async function listDueCimTouchPage(client, rpc, { now, limit, after }) {
+  if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
+    || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error('Invalid Pursue CIM due selection');
+  }
+  if (after !== null && after !== undefined && (typeof after?.touchId !== 'string' || !after.touchId
+    || typeof after.dueAt !== 'string' || !Number.isFinite(Date.parse(after.dueAt)))) {
+    throw new Error('Invalid Pursue CIM due selection');
+  }
+  const { data, error } = after === null || after === undefined
+    ? await client.rpc(`${rpc}_v1`, { p_now: now, p_limit: limit })
+    : await client.rpc(`${rpc}_v2`, { p_now: now, p_limit: limit, p_after_due_at: after.dueAt,
+      p_after_touch_id: after.touchId });
+  if (error) throw error;
+  if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
+  return data;
+}
+
 export function createSupabaseStorage(config, { client: clientOverride } = {}) {
   if (!clientOverride && (!config.storage.supabaseUrl || !config.storage.supabaseServiceRoleKey)) {
     throw new Error('Supabase storage provider requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
@@ -1371,30 +1399,12 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         { requiredRows: { touch: ['claimed', 'alreadyOwned'] } });
     },
 
-    async listDueCimInitialTouches({ now, limit = 25 } = {}) {
-      if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
-        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-        throw new Error('Invalid Pursue CIM due selection');
-      }
-      const { data, error } = await client.rpc('pursue_cim_list_due_initial_touches_v1', {
-        p_now: now, p_limit: limit,
-      });
-      if (error) throw error;
-      if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
-      return data;
+    async listDueCimInitialTouches({ now, limit = 25, after = null } = {}) {
+      return listDueCimTouchPage(client, 'pursue_cim_list_due_initial_touches', { now, limit, after });
     },
 
-    async listDueCimFollowUpTouches({ now, limit = 25 } = {}) {
-      if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
-        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-        throw new Error('Invalid Pursue CIM due selection');
-      }
-      const { data, error } = await client.rpc('pursue_cim_list_due_followup_touches_v1', {
-        p_now: now, p_limit: limit,
-      });
-      if (error) throw error;
-      if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
-      return data;
+    async listDueCimFollowUpTouches({ now, limit = 25, after = null } = {}) {
+      return listDueCimTouchPage(client, 'pursue_cim_list_due_followup_touches', { now, limit, after });
     },
 
     async listCurrentCimCapabilityActivations() {
@@ -4374,6 +4384,86 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         throw new Error('Malformed Gmail reply message result');
       }
       return { applied: data.applied, replay: data.replay };
+    },
+
+    /**
+     * What was sent to each broker address and heard back, across every listing
+     * (groupBrokerContacts). One address, or every one the app has a conversation with.
+     */
+    async listPursueBrokerContacts(command = {}) {
+      const { recipientAddress } = validateBrokerContactLookup(command);
+      // The address itself, or any +tag form of it (normalizeBrokerAddress), case aside.
+      const ofAddress = async (table, column, columns) => {
+        const rows = (pattern) => collectPagedRows(() => {
+          const query = client.from(table).select(columns).order('id', { ascending: true });
+          return pattern === null ? query : query.ilike(column, pattern);
+        }, BROKER_CONTACT_ROWS);
+        if (recipientAddress === null) return rows(null);
+        return [...new Map([
+          ...await rows(recipientAddress.replace(/[\\%_]/g, '\\$&')),
+          ...await rows(brokerAddressTagPattern(recipientAddress) ?? recipientAddress),
+        ].map((row) => [row.id, row])).values()]
+          .filter((row) => normalizeBrokerAddress(row[column]) === recipientAddress)
+          .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+      };
+      const conversations = await ofAddress('deal_hunter_broker_conversations', 'recipient_address',
+        'id, recipient_address, gmail_thread_id, state');
+      const inChunks = async (table, column, values, columns) => {
+        const rows = [];
+        for (let index = 0; index < values.length; index += 100) {
+          rows.push(...await collectPagedRows(() => client.from(table).select(columns)
+            .in(column, values.slice(index, index + 100)).order('id', { ascending: true }),
+          BROKER_CONTACT_ROWS));
+        }
+        return rows;
+      };
+      const ofConversations = (table, columns) =>
+        inChunks(table, 'conversation_id', conversations.map((row) => row.id), columns);
+      const campaigns = await ofConversations('deal_hunter_cim_campaigns',
+        'id, conversation_id, opportunity_id, state, terminal_revision, row_version, created_at, enrollment_id');
+      const enrollmentCreated = new Map((await inChunks('deal_hunter_pursuit_enrollments', 'id',
+        [...new Set(campaigns.map((row) => row.enrollment_id))], 'id, created_at'))
+        .map((row) => [row.id, row.created_at]));
+      const cimRequests = conversations.length === 0 ? [] : await ofAddress('deal_hunter_cim_requests',
+        'recipient_email', 'id, recipient_email, created_at, first_requested_at, first_provider_accepted_at, provider_message_id');
+      // Outbound CRM emails the provider accepted. For one broker, only those to a form of the
+      // address a listing or CIM request used: the only ones that count (groupBrokerContacts).
+      const sentCrmEmails = async () => {
+        const rows = (form) => collectPagedRows(() => {
+          const query = client.from('crm_communications')
+            .select('id, direction, channel, delivery_state, to_addresses, occurred_at')
+            .eq('direction', 'outbound').eq('channel', 'email')
+            .in('delivery_state', [...SENT_COMMUNICATION_STATES]).order('id', { ascending: true });
+          // to_addresses is jsonb: PostgREST needs JSON text (cs.["a@b.c"]). An array would be sent
+          // as cs.{a@b.c}, which Postgres rejects as invalid JSON.
+          return form === null ? query : query.contains('to_addresses', JSON.stringify([form]));
+        }, BROKER_CONTACT_ROWS);
+        if (recipientAddress === null) return rows(null);
+        const forms = [...new Set([recipientAddress, ...conversations.map((row) => row.recipient_address),
+          ...cimRequests.map((row) => row.recipient_email)]
+          .map((value) => String(value ?? '').trim().toLowerCase()).filter(Boolean))].sort();
+        const byId = new Map();
+        for (const form of forms) for (const row of await rows(form)) byId.set(row.id, row);
+        return [...byId.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+      };
+      return groupBrokerContacts({
+        conversations,
+        campaigns: campaigns.map(({ enrollment_id: enrollmentId, ...row }) => ({ ...row,
+          enrollment_created_at: enrollmentCreated.get(enrollmentId) ?? null })),
+        transmissions: await ofConversations('deal_hunter_cim_transmissions',
+          'id, conversation_id, state, created_at, provider_seam_entered_at, provider_invocation_authorized_at'),
+        // Broker answers are few; the grouping matches them by conversation and by sender.
+        replies: await collectPagedRows(() => client.from('deal_hunter_gmail_reply_messages').select('*')
+          .in('classification', ['reply', 'stop']).order('gmail_message_id', { ascending: true }),
+        BROKER_CONTACT_ROWS),
+        // Emails sent another way (Stage 1 CIM requests, CRM email): the grouping keeps the ones
+        // to an address it knows and decides which count as sent.
+        priorEmails: conversations.length === 0 ? [] : brokerPriorEmails({
+          cimRequests,
+          communications: await sentCrmEmails(),
+        }),
+        address: recipientAddress,
+      });
     },
 
     async getPursuitStageEventByIdempotencyKey(key) {

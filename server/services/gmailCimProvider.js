@@ -4,10 +4,14 @@
 import {
   CIM_BODY_PREFIX_CHARS,
   CIM_THREAD_MESSAGE_HEADERS,
+  CIM_THREAD_MESSAGE_HEADER_PREFIXES,
+  cimMessageSenders,
   cimRfcMessageId,
   cimSendResult,
 } from './cimMailProvider.js';
+import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 import { getGmailAccessToken, gmailError } from './gmailConnection.js';
+import { replyFromAddress } from './pursueCimReplyClassifier.js';
 import { RFC_MESSAGE_ID, buildRfc5322Message } from './rfc5322.js';
 
 export const GMAIL_REQUEST_TIMEOUT_MS = 30_000;
@@ -20,6 +24,9 @@ const TOKEN_CODES = new Set(['gmail_not_connected', 'gmail_token_invalid', 'gmai
 const GMAIL_ID = /^[A-Za-z0-9_-]{1,240}$/;
 const MAX_HISTORY_PAGES = 100;
 const METADATA_HEADERS = Object.values(CIM_THREAD_MESSAGE_HEADERS);
+// listMessagesFrom: pages of 100 messages read per broker's search.
+const MAX_SENDER_PAGES = 10;
+const LIST_MAIL_HEADERS = ['List-Id', 'List-Unsubscribe'];
 
 const defaultFetcher = (...args) => globalThis.fetch(...args);
 
@@ -114,10 +121,22 @@ function plainTextData(part) {
   return null;
 }
 
-function normalizeMessage(raw, bodyPrefix) {
+/** The value of the first header whose name starts with `prefix` (any case), or null. */
+function headerWithPrefix(headers, prefix) {
+  const wanted = prefix.toLowerCase();
+  const match = (Array.isArray(headers) ? headers : [])
+    .find((header) => String(header?.name ?? '').toLowerCase().startsWith(wanted));
+  return typeof match?.value === 'string' ? match.value : null;
+}
+
+/** `fullHeaders`: every header of the message, from its full read (metadata names only some). */
+function normalizeMessage(raw, bodyPrefix, fullHeaders = raw?.payload?.headers) {
   const headers = {};
   for (const [key, name] of Object.entries(CIM_THREAD_MESSAGE_HEADERS)) {
     headers[key] = headerValue(raw?.payload?.headers, name);
+  }
+  for (const [key, prefix] of Object.entries(CIM_THREAD_MESSAGE_HEADER_PREFIXES)) {
+    headers[key] = headerWithPrefix(fullHeaders, prefix);
   }
   const message = {
     id: raw.id,
@@ -131,10 +150,10 @@ function normalizeMessage(raw, bodyPrefix) {
   return message;
 }
 
-function metadataUrl(path) {
+function metadataUrl(path, headers = METADATA_HEADERS) {
   const url = new URL(`${API}/${path}`);
   url.searchParams.set('format', 'metadata');
-  for (const name of METADATA_HEADERS) url.searchParams.append('metadataHeaders', name);
+  for (const name of headers) url.searchParams.append('metadataHeaders', name);
   return url;
 }
 
@@ -171,7 +190,7 @@ export function createGmailCimProvider({ storage, config, fetcher = defaultFetch
     const data = plainTextData(full.body.payload);
     const prefix = data === null ? null
       : Buffer.from(data, 'base64url').toString('utf8').slice(0, CIM_BODY_PREFIX_CHARS);
-    return normalizeMessage(raw, prefix);
+    return normalizeMessage(raw, prefix, full.body.payload?.headers);
   }
 
   /** Checkpoint missing or expired: read the new checkpoint first, then every wanted thread. */
@@ -190,6 +209,54 @@ export function createGmailCimProvider({ storage, config, fetcher = defaultFetch
       }
     }
     return { messages, nextCheckpoint: String(historyId), checkpointExpired: true };
+  }
+
+  /**
+   * The ids Gmail lists for one broker's messages: from any of `terms`, received after `after`
+   * (ms). Throws when the list cannot be read or does not end within the page bound, so a partial
+   * list is never taken for the whole one.
+   */
+  async function senderMessageIds(token, { after, terms }) {
+    const url = new URL(`${API}/messages`);
+    // Gmail reads after: in whole seconds; the exact instant is checked on each message.
+    url.searchParams.set('q', `from:(${terms.join(' OR ')}) after:${Math.floor(after / 1000) - 1}`);
+    url.searchParams.set('includeSpamTrash', 'true');
+    url.searchParams.set('maxResults', '100');
+    const ids = [];
+    for (let page = 0; page < MAX_SENDER_PAGES; page += 1) {
+      const response = await gmailRequest(fetcher, token, url);
+      if (!response.ok || !response.body) throw gmailError('gmail_broker_check_failed');
+      for (const entry of Array.isArray(response.body.messages) ? response.body.messages : []) {
+        if (typeof entry?.id !== 'string' || !GMAIL_ID.test(entry.id)) {
+          throw gmailError('gmail_broker_check_failed');
+        }
+        ids.push(entry.id);
+      }
+      if (typeof response.body.nextPageToken !== 'string' || !response.body.nextPageToken) return ids;
+      url.searchParams.set('pageToken', response.body.nextPageToken);
+    }
+    throw gmailError('gmail_broker_check_failed');
+  }
+
+  /** One listed message if it is from one of the brokers since their start, or null. */
+  async function readSenderMessage(token, id, withBodyPrefix, searches) {
+    const response = await gmailRequest(fetcher, token,
+      metadataUrl(`messages/${encodeURIComponent(id)}`, [...METADATA_HEADERS, ...LIST_MAIL_HEADERS]));
+    if (response.status === 404) return null; // deleted for good since it was listed
+    const raw = response.body;
+    const receivedAt = Date.parse(isoFromMillis(raw?.internalDate) ?? '');
+    if (!response.ok || raw?.id !== id || typeof raw.threadId !== 'string' || !Number.isFinite(receivedAt)) {
+      throw gmailError('gmail_broker_check_failed');
+    }
+    const from = normalizeBrokerAddress(replyFromAddress(headerValue(raw.payload?.headers, 'From')));
+    const search = searches.get(from);
+    if (!search || receivedAt < search.after) return null;
+    if (Array.isArray(raw.labelIds) && raw.labelIds.includes('DRAFT')) return null;
+    const listMail = LIST_MAIL_HEADERS.some((name) => headerValue(raw.payload?.headers, name));
+    const message = await readMessage(token, id, withBodyPrefix && !listMail, raw);
+    if (!message) return null;
+    if (withBodyPrefix && listMail) message.bodyPrefix = null;
+    return { ...message, listMail };
   }
 
   return {
@@ -372,6 +439,46 @@ export function createGmailCimProvider({ storage, config, fetcher = defaultFetch
         if (message) messages.push(message);
       }
       return { messages, nextCheckpoint, checkpointExpired: false };
+    },
+
+    /**
+     * New messages from the given senders, in any thread (see cimMailProvider.js). Gmail is
+     * asked for each broker on its own, from that broker's own start. Its search is looser than
+     * an exact address, so a message is kept, and its body read, only when its From is one of
+     * the brokers. A broker whose mail cannot be listed or read is reported in `failed`; the
+     * others are still answered in full.
+     */
+    async listMessagesFrom({ senders = [], recordedIds = async () => [], withBodyPrefix = false } = {}) {
+      const { searches, failed: refused } = cimMessageSenders(senders, senderAddress());
+      const failed = new Set(refused);
+      if (searches.size === 0) return { messages: [], failed: [...failed].sort() };
+      const token = await accessToken();
+      // Which brokers' searches listed each id: a message that cannot be read fails them.
+      const listedBy = new Map();
+      for (const [address, search] of searches) {
+        let ids;
+        try {
+          ids = await senderMessageIds(token, search);
+        } catch {
+          failed.add(address);
+          continue;
+        }
+        for (const id of ids) listedBy.set(id, new Set([...(listedBy.get(id) ?? []), address]));
+      }
+      const recorded = listedBy.size > 0 ? new Set(await recordedIds([...listedBy.keys()])) : new Set();
+      const messages = [];
+      for (const [id, brokers] of listedBy) {
+        if (recorded.has(id)) continue;
+        let message;
+        try {
+          message = await readSenderMessage(token, id, withBodyPrefix, searches);
+        } catch {
+          for (const address of brokers) failed.add(address);
+          continue;
+        }
+        if (message) messages.push(message);
+      }
+      return { messages, failed: [...failed].sort() };
     },
   };
 }

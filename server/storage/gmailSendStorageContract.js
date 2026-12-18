@@ -2,6 +2,7 @@
 // Gmail connection, the Pursue send controls and the conversation Gmail thread.
 // Validation messages name the field only, never its value, so a refresh token can
 // never reach an error message.
+import { sha256 } from '../utils/security.js';
 
 export const PURSUE_SEND_CONTROL_KEYS = Object.freeze({
   live_sending: 'liveSending',
@@ -354,4 +355,189 @@ export function normalizeGmailSentIdentityRow(row) {
     providerMessageId: row.provider === 'gmail' ? row.provider_message_id ?? null : null,
     rfcMessageId: row.rfc_message_id ?? null,
   };
+}
+
+// What the app has sent to a broker and heard back, by address, across every listing. One read
+// answers three questions: has anything gone to this address today, has this broker answered,
+// and which campaigns must stop when they do. Addresses are compared trimmed and lowercased, with
+// any +tag removed from the local part: bob+deals@firm.com and bob@firm.com are one broker.
+const OPEN_CAMPAIGN_STATES = new Set(['queued', 'waiting-on-eligibility', 'initial-pending',
+  'active-follow-up', 'action-required', 'provider-ambiguous']);
+// Accepted, still at the provider, or with an unknown outcome: the broker may have this email.
+export const POSSIBLY_SENT_TRANSMISSION_STATES = Object.freeze(['accepted', 'provider-pending', 'ambiguous']);
+export const BROKER_ANSWER_CLASSIFICATIONS = Object.freeze(['reply', 'stop']);
+// An outbound CRM email in one of these states was accepted by the provider: the app sent it.
+export const SENT_COMMUNICATION_STATES = Object.freeze(['accepted', 'delivered', 'delayed', 'bounced',
+  'complained', 'replied']);
+
+/**
+ * Emails the app sent a broker outside Pursue, as `{ address, at, kind }`: a Stage 1 CIM request
+ * with a durable sent record (a provider acceptance or a provider message id; kind
+ * `cim-request`), and an outbound CRM email the provider accepted (kind `crm`).
+ * `communications[].to_addresses` is an array or its JSON text.
+ */
+export function brokerPriorEmails({ cimRequests = [], communications = [] } = {}) {
+  const emails = [];
+  for (const row of cimRequests) {
+    if (!row.first_provider_accepted_at && !row.provider_message_id) continue;
+    const at = row.first_provider_accepted_at ?? row.first_requested_at ?? row.created_at;
+    if (at && Number.isFinite(Date.parse(at))) {
+      emails.push({ address: row.recipient_email, at: optionalInstant(at), kind: 'cim-request' });
+    }
+  }
+  for (const row of communications) {
+    if (row.direction !== 'outbound' || row.channel !== 'email'
+      || !SENT_COMMUNICATION_STATES.includes(row.delivery_state)
+      || !Number.isFinite(Date.parse(row.occurred_at ?? ''))) continue;
+    let addresses = row.to_addresses;
+    if (typeof addresses === 'string') {
+      try {
+        addresses = JSON.parse(addresses);
+      } catch {
+        addresses = [];
+      }
+    }
+    for (const address of Array.isArray(addresses) ? addresses : []) {
+      if (typeof address === 'string') emails.push({ address, at: optionalInstant(row.occurred_at), kind: 'crm' });
+    }
+  }
+  return emails;
+}
+
+export function normalizeBrokerAddress(value) {
+  const address = String(value ?? '').trim().toLowerCase();
+  const at = address.lastIndexOf('@');
+  const plus = address.indexOf('+');
+  return plus > 0 && plus < at ? `${address.slice(0, plus)}${address.slice(at)}` : address;
+}
+
+/**
+ * The SQL LIKE pattern (backslash escapes) for every +tag form of a normalized broker address,
+ * or null when it has no local part: `bob@firm.com` gives `bob+%@firm.com`.
+ */
+export function brokerAddressTagPattern(address) {
+  const at = address.lastIndexOf('@');
+  if (at < 1) return null;
+  const escape = (text) => text.replace(/[\\%_]/g, '\\$&');
+  return `${escape(address.slice(0, at))}+%@${escape(address.slice(at + 1))}`;
+}
+
+/** `{ recipientAddress }` for one broker, or nothing for every broker the app has a conversation with. */
+export function validateBrokerContactLookup(command = {}) {
+  if (command.recipientAddress === undefined || command.recipientAddress === null) {
+    return { recipientAddress: null };
+  }
+  const recipientAddress = normalizeBrokerAddress(command.recipientAddress);
+  if (recipientAddress.length < 3 || recipientAddress.length > 320) throw invalid('recipientAddress');
+  return { recipientAddress };
+}
+
+/** The earliest of the instants given, as an ISO string, or null when none is one. */
+function earliestInstant(values) {
+  const times = values.map((value) => Date.parse(value ?? '')).filter(Number.isFinite);
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
+}
+
+function byInstant(left, right, instantKey, idKey) {
+  return (Date.parse(left[instantKey] ?? '') || 0) - (Date.parse(right[instantKey] ?? '') || 0)
+    || String(left[idKey]).localeCompare(String(right[idKey]));
+}
+
+/**
+ * Groups raw rows into one contact per normalized address, in address order:
+ * `{ address, conversations, openCampaigns, sends, answers, responded }`.
+ * - `sends`: emails the broker may have, oldest first, each with the instant it was handed over;
+ * - `answers`: recorded broker messages (reply or stop), oldest first. A message answers for the
+ *   conversation it was recorded on and for the address it came from, so a broker who writes from
+ *   a second address the app has also emailed has answered for both;
+ * - `responded`: a conversation or campaign to the address already ended because the broker
+ *   answered, including one recorded before messages were logged.
+ * - `variants`: every exact form of the address the app wrote to, lowercased, with the address
+ *   itself, so a mailbox search can ask for each;
+ * - `firstContactAt`: from when the broker's mail counts: the earliest of the enrollment and
+ *   creation of each open campaign to the address, the first Pursue email that may have reached
+ *   it, and the first email the app sent it any other way (`priorEmails`, brokerPriorEmails): a
+ *   CIM request to any form of the address, a CRM email to a form a listing or CIM request used.
+ *   Null when there is none of these.
+ * `replies` may hold rows of any classification. With `address` set, an address without any
+ * conversation still gets a contact when a recorded answer came from it.
+ */
+export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
+  replies = [], priorEmails = [], address: askedAddress = null }) {
+  const contacts = new Map();
+  const ofConversation = new Map();
+  const ofFingerprint = new Map();
+  const contactFor = (address) => {
+    if (!contacts.has(address)) {
+      const contact = { address, variants: new Set([address]), conversations: [], openCampaigns: [],
+        sends: [], answers: [], responded: false, starts: [] };
+      contacts.set(address, contact);
+      ofFingerprint.set(sha256(address), contact);
+    }
+    return contacts.get(address);
+  };
+  if (askedAddress !== null) contactFor(askedAddress);
+  for (const row of conversations) {
+    const contact = contactFor(normalizeBrokerAddress(row.recipient_address));
+    // A message recorded with the exact address the app wrote to is from this broker too.
+    const exact = String(row.recipient_address ?? '').trim().toLowerCase();
+    contact.variants.add(exact);
+    ofFingerprint.set(sha256(exact), contact);
+    contact.conversations.push({ conversationId: row.id, gmailThreadId: row.gmail_thread_id ?? null,
+      state: row.state });
+    if (row.state === 'responded') contact.responded = true;
+    ofConversation.set(row.id, contact);
+  }
+  for (const row of campaigns) {
+    const contact = ofConversation.get(row.conversation_id);
+    if (!contact) continue;
+    if (row.state === 'responded') contact.responded = true;
+    if (!OPEN_CAMPAIGN_STATES.has(row.state)) continue;
+    contact.starts.push(row.created_at, row.enrollment_created_at);
+    contact.openCampaigns.push({ campaignId: row.id, conversationId: row.conversation_id,
+      opportunityId: row.opportunity_id, state: row.state,
+      terminalRevision: Number(row.terminal_revision), rowVersion: Number(row.row_version) });
+  }
+  for (const row of transmissions) {
+    const contact = ofConversation.get(row.conversation_id);
+    if (!contact || !POSSIBLY_SENT_TRANSMISSION_STATES.includes(row.state)) continue;
+    contact.sends.push({ transmissionId: row.id, conversationId: row.conversation_id,
+      state: row.state, at: optionalInstant(row.provider_seam_entered_at
+        ?? row.provider_invocation_authorized_at ?? row.created_at) });
+  }
+  // A CIM request counts for the broker under any form of the address. A CRM email counts when
+  // it went to a form the app knows for them (`forms`: a listing's or a CIM request's), so a
+  // single-broker read can ask for exactly those.
+  const forms = new Map([...contacts.values()].map((contact) => [contact, new Set(contact.variants)]));
+  for (const email of priorEmails.filter(({ kind }) => kind !== 'crm')) {
+    const contact = contacts.get(normalizeBrokerAddress(email.address));
+    if (!contact) continue;
+    contact.starts.push(email.at);
+    forms.get(contact).add(String(email.address ?? '').trim().toLowerCase());
+  }
+  for (const email of priorEmails.filter(({ kind }) => kind === 'crm')) {
+    const contact = contacts.get(normalizeBrokerAddress(email.address));
+    if (contact && forms.get(contact).has(String(email.address).trim().toLowerCase())) contact.starts.push(email.at);
+  }
+  for (const raw of replies) {
+    if (!BROKER_ANSWER_CLASSIFICATIONS.includes(raw.classification)) continue;
+    const answer = normalizeGmailReplyMessageRow(raw);
+    for (const contact of new Set([ofConversation.get(answer.conversationId),
+      ofFingerprint.get(answer.fromFingerprint)])) {
+      if (contact) contact.answers.push(answer);
+    }
+  }
+  const known = [...contacts.values()]
+    .filter((contact) => contact.conversations.length > 0 || contact.answers.length > 0);
+  return known.map(({ starts, ...contact }) => ({
+    ...contact,
+    firstContactAt: earliestInstant([...starts, ...contact.sends.map((send) => send.at)]),
+    variants: [...contact.variants].sort(),
+    conversations: contact.conversations.sort((left, right) =>
+      left.conversationId.localeCompare(right.conversationId)),
+    openCampaigns: contact.openCampaigns.sort((left, right) =>
+      left.campaignId.localeCompare(right.campaignId)),
+    sends: contact.sends.sort((left, right) => byInstant(left, right, 'at', 'transmissionId')),
+    answers: contact.answers.sort((left, right) => byInstant(left, right, 'messageAt', 'gmailMessageId')),
+  })).sort((left, right) => left.address.localeCompare(right.address));
 }

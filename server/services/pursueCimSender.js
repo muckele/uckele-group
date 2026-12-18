@@ -6,20 +6,35 @@
 //      through Gmail's own Sent mail (findSent), never sent again (Review Focus 3);
 //   3b. Gmail replies recorded by the reply poller but not yet applied are applied, so a
 //      conversation reopened by step 3 stops before its next follow-up;
+//   3c. when something is due, a full reply poll of its own (pursueCimReplyPoller.js): new mail
+//      from any broker we have emailed stops everything to that broker before anything is sent.
+//      If it fails, nothing is sent in this run, initial emails included. A broker whose own mail
+//      alone could not be searched gets nothing in this run (broker_mail_unchecked), and an
+//      address the search cannot take is never emailed at all (broker_address_unsearchable).
+//      With nothing due, the run ends here;
 //   4. initial emails inside their campaign's weekday 08:00-17:00 local window;
 //   5. due follow-ups, only while reply checking is on and has completed a run in the last
 //      30 minutes (otherwise each is held with reply_poller_off or reply_poller_stale).
+// One broker address gets at most one email per local calendar day, initials and follow-ups
+// together, across every listing (pursueBrokerContact.js). The one due first goes; the others are
+// skipped with recipient_daily_limit, stay scheduled, and go out on a later day. A broker who has
+// emailed the owner gets nothing at all (broker_already_replied).
 // Sends go one at a time: prepare, check the prepared email's wording is still the current
-// wording, issue the one-time authorization (only while Live sending is on), the final gate,
-// then Gmail, then finalize or reconcile. A touch whose claim lapsed is
-// picked up again (Ruling L); nothing that may have reached Gmail is ever prepared or sent again.
+// wording, ask Gmail about this broker's new mail once more and read their records again (a
+// failed check holds only this broker: broker_mail_unchecked), issue the one-time authorization
+// (only while Live sending is on), the final gate, then Gmail, then finalize or reconcile. A touch whose claim
+// lapsed is picked up again (Ruling L); nothing that may have reached Gmail is ever prepared or
+// sent again.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { cimProviderUsesGmail, getConfig } from '../config.js';
 import { sha256, stableCanonicalJson } from '../utils/security.js';
+import { cimSearchableAddress } from './cimMailProvider.js';
 import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { ownerBusinessDate } from './dealHunterFreshInboxPolicy.js';
 import { createGmailCimProvider } from './gmailCimProvider.js';
+import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
+import { BROKER_ADDRESS_UNSEARCHABLE, readBrokerSendHold } from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
 import { authorizePreparedCimTransmission } from './pursueCimFinalGate.js';
 import { buildPursueFollowUpPayload, loadPursueFollowUpAuthority } from './pursueCimFollowUpHooks.js';
@@ -31,7 +46,12 @@ import {
   reconcileCimProviderTransmission,
 } from './pursueCimProvider.js';
 import { readPursueCimProviderReadiness } from './pursueCimReadiness.js';
-import { applyPendingPursueCimReplies, readPursueReplyPollerHold } from './pursueCimReplyPoller.js';
+import {
+  applyPendingPursueCimReplies,
+  checkPursueBrokerMail,
+  readPursueReplyPollerHold,
+  runPursueCimReplyPoll,
+} from './pursueCimReplyPoller.js';
 import { pursueCimWordingDigest, pursueCimWordingTagValue } from './pursueCimTemplates.js';
 import { refreshPursueEmailSignature, usablePursueSignature } from './pursueEmailSignature.js';
 
@@ -42,6 +62,9 @@ const AUTHORIZATION_TTL_MS = 10 * 60 * 1000;
 // A seam entered this recently may belong to a send still in flight in another process.
 const RECONCILE_GRACE_MS = 10 * 60 * 1000;
 const LIST_LIMIT = 100;
+// Due emails are listed a page (LIST_LIMIT) at a time, up to this many pages a run, so one
+// broker's many held emails never hide another broker's behind them.
+const LIST_PAGES = 20;
 const WINDOW_START_MINUTE = 8 * 60;
 const WINDOW_END_MINUTE = 17 * 60;
 // A follow-up picked up after its local due date goes out only in a weekday's 08:00 window.
@@ -50,6 +73,10 @@ const LATE_FOLLOW_UP_WINDOW_END_MINUTE = 9 * 60;
 const RUN_STOPPING_GATE_REFUSALS = new Set(['provider_readiness_unavailable', 'central_pause',
   'contact_rule_off', 'capability_inactive', 'profile_mismatch']);
 const CODE = /^[a-z][a-z0-9_]{0,79}$/;
+// Why a run sent nothing: it could not check the owner's mailbox for new broker mail first.
+export const BROKER_MAIL_CHECK_FAILED = 'broker_mail_check_failed';
+// Why one broker's email waits: their new mail could not be searched in this run.
+export const BROKER_MAIL_UNCHECKED = 'broker_mail_unchecked';
 // The release reason when prepared emails are re-prepared because the wording changed.
 export const PURSUE_WORDING_CHANGED_RELEASE = 'pursue_wording_changed';
 
@@ -279,7 +306,8 @@ export async function reevaluateWaitingPursuitEnrollments({ storage, now = new D
 
 /**
  * One sender run. Returns `{ sentInitial, sentFollowUps, expired, reconciled, skipped, failed,
- * ambiguous, stoppedFor? }`; `stoppedFor` is 'provider_quota' or 'not_ready'.
+ * ambiguous, stoppedFor? }`; `stoppedFor` is 'provider_quota', 'not_ready' or
+ * 'broker_mail_check_failed'.
  *
  * `clock` returns the current instant on every call; each gate attempt reads its own instant.
  * The authority readers are injectable for tests and default to the production readers.
@@ -293,8 +321,10 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   if (!storage) throw new Error('Pursue sender storage is unavailable');
   const resolvedConfig = config || getConfig();
   const instant = () => isoInstant(clock ? clock() : now ?? new Date());
+  // brokersUnchecked: how many brokers got nothing in this run because their mail couldn't be
+  // checked (broker_mail_unchecked) or can't be searched at all (broker_address_unsearchable).
   const summary = { sentInitial: 0, sentFollowUps: 0, expired: 0, reconciled: 0, released: 0,
-    skipped: {}, failed: 0, ambiguous: 0 };
+    skipped: {}, failed: 0, ambiguous: 0, brokersUnchecked: 0 };
   const skip = (reason) => { summary.skipped[reason] = (summary.skipped[reason] || 0) + 1; };
   // Set once this run released prepared emails for a wording change: the lapsed rows listed
   // before that release are skipped under their own code (they are prepared again below).
@@ -362,6 +392,15 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   // before anything is sent. A conversation whose reply still cannot be applied gets nothing
   // this run; if the pending replies cannot be read at all, nothing is sent.
   let replyHeldConversationIds;
+  // Brokers whose new mail this run could not search: nothing goes to them in this run.
+  const uncheckedBrokers = new Set();
+  // Why each broker (address and timezone) was held in this run (brokerHeld).
+  const heldBrokers = new Map();
+  const notCheckedBrokers = new Set();
+  const notChecked = (address) => {
+    notCheckedBrokers.add(normalizeBrokerAddress(address));
+    summary.brokersUnchecked = notCheckedBrokers.size;
+  };
   try {
     replyHeldConversationIds = (await applyPendingPursueCimReplies({ storage, now: instant }))
       .pendingConversationIds;
@@ -374,6 +413,14 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     skip('provider_quota_wait');
     return summary;
   }
+
+  // 3c. A broker who has emailed since the last reply poll stops before anything is sent. The
+  // check reads the mailbox only when something is due. A run that skips it sends nothing, even
+  // if an email falls due while it goes on: the next run checks first.
+  const somethingDue = (await lapsedPreparations()).length > 0
+    || (await dueInitialTouches()).length > 0 || (await dueFollowUpTouches()).length > 0;
+  if (!somethingDue) return summary;
+  if (!(await brokerMailChecked())) return stop(BROKER_MAIL_CHECK_FAILED, BROKER_MAIL_CHECK_FAILED);
 
   const chain = await currentChain();
   // Follow-ups (never initial emails) wait while reply checking is off or not running, so a
@@ -400,18 +447,73 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     return null;
   };
   // A touch whose claim lapsed while it held a prepared transmission (Ruling L).
-  const recovered = await each(await storage.listLapsedCimPreparedTouches({
-    now: instant().toISOString(), limit: LIST_LIMIT }), recoverLapsedPreparation, 'recovery_failed');
+  const recovered = await each(await lapsedPreparations(), recoverLapsedPreparation, 'recovery_failed');
   if (recovered) return recovered;
-  // 4. Initial emails.
-  const initials = await each(await storage.listDueCimInitialTouches({
-    now: instant().toISOString(), limit: LIST_LIMIT }), sendDueInitial, 'initial_failed');
+  // 4. Initial emails, oldest due first. A broker gets one email a day, so an initial waits
+  // for a follow-up to the same broker that has been due longer, and is tried after it.
+  const dueInitials = await dueInitialTouches();
+  const dueSince = new Map();
+  for (const row of dueInitials.length > 0 ? await dueFollowUpTouches() : []) {
+    const address = normalizeBrokerAddress(row.recipient_address);
+    dueSince.set(address, Math.min(Date.parse(row.due_at), dueSince.get(address) ?? Infinity));
+  }
+  const waitsForFollowUp = (row) =>
+    dueSince.get(normalizeBrokerAddress(row.recipient_address)) < Date.parse(row.due_at);
+  const initials = await each(dueInitials.filter((row) => !waitsForFollowUp(row)),
+    sendDueInitial, 'initial_failed');
   if (initials) return initials;
-  // 5. Follow-ups.
-  const followUps = await each(await storage.listDueCimFollowUpTouches({
-    now: instant().toISOString(), limit: LIST_LIMIT }), sendDueFollowUp, 'follow_up_failed');
+  // 5. Follow-ups, oldest due first, then the initial emails that waited for one.
+  const followUps = await each(await dueFollowUpTouches(), sendDueFollowUp, 'follow_up_failed');
   if (followUps) return followUps;
+  const waited = await each(dueInitials.filter(waitsForFollowUp), sendDueInitial, 'initial_failed');
+  if (waited) return waited;
   return summary;
+
+  /**
+   * True when every new broker message was read and recorded, except from the brokers whose mail
+   * could not be searched: those are held in this run (uncheckedBrokers).
+   */
+  async function brokerMailChecked() {
+    try {
+      const poll = await runPursueCimReplyPoll({ storage, mailProvider: provider, now: instant,
+        config: resolvedConfig, uncheckedBrokers });
+      if (poll.stoppedFor || poll.failed > 0) return false;
+      for (const conversationId of await storage.listGmailPendingReplyConversationIds()) {
+        replyHeldConversationIds.add(conversationId);
+      }
+      return true;
+    } catch (error) {
+      const code = errorCode(error, '');
+      if (code) skip(code);
+      return false;
+    }
+  }
+
+  function lapsedPreparations() {
+    return storage.listLapsedCimPreparedTouches({ now: instant().toISOString(), limit: LIST_LIMIT });
+  }
+
+  function dueInitialTouches() {
+    return everyPage((page) => storage.listDueCimInitialTouches(page));
+  }
+
+  function dueFollowUpTouches() {
+    return everyPage((page) => storage.listDueCimFollowUpTouches(page));
+  }
+
+  /** Every row of a due list, oldest due first: each page starts after the last row before. */
+  async function everyPage(list) {
+    const now = instant().toISOString();
+    const rows = [];
+    let after = null;
+    for (let page = 0; page < LIST_PAGES; page += 1) {
+      const batch = await list({ now, limit: LIST_LIMIT, ...(after ? { after } : {}) });
+      rows.push(...batch);
+      if (batch.length < LIST_LIMIT) break;
+      after = { dueAt: batch.at(-1).due_at, touchId: batch.at(-1).touch_id };
+    }
+    return rows;
+  }
 
   async function gmailConnected() {
     try {
@@ -442,12 +544,53 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   // `dueLocal`) goes out any time in the window on its own local due date; once that date has
   // passed it waits for a weekday's 08:00 window, so a missed follow-up goes out the next
   // weekday morning, once (the next touch is scheduled from its acceptance).
-  async function inWindow(touchId, dueLocal) {
-    const timezone = await timezoneOf(touchId);
+  function inWindow(timezone, dueLocal) {
     if (!timezone) return false;
     const at = instant();
     return dueLocal === undefined ? pursueSendWindow(at, timezone)
       : pursueFollowUpSendable(at, timezone, dueLocal);
+  }
+
+  /**
+   * Skips this email when its broker may not be emailed now: an address the mailbox search
+   * cannot take, a broker whose mail this run could not check, or the durable records.
+   */
+  async function brokerHeld({ address, timezone }) {
+    // A broker held once stays held for the rest of the run (nothing is sent to them in it), so
+    // their other due emails are skipped without reading their records again.
+    const key = `${normalizeBrokerAddress(address)}\n${timezone}`;
+    const hold = heldBrokers.get(key) ?? (!cimSearchableAddress(address) ? BROKER_ADDRESS_UNSEARCHABLE
+      : uncheckedBrokers.has(normalizeBrokerAddress(address)) ? BROKER_MAIL_UNCHECKED
+        : await readBrokerSendHold({ storage, address, at: instant(), timezone }));
+    if (hold) {
+      heldBrokers.set(key, hold);
+      skip(hold);
+      if (hold === BROKER_ADDRESS_UNSEARCHABLE || hold === BROKER_MAIL_UNCHECKED) notChecked(address);
+    }
+    return Boolean(hold);
+  }
+
+  /**
+   * True when this broker's new mail was just checked in full (checkPursueBrokerMail). Otherwise
+   * the broker gets nothing more in this run: skipped with broker_mail_unchecked.
+   */
+  async function brokerMailCheckedFor(address) {
+    const key = normalizeBrokerAddress(address);
+    let checked = false;
+    if (!uncheckedBrokers.has(key)) {
+      try {
+        checked = await checkPursueBrokerMail({ storage, mailProvider: provider, now: instant,
+          config: resolvedConfig, address });
+      } catch {
+        checked = false;
+      }
+    }
+    if (!checked) {
+      uncheckedBrokers.add(key);
+      skip(BROKER_MAIL_UNCHECKED);
+      notChecked(address);
+    }
+    return checked;
   }
 
   async function liveSendingOn() {
@@ -516,7 +659,7 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
   }
 
   /** Authorizes, gates and sends one prepared transmission. Returns a stop summary or null. */
-  async function sendPrepared({ transmission, kind, activation, recipientFingerprint }) {
+  async function sendPrepared({ transmission, kind, activation, recipientFingerprint, broker }) {
     const followUp = kind !== 'initial';
     const capability = followUp ? 'fl04c-followup' : 'fl04b-initial';
     const writerPath = followUp ? 'pursue-cim-follow-up' : 'pursue-cim-initial';
@@ -526,6 +669,12 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
       skip(wording === 'changed' ? 'wording_changed' : 'signature_unavailable');
       return null;
     }
+    // At the last moment: the broker's records, this broker's own new mail, then their records
+    // again. An email refused here keeps its prepared transmission and is picked up again once
+    // its claim lapses.
+    if (await brokerHeld(broker)) return null;
+    if (!(await brokerMailCheckedFor(broker.address))) return null;
+    if (await brokerHeld(broker)) return null;
     const { authorization, reason } = await issueAuthorization({ transmission, capability,
       writerPath, activation, recipientFingerprint });
     if (!authorization) {
@@ -590,10 +739,14 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     }
     const activation = followUp ? chain.followUp : chain.initial;
     if (!activation) return stop('not_ready', 'capability_inactive');
-    if (!(await inWindow(row.touch_id, followUp ? String(row.due_local ?? '') : undefined))) {
+    const timezone = await timezoneOf(row.touch_id);
+    if (!inWindow(timezone, followUp ? String(row.due_local ?? '') : undefined)) {
       skip('outside_send_window');
       return null;
     }
+    const conversation = await storage.getPursueCimBrokerConversation(row.conversation_id);
+    const broker = { address: conversation?.recipient_address, timezone };
+    if (await brokerHeld(broker)) return null;
     if (!(await liveSendingOn())) return stop('not_ready', 'live_sending_off');
     const claimTokenDigest = randomClaimDigest();
     const claimAt = instant();
@@ -612,15 +765,18 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
       return null;
     }
     return sendPrepared({ transmission: renewal.transmission, kind: row.kind, activation,
-      recipientFingerprint: row.recipient_fingerprint });
+      recipientFingerprint: row.recipient_fingerprint, broker });
   }
 
   async function sendDueInitial(candidate) {
     if (!chain.initial) return stop('not_ready', 'capability_inactive');
-    if (!(await inWindow(candidate.touch_id))) {
+    const broker = { address: candidate.recipient_address,
+      timezone: await timezoneOf(candidate.touch_id) };
+    if (!inWindow(broker.timezone)) {
       skip('outside_send_window');
       return null;
     }
+    if (await brokerHeld(broker)) return null;
     if (!(await liveSendingOn())) return stop('not_ready', 'live_sending_off');
     let prepared;
     try {
@@ -635,7 +791,8 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
       return null;
     }
     return sendPrepared({ transmission: prepared.transmission, kind: 'initial',
-      activation: chain.initial, recipientFingerprint: candidate.campaign_recipient_fingerprint });
+      activation: chain.initial, recipientFingerprint: candidate.campaign_recipient_fingerprint,
+      broker });
   }
 
   async function sendDueFollowUp(candidate) {
@@ -646,10 +803,13 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     if (!chain.followUp || chain.followUp.id !== candidate.activation_id) {
       return stop('not_ready', 'capability_inactive');
     }
-    if (!(await inWindow(candidate.touch_id, String(candidate.dueLocal ?? '')))) {
+    const broker = { address: candidate.recipient_address,
+      timezone: await timezoneOf(candidate.touch_id) };
+    if (!inWindow(broker.timezone, String(candidate.dueLocal ?? ''))) {
       skip('outside_send_window');
       return null;
     }
+    if (await brokerHeld(broker)) return null;
     if (!(await liveSendingOn())) return stop('not_ready', 'live_sending_off');
     let prepared;
     try {
@@ -669,7 +829,7 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
       return null;
     }
     return sendPrepared({ transmission: prepared.transmission, kind: candidate.kind,
-      activation: chain.followUp, recipientFingerprint: candidate.recipient_fingerprint });
+      activation: chain.followUp, recipientFingerprint: candidate.recipient_fingerprint, broker });
   }
 }
 

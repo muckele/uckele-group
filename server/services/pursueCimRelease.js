@@ -1,4 +1,5 @@
 import { sha256, stableCanonicalJson } from '../utils/security.js';
+import { cimSearchableAddress } from './cimMailProvider.js';
 import { isContactRuleCampaign } from './pursueCimContactPolicy.js';
 
 const terminalCampaignStates = new Set([
@@ -193,6 +194,8 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
   const canStop = Boolean(campaign && status.code !== 'expired'
     && !terminalCampaignStates.has(campaign.state));
   const releasedTransmission = publicTransmission({ transmission, communication, cadenceContext });
+  const recipientAddress = String(conversation?.recipient_address
+    ?? releasedTransmission?.addressing?.to?.[0] ?? '').trim();
   const authorizationStatus = !liveAuthorization ? '' : liveAuthorization.withdrawn_at
     ? 'withdrawn' : liveAuthorization.consumed_at ? 'consumed'
       : Date.parse(liveAuthorization.expires_at) <= Date.parse(projectedAt) ? 'expired' : 'current';
@@ -228,6 +231,9 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
     recipientAuthority: campaign ? {
       address: boundedText(conversation?.recipient_address
         ?? releasedTransmission?.addressing?.to?.[0], 320),
+      // False when the inbox search can't take the address, so the sender never emails it;
+      // null when there is no address to judge.
+      searchable: recipientAddress ? cimSearchableAddress(recipientAddress) : null,
       authorityId: boundedText(campaign.recipient_authority_id, 240),
       fingerprint: boundedText(campaign.recipient_fingerprint, 64),
       permissionVersion: boundedText(campaign.permission_version, 240),

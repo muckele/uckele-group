@@ -18,8 +18,10 @@ export const PURSUE_GMAIL_CAPABILITY_CHAIN = Object.freeze([
 ]);
 export const PURSUE_GMAIL_CAPABILITY_POLICY = 'pursue-gmail-live-sending-v1';
 // Follow-up capacity under Live sending. Gmail's own quota is the real limit (spec §5.6);
-// these only bound a runaway loop. One follow-up per recipient address per day is the
-// cadence's own pace (every 2 business days), with room for a broker on several listings.
+// these only bound a runaway loop. The recipient cap counts follow-ups to one address over a
+// rolling 24 hours, so it is not the owner's one-email-a-day rule: the sender enforces that
+// itself, per local calendar day and for initial emails too (pursueBrokerContact.js). A cap of
+// 1 here would hold a follow-up deferred to the next 08:00 window behind yesterday's 09:35 send.
 export const PURSUE_GMAIL_FOLLOW_UP_DAILY_CAP = 500;
 export const PURSUE_GMAIL_FOLLOW_UP_RECIPIENT_CAP = 3;
 
