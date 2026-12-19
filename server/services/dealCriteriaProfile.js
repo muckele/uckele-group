@@ -88,7 +88,7 @@ function evaluateRevenue(deal, profile) {
 }
 
 function evaluateAge(deal, profile) {
-  const observed = businessAgeYears(finiteNumber(deal.scoringYearsEstablished ?? deal.yearsEstablished));
+  const observed = businessAgeYears(finiteNumber(deal.yearsEstablished));
   const limit = { min: profile.minimumYearsEstablished };
   const flag = String(deal.fiveYearsFlag ?? '').trim();
   const flaggedYoung = isNoAnswer(flag);
@@ -113,7 +113,7 @@ const limitChecks = Object.freeze([
 function evaluateLimit(evaluate, deal, profile) {
   const result = evaluate(asJudged(deal), profile);
   // Unknown only because a cell it is worked out from could not be read, not because nothing was said.
-  const unread = result.outcome === 'unknown' && deal.scoringAmounts && evaluate(deal, profile).outcome !== 'unknown';
+  const unread = result.outcome === 'unknown' && evaluate(asJudged({ ...deal, scoringAmounts: null }), profile).outcome !== 'unknown';
   return unread ? { ...result, ownerDecides: true } : result;
 }
 
@@ -123,12 +123,10 @@ function evaluateLimit(evaluate, deal, profile) {
  */
 export function limitQuestionsBetween(deal = {}, other = {}) {
   const profile = getDealCriteriaProfile();
-  const years = (record) => record.scoringYearsEstablished ?? record.yearsEstablished ?? null;
-  const own = { ...asJudged(deal), scoringYearsEstablished: years(deal) };
-  const { annualProfit, annualRevenue, askingPrice } = asJudged(other);
+  const own = asJudged(deal);
+  const { annualProfit, annualRevenue, askingPrice, profitMultiple, yearsEstablished, fiveYearsFlag } = asJudged(other);
   const theirs = Object.entries({
-    annualProfit, annualRevenue, askingPrice,
-    profitMultiple: other.profitMultiple, scoringYearsEstablished: years(other), fiveYearsFlag: other.fiveYearsFlag,
+    annualProfit, annualRevenue, askingPrice, profitMultiple, yearsEstablished, fiveYearsFlag,
   }).filter(([, value]) => value !== null && value !== undefined && value !== '');
   const filled = { ...Object.fromEntries(theirs), ...Object.fromEntries(Object.entries(own)
     .filter(([, value]) => value !== null && value !== undefined && value !== '')) };

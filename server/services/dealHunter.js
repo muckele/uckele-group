@@ -1193,7 +1193,7 @@ export function scoreDeal(deal, ledger = null) {
   const record = ledger && typeof ledger.baseline === 'function' ? ledger : null;
   const completeness = dealCompleteness(deal);
   // Not the stored numbers where the source cell states another amount (see listingLimitCells.js).
-  const { annualProfit, annualRevenue, askingPrice } = asJudged(deal);
+  const { annualProfit, annualRevenue, askingPrice, yearsEstablished } = asJudged(deal);
   const profitUnread = annualProfit === null && deal.annualProfit !== null;
   const category = excludedCategoryMatches(deal);
   const matches = {
@@ -1279,7 +1279,6 @@ export function scoreDeal(deal, ledger = null) {
     }
   }
 
-  const yearsEstablished = deal.scoringYearsEstablished ?? deal.yearsEstablished;
   const businessAge = businessAgeYears(yearsEstablished);
   if (businessAge !== null) {
     if (businessAge >= acquisitionLimits.minimumYearsEstablished) {

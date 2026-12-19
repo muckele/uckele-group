@@ -111,7 +111,7 @@ test('a "no" to five years stays a "no" with a reason behind it', () => {
 
 test('a count of locations is not the age of the business', () => {
   assert.equal(imported({ 'Years Established': '3 locations, 24 years' }).group, 'auto');
-  assert.deepEqual(imported({ 'Years Established': '24 employees, 3 years' }).failed, ['age']);
+  assert.deepEqual(imported({ 'Years Established': '3 locations, 4 years' }).failed, ['age']);
   assert.equal(imported({ 'Years Established': '3 locations, 1998' }).group, 'auto');
   assert.equal(imported({ 'Years Established': '3rd generation, 1960' }).group, 'review');
 });
@@ -173,6 +173,29 @@ test('under five years is a fail, not a question', () => {
     assert.notEqual(result.group, 'auto', text);
     assert.equal(result.mustHaves.find((entry) => entry.id === 'age').observed, null, text);
   }
+});
+
+test('a small number is the age only in a plain cell', () => {
+  const clean = imported();
+  const recent = new Date().getFullYear() - 3;
+  for (const text of ['Over 2 decades', '2 decades', '3 generations', '4th generation, 60 years', '2 yrs under current owner, est 1985',
+    '2 yrs under current owner', '4 years w/ current owner; 30 years total', 'Apr-04', '4+ years', 'Over 4 years', '24 employees, 3 years',
+    '4-6 years', `Reopened ${recent}`]) {
+    const result = imported({ 'Years Established': text });
+    const age = result.mustHaves.find((entry) => entry.id === 'age');
+    assert.deepEqual([result.group, age.outcome, age.observed, result.notes], ['review', 'unknown', null,
+      ['Years in business is not one clear number']], text);
+    assert.ok(result.score >= clean.score - 6, `${text}: no cap, got ${result.score}`);
+  }
+  for (const text of ['4', '4 years', '4.5 yrs', `Est. ${recent}`, `Founded in ${recent} (3 years)`, `March ${recent}`, `3/1/${recent}`,
+    '18 months', '1 year 6 months', '2-3 years', 'Under 5 years', '3 years in business', `Opened ${recent}; acquired by current owner ${recent + 1}`]) {
+    const result = imported({ 'Years Established': text });
+    assert.deepEqual([result.group, result.failed, result.notes], ['below-review', ['age'], []], text);
+  }
+  // A plain answer to "5+ years?" still counts beside a cell that cannot be read.
+  assert.equal(imported({ 'Years Established': '3 generations', '5+ Years In Business': 'Yes' }).mustHaves.find((entry) => entry.id === 'age').outcome, 'pass');
+  // A copy that takes the cell over takes its question too.
+  assert.equal(merged({ 'Years Established': '' }, dropped({ 'Years Established': '3 generations' })).group, 'review');
 });
 
 test('one amount with an ordinary note stays automatic', () => {

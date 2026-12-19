@@ -28,8 +28,9 @@ const smallestAmount = 10_000;
 // The words a limit cell may hold beside its one number. With any other word ("50% stake", "loss",
 // "projected", "minimum bid") the number may mean something else, and the owner decides.
 const words = (...list) => new RegExp(`(?<![a-z\\d])(?:${list.flat().join('|')})(?![a-z\\d])`, 'gi');
-const dates = ['\\d{1,2}/(?:\\d{1,2}/)?(?:\\d{4}|\\d{2})', '(?:19|20)\\d{2}', '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may'
-  + '|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?'];
+const monthName = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may'
+  + '|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
+const dates = ['\\d{1,2}/(?:\\d{1,2}/)?(?:\\d{4}|\\d{2})', '(?:19|20)\\d{2}', monthName];
 const ordinary = [dates, 'usd?', 'dollars?', 'approx(?:\\.|imately)?', 'about', 'around', 'roughly', 'annual(?:ly)?', 'yearly',
   '(?:per|an?) (?:year|yr|annum)', 'years?', 'yrs?', 'ttm', 't-?12m?', 'ltm', '(?:trailing|last|past) (?:twelve|12) months',
   'fiscal', "fy ?'?(?:\\d{4}|\\d{2})?", '\\d+ locations?', 'as of', 'in', 'for', 'of', 'the', 'is', 'and'].flat();
@@ -103,7 +104,8 @@ function statedAmount(field, text, stored, tokens) {
 }
 
 /** The deal with the numbers its limits are judged on in place of the stored ones. */
-export const asJudged = (deal) => (deal?.scoringAmounts ? { ...deal, ...deal.scoringAmounts } : deal);
+export const asJudged = (deal = {}) => ({ ...deal, yearsEstablished: deal.scoringYearsEstablished ?? deal.yearsEstablished,
+  ...deal.scoringAmounts });
 
 function multipleQuestion(text, stored) {
   if (stored === null) return '';
@@ -141,15 +143,28 @@ export function yearsUpperBound(text) {
 // How long the present owner has had it says nothing about the age of the business.
 const ownersTime = /(?:\d+\+? ?(?:(?:years?|yrs?) ?)?\(?)?(?:(?:acquired|purchased|bought|under|with|by|the) )*(?:(?:current|present) owner(?:s|ship)?(?: (?:since|for))?|owner (?:since|for))(?: \d{4}| \d+ ?(?:years?|yrs?))?/gi;
 
+// "4", "Est. 2023" and "18 months" say the business is young. "Over 2 decades" and "3 generations"
+// only start with a small number, and "Apr-04" is a date.
+function plainlyYoung(text, age) {
+  const kept = yearsUpperBound(text)?.rest ?? text;
+  const numbers = [...kept.matchAll(/(\d+(?:\.\d+)?)( ?(?:months?|mos?)\b)?/gi)];
+  const rest = without(kept, numbers.map((match) => ({ start: match.index, end: match.index + match[0].length })));
+  const young = ([, number, months]) => (businessAgeYears(Number(number)) ?? Infinity) / (months ? 12 : 1) < acquisitionLimits.minimumYearsEstablished;
+  return age >= 0 && (numbers.length > 0 || age === youngerThanMinimumYears) && numbers.every(young)
+    && !hasOtherWords('yearsEstablished', rest) && !/\b(?:plus|over|more than)\b/i.test(rest)
+    && (/\d{4}/.test(text) || !words(monthName).test(rest));
+}
+
 function yearsQuestion(cell, age) {
   const minimum = acquisitionLimits.minimumYearsEstablished;
-  if (age === null || age < minimum) return '';
+  if (age === null) return '';
   const text = cell.replace(/\s+/g, ' ').replace(ownersTime, ' ')
     // Only the year of a date, and only the number of "3 locations", "1960's" or "25+".
     .replace(/\b\d{1,2}\/(?:\d{1,2}\/)?(?=\d{4}\b)|\b\d+ locations?\b|(?<=\b[a-z]{3,9}\.? )\d{1,2},(?= \d{4}\b)/gi, ' ')
-    .replace(/\b(\d{4})(?:-\d{2}-\d{2}\b|'?s\b)/g, '$1').replace(/(?<=\d(?: ?(?:years?|yrs?))?) ?\+/gi, ' ');
-  const numbers = [...text.matchAll(/\d+(?:\.\d+)?/g)];
-  const young = numbers.some(([number]) => businessAgeYears(Number(number)) < minimum);
+    .replace(/\b(\d{4})(?:-\d{2}-\d{2}\b|'?s\b)/g, '$1');
+  if (age < minimum) return plainlyYoung(text, age) ? '' : 'is not one clear number';
+  const numbers = [...text.matchAll(/(\d+(?:\.\d+)?)(?: ?(?:years?|yrs?))?(?: ?\+)?/gi)];
+  const young = numbers.some(([, number]) => businessAgeYears(Number(number)) < minimum);
   const rest = without(text, numbers.map((match) => ({ start: match.index, end: match.index + match[0].length })));
   return young || /-\s*$/.test(text) || hasOtherWords('yearsEstablished', rest) ? 'is not one clear number' : '';
 }
@@ -177,6 +192,7 @@ export function readLimitCells(cells, deal, age) {
     const amount = statedAmount(field, text, stored, tokens);
     if (amount !== undefined) scoringAmounts[field] = amount;
   }
+  if (found.yearsEstablished && age < acquisitionLimits.minimumYearsEstablished) scoringAmounts.yearsEstablished = null;
   return { scoringAmounts, limitQuestions: Object.fromEntries(Object.keys(limitCellLabels).filter((field) => found[field])
     .map((field) => [field, `${limitCellLabels[field]} ${found[field]}`])) };
 }
