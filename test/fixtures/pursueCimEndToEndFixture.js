@@ -1477,7 +1477,8 @@ function heldUntilTheOwnerActs({ change, hold, clicks, firstEmailSent }) {
 
     // Request SIM again can't clear a lowered priority, so it approves nothing.
     if (hold.includes('priority-not-high')) {
-      await ownerRequestsSim(world, opportunityId);
+      const again = await ownerRequestsSim(world, opportunityId);
+      assert.deepEqual(again.notice, { code: 'campaign_on_hold', hold, approved: false });
       assert.deepEqual(await shownHold(world, opportunityId), hold);
       await nothingGoesOut(world, ['2030-01-14']);
     }
@@ -1505,6 +1506,7 @@ function requestSimAgainResumes({ firstEmailSent }) {
     await nothingGoesOut(world);
     const again = await ownerRequestsSim(world, opportunityId);
     assert.equal(again.notice?.code, 'campaign_confirmed');
+    assert.match(again.notice.message, /its emails will continue\.$/);
     assert.deepEqual(await shownHold(world, opportunityId), []);
     const resumed = await sendAt(world, pacific('2030-01-14', '08:05'));
     assert.deepEqual([resumed.sentInitial, resumed.sentFollowUps], firstEmailSent ? [0, 1] : [1, 0],
@@ -1531,6 +1533,40 @@ function refusedRequestSimApprovesNothing({ end, refusal }) {
     await nothingGoesOut(world);
     assert.equal((await world.campaignFor(opportunityId)).state, 'stopped');
   };
+}
+
+/** Request SIM never promises emails that won't go out, and what it answers is what the card then says. */
+async function requestSimAnswersWhatIsTrue(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  // Sending is off altogether: the approval counts, and the answer says what else it takes.
+  for (const [off, on] of [[() => world.control('live_sending', false), () => world.control('live_sending', true)],
+    [() => setCimOutreachPaused({ paused: true, actor: OWNER, reason: 'break', storage: world.storage }),
+      () => setCimOutreachPaused({ paused: false, actor: OWNER, reason: 'back', storage: world.storage })]]) {
+    await off();
+    await rescored(world, opportunityId);
+    const { notice } = await ownerRequestsSim(world, opportunityId);
+    assert.equal(notice.code, 'campaign_confirmed');
+    assert.match(notice.message, /will continue once sending is on again in Operations\.$/);
+    await on();
+    await world.run(`UPDATE deal_hunter_opportunity_scores SET reviewed_semantic_digest = 'sd-before'
+      WHERE opportunity_id = ?`, opportunityId);
+  }
+
+  // The listing itself changes at the moment the owner approves it: that can't be cleared.
+  const { storage } = world;
+  world.storage = new Proxy(storage, { get: (target, key) => (key !== 'setDealHunterOpportunityOperatorDecision'
+    ? Reflect.get(target, key) : async (decision) => {
+      const updated = await target.setDealHunterOpportunityOperatorDecision(decision);
+      await world.run(`UPDATE deal_hunter_opportunities SET material_revision = material_revision + 1
+        WHERE opportunity_id = ?`, opportunityId);
+      return updated;
+    }) });
+  const late = await ownerRequestsSim(world, opportunityId);
+  world.storage = storage;
+  assert.deepEqual(late.notice, { code: 'campaign_on_hold', hold: ['listing-changed'], approved: true });
+  assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
+  await nothingGoesOut(world);
 }
 
 /** Each way a listing's facts change under a campaign. */
@@ -1664,7 +1700,10 @@ function heldForGoodByListingChange(change) {
     assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
     await nothingGoesOut(world);
 
-    await ownerRequestsSim(world, opportunityId);
+    const before = await world.storage.getDealHunterOpportunityScore(opportunityId);
+    assert.deepEqual((await ownerRequestsSim(world, opportunityId)).notice,
+      { code: 'campaign_on_hold', hold: ['listing-changed'], approved: false });
+    assert.deepEqual(await world.storage.getDealHunterOpportunityScore(opportunityId), before);
     await ownerDecides(world, opportunityId, { markReviewed: true });
     await ownerDecides(world, opportunityId, { priority: 'high' });
     assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
@@ -1762,6 +1801,8 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...[false, true].map((firstEmailSent) => [
     `Request SIM again on a re-scored deal sends its campaign's ${firstEmailSent ? 'follow-up' : 'first email'}, once`,
     requestSimAgainResumes({ firstEmailSent })]),
+  ['Request SIM says emails will continue only when they will, and otherwise what still holds them',
+    requestSimAnswersWhatIsTrue],
   ['Request SIM again on a re-scored deal is refused once its broker answered, and approves nothing',
     refusedRequestSimApprovesNothing({ refusal: [200, 'broker_already_replied'], end: async (world) => {
       const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,

@@ -6,7 +6,7 @@ import { earningsPresentation } from '../../utils/earningsPresentation.js';
 import BrokerRepliesBlock, { useBrokerReplies } from './BrokerReplies.jsx';
 import { AutoPursueModeBadge, CriteriaLine, NearMissConfirmDialog, NotAutomaticReason, isNearMiss } from './AcquisitionCriteria.jsx';
 import AutoPursueControl from './AutoPursueControl.jsx';
-import { campaignWorkflowLabel, listingCampaign, offersRequestSim } from './campaignPresentation.js';
+import { campaignWorkflowLabel, listingCampaign, offersRequestSim, requestSimAnswer } from './campaignPresentation.js';
 
 const emptySummary = { needsReview: 0, highPriority: 0, watchlist: 0, lowConfidence: 0, currentOpportunities: 0 };
 const summaryItems = [
@@ -719,9 +719,7 @@ export default function AcquisitionInbox({ readOnly = false, initialView = 'inbo
       }
       if (!response.ok || !result.success) throw new Error(result.error || 'Unable to record this decision.');
       pendingOwnerCommandRef.current = null;
-      if (mutationGenerationRef.current === mutationGeneration && typeof result.notice?.message === 'string') {
-        setActionNotice(result.notice.message);
-      }
+      if (mutationGenerationRef.current === mutationGeneration) setActionNotice(requestSimAnswer(result.notice));
       if (action === 'pursue') {
         if (result.enrollment?.state === 'action-required'
           && result.recipientOptions?.length > 1

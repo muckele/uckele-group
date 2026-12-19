@@ -53,6 +53,7 @@ import {
 } from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
 import { getPursueCimReleaseReport, readCampaignHolds } from './pursueCimRelease.js';
+import { readCentralPause } from './pursueEmailSending.js';
 import { ownerClosedDeal, STAGE_LABELS } from './pursuitTracker.js';
 
 export const triageViews = Object.freeze([
@@ -1389,7 +1390,8 @@ export async function recordAcquisitionOwnerCommand({
   const opportunity = score ? { ...publicTriageRow({ ...score,
     dismissed_at: disposition?.dismissed_at, dismissed_reason: disposition?.reason,
   }, { includeOperatorNote: true }), campaign } : null;
-  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed, brokerReplied, enrollment }) : null;
+  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed, brokerReplied,
+    sendingOn: confirmed && await sendingIsOn(storage), enrollment }) : null;
   return { ok: true, status: 200, action, replay: Boolean(result.replay), opportunity,
     ...(notice ? { notice } : {}),
     ...(action === 'pass' ? { disposition: publicPassDisposition(disposition),
@@ -1409,6 +1411,13 @@ async function campaignEndedMeanwhile(storage, opportunityId) {
   if (brokerAnswered(await readBrokerContact(storage, recipientAuthority.address))) return { brokerReplied: true };
   const [pursuit] = await storage.listPursuitBundles({ opportunityIds: [opportunityId] });
   return { brokerReplied: false, closed: pursuit ? ownerClosedDeal(pursuit) : null };
+}
+
+/** Whether Pursue email goes out at all: Live sending is on and outreach isn't paused, both in Operations. */
+async function sendingIsOn(storage) {
+  const [pause, controls] = await Promise.all([readCentralPause(storage),
+    storage.getPursueSendControls().catch(() => null)]);
+  return !pause.paused && controls?.liveSending?.enabled === true;
 }
 
 /** Why Request SIM starts nothing on a deal the owner closed (ownerClosedDeal), and what reopens it. */
@@ -1444,21 +1453,27 @@ const REFUSED_BROKER_MESSAGES = Object.freeze({
  * Why a Request SIM click started nothing. A broker who has emailed the owner, or whose address
  * the mailbox search cannot take, gets no automated email (pursueBrokerContact.js). A finished
  * campaign is never restarted by a Pursue click (spec 7.2.4), and a repeat Pursue while one runs
- * returns the existing campaign (9.4).
+ * returns the existing campaign (9.4). `campaign` is read after the click, and emails are promised
+ * only when nothing holds it. What does hold it goes out as `hold`, for the screen to say in the
+ * card's words.
  */
 export function requestSimNotice({ result, campaign, priorCampaign, confirmed = false, brokerReplied = false,
-  enrollment = null }) {
+  sendingOn = false, enrollment = null }) {
   if (campaignFinished(campaign)) {
     return { code: 'campaign_finished',
       message: 'This listing\'s email campaign has already ended, so Request SIM did not start another one. The listing shows what happens next.' };
   }
   if (brokerReplied) return { code: BROKER_ALREADY_REPLIED, message: BROKER_ALREADY_REPLIED_MESSAGE };
-  if (campaign && confirmed) {
-    return { code: 'campaign_confirmed',
-      message: 'You approved this listing as it reads now, so its email campaign can go on.' };
-  }
   // Only a campaign that was there before the click; one this click created is not "already".
-  if (campaign && priorCampaign && !campaignFinished(priorCampaign) && !result.applied && !result.replay) {
+  const alreadyThere = priorCampaign && !campaignFinished(priorCampaign) && !result.applied && !result.replay;
+  const hold = campaign ? campaign.hold : confirmed ? ['unreadable'] : null;
+  if (alreadyThere && hold?.length) return { code: 'campaign_on_hold', hold, approved: confirmed };
+  if (confirmed) {
+    return { code: 'campaign_confirmed', message: sendingOn
+      ? 'You approved this deal as it reads now, so its emails will continue.'
+      : 'You approved this deal as it reads now. Its emails will continue once sending is on again in Operations.' };
+  }
+  if (campaign && alreadyThere) {
     return { code: 'campaign_running',
       message: 'An email campaign is already running for this listing, so nothing new was started.' };
   }

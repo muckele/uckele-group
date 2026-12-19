@@ -83,6 +83,8 @@ const HELD_FOR_GOOD = {
   'identity-unclear': ["The app can't tell which deal this listing belongs to",
     'It may be the same business as another deal. Press Stop CIM campaign, then write to the broker yourself.'],
 };
+export const UNSEARCHABLE_BROKER = Object.freeze({ kind: 'Next action', title: "The app can't check this broker's mail",
+  detail: "Their address can't be searched in your inbox, so the app couldn't tell when they answer and won't email them. Write to them yourself." });
 const HELD_FOR_ANOTHER_REASON = ["The app can't send this right now",
   "A check it makes before every email doesn't pass. It tries again in every run, but this may not clear. Press Stop CIM campaign to end the campaign, or write to the broker yourself."];
 // Holds the owner can clear, and the title for each combination of them.
@@ -107,6 +109,7 @@ export function heldCampaignPresentation({ hold }) {
     return { kind: 'Campaign not checked', title: "This campaign can't be checked right now",
       detail: "The app couldn't read whether its next email can go out. Open this deal again in a few minutes. Nothing is sent without that check." };
   }
+  if (hold.includes('address-unsearchable')) return UNSEARCHABLE_BROKER;
   const card = (title, action) => ({ kind: 'Campaign on hold', title,
     detail: `Nothing is being sent to the broker. ${action}` });
   const forGood = hold.find((reason) => !CLEARABLE_HOLDS.includes(reason));
@@ -124,6 +127,17 @@ export function heldCampaignPresentation({ hold }) {
   ];
   return card(CLEARABLE_TITLES[CLEARABLE_HOLDS.filter((reason) => hold.includes(reason)).join(' ')],
     `To send again, ${steps.slice(0, -1).join(', ')} and ${steps.at(-1)}.`);
+}
+
+/** The answer to a Request SIM click (the server's notice), in the card's words when the campaign stays held. */
+export function requestSimAnswer(notice) {
+  if (!notice?.hold) return notice?.message ?? '';
+  const { title } = heldCampaignPresentation(notice);
+  const approved = notice.approved ? 'You approved this deal as it reads now' : '';
+  if (notice.hold.includes('unreadable')) {
+    return `${approved && `${approved}. `}${title}. Nothing is sent without that check.`;
+  }
+  return `${approved ? `${approved}, but its` : 'Its'} emails stay on hold. ${title}. The deal's card says what you can do.`;
 }
 
 const ownerStopReasons = new Set(['campaign_stopped', 'watch-selected', 'pass-selected']);

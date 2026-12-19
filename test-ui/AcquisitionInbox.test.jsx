@@ -1172,6 +1172,29 @@ describe('Acquisition Inbox queue', () => {
     await waitFor(() => expect(screen.queryByText("This listing's email campaign has already ended.")).toBeNull());
   });
 
+  test.each([
+    [{ hold: ['listing-changed'], approved: false },
+      "Its emails stay on hold. The listing changed after this campaign started. The deal's card says what you can do."],
+    [{ hold: ['listing-changed'], approved: true },
+      "You approved this deal as it reads now, but its emails stay on hold. The listing changed after this campaign started. The deal's card says what you can do."],
+    [{ hold: ['address-unsearchable'], approved: false },
+      "Its emails stay on hold. The app can't check this broker's mail. The deal's card says what you can do."],
+    [{ hold: ['unreadable'], approved: true },
+      "You approved this deal as it reads now. This campaign can't be checked right now. Nothing is sent without that check."],
+    [{ hold: ['unreadable'], approved: false },
+      "This campaign can't be checked right now. Nothing is sent without that check."],
+  ])('a Request SIM that leaves the campaign held (%j) names the reason the card shows', async (held, text) => {
+    vi.stubGlobal('fetch', vi.fn(async (input) => (String(input).endsWith('/action')
+      ? jsonResponse({ success: true, action: 'pursue', notice: { code: 'campaign_on_hold', ...held },
+        opportunity: queueRow({ campaign: { state: 'active-follow-up', reasonCode: '', hold: held.hold } }) })
+      : jsonResponse(queueResponse({ rows: [queueRow({ campaign: { state: 'active-follow-up', reasonCode: '',
+        hold: ['review-out-of-date'] } })], total: 1 })))));
+
+    renderInbox();
+    fireEvent.click(await screen.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' }));
+    expect(await screen.findByText(text)).toBeVisible();
+  });
+
   test('loads the separate canary release report and stops only through its revision-bound route', async () => {
     const writes = [];
     const detail = { ...detailResponse(), pursueCimReleaseAvailable: true };
