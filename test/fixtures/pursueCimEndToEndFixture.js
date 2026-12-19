@@ -1456,7 +1456,7 @@ export async function nothingGoesOut(world, days = ['2030-01-09', '2030-01-10', 
 export const rescored = (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
   SET semantic_digest = 'sd-rescored', score_fingerprint = 'fp-rescored' WHERE opportunity_id = ?`, opportunityId);
 
-/** Each hold the owner can clear, what the card says, and the clicks it names. */
+/** Each hold the owner can clear, and the clicks in Operations that clear it. */
 const RESUMABLE_HOLDS = [
   { change: rescored, hold: ['review-out-of-date'], clicks: [{ markReviewed: true }] },
   { change: (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'normal' }),
@@ -1475,14 +1475,15 @@ function heldUntilTheOwnerActs({ change, hold, clicks, firstEmailSent }) {
     assert.deepEqual(await shownHold(world, opportunityId), hold);
     await nothingGoesOut(world);
 
-    // Request SIM again changes nothing: the campaign exists, so nothing new is recorded.
-    const again = await ownerRequestsSim(world, opportunityId);
-    assert.equal(again.notice?.code, 'campaign_running');
-    assert.deepEqual(await shownHold(world, opportunityId), hold);
-    await nothingGoesOut(world, ['2030-01-14']);
+    // Request SIM again can't clear a lowered priority, so it approves nothing.
+    if (hold.includes('priority-not-high')) {
+      await ownerRequestsSim(world, opportunityId);
+      assert.deepEqual(await shownHold(world, opportunityId), hold);
+      await nothingGoesOut(world, ['2030-01-14']);
+    }
 
-    // Every click the card names is needed; after the last one emails go out again (an overdue
-    // follow-up waits for the next weekday's 08:00 window).
+    // Every click is needed; after the last one emails go out again (an overdue follow-up waits for
+    // the next weekday's 08:00 window).
     for (const [index, click] of clicks.entries()) {
       assert.deepEqual(await shownHold(world, opportunityId), hold.slice(index));
       await ownerDecides(world, opportunityId, click);
@@ -1491,6 +1492,44 @@ function heldUntilTheOwnerActs({ change, hold, clicks, firstEmailSent }) {
     const resumed = await sendAt(world, pacific('2030-01-15', '08:05'));
     assert.deepEqual([resumed.sentInitial, resumed.sentFollowUps], firstEmailSent ? [0, 1] : [1, 0],
       JSON.stringify(resumed));
+  };
+}
+
+/** Request SIM again on a re-scored deal is the owner's approval of it: its one campaign goes on. */
+function requestSimAgainResumes({ firstEmailSent }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    const { id } = await world.campaignFor(opportunityId);
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    await rescored(world, opportunityId);
+    await nothingGoesOut(world);
+    const again = await ownerRequestsSim(world, opportunityId);
+    assert.equal(again.notice?.code, 'campaign_confirmed');
+    assert.deepEqual(await shownHold(world, opportunityId), []);
+    const resumed = await sendAt(world, pacific('2030-01-14', '08:05'));
+    assert.deepEqual([resumed.sentInitial, resumed.sentFollowUps], firstEmailSent ? [0, 1] : [1, 0],
+      JSON.stringify(resumed));
+    await nothingGoesOut(world, ['2030-01-15']);
+    assert.equal((await world.campaignFor(opportunityId)).id, id);
+  };
+}
+
+/**
+ * Between the broker's answer, or the owner closing the deal, and the next reply check the campaign
+ * still runs. Request SIM is refused then, and a refused click approves nothing.
+ */
+function refusedRequestSimApprovesNothing({ end, refusal }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    await rescored(world, opportunityId);
+    await end(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), ['review-out-of-date']);
+    const result = await ownerPresses(world, opportunityId, 'pursue');
+    assert.deepEqual([result.status, result.code ?? result.notice?.code], refusal);
+    assert.deepEqual(await shownHold(world, opportunityId), ['review-out-of-date']);
+    await nothingGoesOut(world);
+    assert.equal((await world.campaignFor(opportunityId)).state, 'stopped');
   };
 }
 
@@ -1529,6 +1568,7 @@ function heldForGood({ change, hold, firstEmailSent }) {
 /** Every click a held campaign's card can name, by the words it uses. */
 const CARD_CLICKS = [
   [/turn on the contact rule under Email sending/, (world) => world.control('contact_rule', true)],
+  [/press Request SIM again/, ownerRequestsSim],
   [/press Mark reviewed/, (world, opportunityId) => ownerDecides(world, opportunityId, { markReviewed: true })],
   [/set its priority to high/, (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'high' })],
 ];
@@ -1717,8 +1757,21 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ['pursued deal: live campaign → SIM upload → materials-received, and no follow-up is sent',
     pursuedDealLiveCampaignSimUpload],
   ...RESUMABLE_HOLDS.flatMap((reason) => [false, true].map((firstEmailSent) => [
-    `a campaign held for ${reason.hold.join(' and ')} shows it and sends ${firstEmailSent ? 'its follow-up' : 'its first email'} only after the owner does what the card says`,
+    `a campaign held for ${reason.hold.join(' and ')} shows it and sends ${firstEmailSent ? 'its follow-up' : 'its first email'} only after the owner clears it in Operations`,
     heldUntilTheOwnerActs({ ...reason, firstEmailSent })])),
+  ...[false, true].map((firstEmailSent) => [
+    `Request SIM again on a re-scored deal sends its campaign's ${firstEmailSent ? 'follow-up' : 'first email'}, once`,
+    requestSimAgainResumes({ firstEmailSent })]),
+  ['Request SIM again on a re-scored deal is refused once its broker answered, and approves nothing',
+    refusedRequestSimApprovesNothing({ refusal: [200, 'broker_already_replied'], end: async (world) => {
+      const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+        criteriaGroup: 'review' });
+      await ownerRequestsSim(world, other);
+      await ownerLogs(world, other, { channel: 'email', fromAddress: BROKER_EMAIL });
+    } })],
+  ['Request SIM again on a re-scored deal the owner closed is refused, and approves nothing',
+    refusedRequestSimApprovesNothing({ refusal: [409, 'deal_closed'],
+      end: (world, opportunityId) => ownerSetsCrmStage(world, opportunityId, 'nda-sent') })],
   ...LISTING_CHANGES.map(([name, change]) => [
     `a campaign whose listing changed (${name}) shows on hold, and nothing but Stop is left`,
     heldForGoodByListingChange(change)]),

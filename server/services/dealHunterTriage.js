@@ -12,7 +12,6 @@
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../utils/security.js';
 import { campaignFinished, campaignRunning, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
-import { scoreChangedSinceReview } from './dealHunterReviewState.js';
 import { freshInboxAreaIds } from './dealHunterFreshInboxPolicy.js';
 import { DEAL_CRITERIA_PROFILE_VERSION } from './dealCriteriaProfile.js';
 import { recordCrmActivity } from './activity.js';
@@ -42,16 +41,19 @@ import {
   projectDealHunterBrokerMaterials,
   resolveBrokerMaterialsRecipientContactRef,
 } from './dealHunterBrokerMaterials.js';
+import { requestSimClears } from '../../shared/campaignHold.js';
 import { financialFactFields, parseFinancialFact } from '../../shared/opportunityFinancialFacts.js';
 import {
   BROKER_ADDRESS_UNSEARCHABLE,
   BROKER_ADDRESS_UNSEARCHABLE_MESSAGE,
   BROKER_ALREADY_REPLIED,
   BROKER_ALREADY_REPLIED_MESSAGE,
+  brokerAnswered,
+  readBrokerContact,
 } from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
-import { readCampaignHolds } from './pursueCimRelease.js';
-import { STAGE_LABELS } from './pursuitTracker.js';
+import { getPursueCimReleaseReport, readCampaignHolds } from './pursueCimRelease.js';
+import { ownerClosedDeal, STAGE_LABELS } from './pursuitTracker.js';
 
 export const triageViews = Object.freeze([
   'needs-review',
@@ -1337,16 +1339,23 @@ export async function recordAcquisitionOwnerCommand({
           ? 'This opportunity has already been passed. Restore it before recording another decision.'
           : 'Owner command conflicts with current or previously recorded authority.' };
   }
-  // A repeat Pursue starts no second campaign, but it is the owner's approval of the listing as it
-  // reads now: a campaign held because the listing's conclusions changed may go on.
+  // A repeat Pursue starts no second campaign. On one held only because its deal changed since the
+  // owner's review, it is the owner's approval of the deal as it reads now, and the campaign goes on.
   let confirmed = false;
-  const held = action === 'pursue' && !automatic && !result.applied && !result.replay
-    ? await storage.getDealHunterOpportunityScore(opportunityId) : null;
-  if (scoreChangedSinceReview(held)) {
-    const approval = await setTriageOperatorDecision({ opportunityId, priority: 'high', markReviewed: true,
-      expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
-    if (!approval.ok) return approval;
-    confirmed = !held.should_remove;
+  let brokerReplied = false;
+  if (action === 'pursue' && !automatic && !result.applied && !result.replay
+    && requestSimClears(priorCampaign?.hold)) {
+    const ended = await campaignEndedMeanwhile(storage, opportunityId);
+    if (ended.closed) {
+      return { ok: false, status: 409, code: 'deal_closed', error: closedDealMessage(ended.closed) };
+    }
+    brokerReplied = ended.brokerReplied;
+    if (!brokerReplied) {
+      const approval = await setTriageOperatorDecision({ opportunityId, markReviewed: true,
+        expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
+      if (!approval.ok) return approval;
+      confirmed = true;
+    }
   }
   let enrollment = result.enrollment;
   let recipientOptions = [];
@@ -1380,7 +1389,7 @@ export async function recordAcquisitionOwnerCommand({
   const opportunity = score ? { ...publicTriageRow({ ...score,
     dismissed_at: disposition?.dismissed_at, dismissed_reason: disposition?.reason,
   }, { includeOperatorNote: true }), campaign } : null;
-  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed, enrollment }) : null;
+  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed, brokerReplied, enrollment }) : null;
   return { ok: true, status: 200, action, replay: Boolean(result.replay), opportunity,
     ...(notice ? { notice } : {}),
     ...(action === 'pass' ? { disposition: publicPassDisposition(disposition),
@@ -1389,6 +1398,17 @@ export async function recordAcquisitionOwnerCommand({
       ? { enrollment: { state: enrollment.state, createdAt: enrollment.created_at },
         recipientOptions } : {}),
   };
+}
+
+/**
+ * Whether a campaign that still runs is over: its broker answered, or the owner closed the deal, and
+ * the next reply check will stop it. Its hold doesn't say so.
+ */
+async function campaignEndedMeanwhile(storage, opportunityId) {
+  const { recipientAuthority } = await getPursueCimReleaseReport({ storage, opportunityId });
+  if (brokerAnswered(await readBrokerContact(storage, recipientAuthority.address))) return { brokerReplied: true };
+  const [pursuit] = await storage.listPursuitBundles({ opportunityIds: [opportunityId] });
+  return { brokerReplied: false, closed: pursuit ? ownerClosedDeal(pursuit) : null };
 }
 
 /** Why Request SIM starts nothing on a deal the owner closed (ownerClosedDeal), and what reopens it. */
@@ -1426,11 +1446,13 @@ const REFUSED_BROKER_MESSAGES = Object.freeze({
  * campaign is never restarted by a Pursue click (spec 7.2.4), and a repeat Pursue while one runs
  * returns the existing campaign (9.4).
  */
-export function requestSimNotice({ result, campaign, priorCampaign, confirmed = false, enrollment = null }) {
+export function requestSimNotice({ result, campaign, priorCampaign, confirmed = false, brokerReplied = false,
+  enrollment = null }) {
   if (campaignFinished(campaign)) {
     return { code: 'campaign_finished',
       message: 'This listing\'s email campaign has already ended, so Request SIM did not start another one. The listing shows what happens next.' };
   }
+  if (brokerReplied) return { code: BROKER_ALREADY_REPLIED, message: BROKER_ALREADY_REPLIED_MESSAGE };
   if (campaign && confirmed) {
     return { code: 'campaign_confirmed',
       message: 'You approved this listing as it reads now, so its email campaign can go on.' };

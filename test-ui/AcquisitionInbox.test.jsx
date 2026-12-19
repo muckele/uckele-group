@@ -1114,17 +1114,19 @@ describe('Acquisition Inbox queue', () => {
   });
 
   test.each([
-    [undefined, 'CIM: Campaign Active Follow Up'],
-    [['listing-changed'], 'CIM: Campaign On Hold'],
-    [['unreadable'], 'CIM: Campaign Not Checked'],
-  ])('a row whose campaign has hold %j says what the deal\'s card says', async (hold, label) => {
+    [undefined, 'CIM: Campaign Active Follow Up', 0],
+    [['review-out-of-date'], 'CIM: Campaign On Hold', 1],
+    [['review-out-of-date', 'priority-not-high'], 'CIM: Campaign On Hold', 0],
+    [['listing-changed'], 'CIM: Campaign On Hold', 0],
+    [['unreadable'], 'CIM: Campaign Not Checked', 0],
+  ])('a row whose campaign has hold %j says what the deal\'s card says, with its button', async (hold, label, buttons) => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ rows: [
       queueRow({ reviewed: true, changedSinceReview: true, campaign: { state: 'active-follow-up', reasonCode: '', ...(hold ? { hold } : {}) } }),
     ] }))));
 
     renderInbox();
     expect(await screen.findByText(label)).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toBeNull();
+    expect(screen.queryAllByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toHaveLength(buttons);
   });
 
   test('an action response updates an inbox row\'s campaign without dropping its other fields', async () => {

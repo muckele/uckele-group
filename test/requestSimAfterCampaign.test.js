@@ -46,22 +46,19 @@ test('Request SIM while a campaign runs starts nothing and says so', async (t) =
   assert.equal(campaignCount(db), 1);
 });
 
-test('Request SIM on a listing whose conclusions changed approves them, so its campaign can go on', async (t) => {
+// The approval itself, on a campaign that can go on, is in test/fixtures/pursueCimEndToEndFixture.js.
+test('Request SIM approves nothing on a changed listing whose campaign something else holds too', async (t) => {
   const { storage, db, opportunityId } = await campaignFixture(t);
-  const pursued = async () => (await loadBrokerMaterialsAuthority({ storage, opportunityId })).pursued;
-  assert.equal(await pursued(), true);
   db.prepare(`UPDATE deal_hunter_opportunity_scores SET score_fingerprint = 'score-new-rules',
     semantic_digest = 'conclusions-new-rules' WHERE opportunity_id = ?`).run(opportunityId);
-  assert.equal(await pursued(), false, 'the earlier approval is not carried forward');
+  const before = await storage.getDealHunterOpportunityScore(opportunityId);
 
   const result = await ownerCommand(storage, opportunityId, 'pursue');
   assert.equal(result.ok, true, result.error);
-  assert.equal(result.notice?.code, 'campaign_confirmed');
-  assert.equal(result.opportunity.changedSinceReview, false);
-  assert.equal(await pursued(), true);
+  assert.deepEqual(result.opportunity.campaign.hold, ['other']);
+  assert.equal(result.opportunity.changedSinceReview, true);
+  assert.deepEqual(await storage.getDealHunterOpportunityScore(opportunityId), before);
   assert.equal(campaignCount(db), 1);
-  const score = await storage.getDealHunterOpportunityScore(opportunityId);
-  assert.deepEqual([score.reviewed_semantic_digest, score.reviewed_by], ['conclusions-new-rules', 'fixture-owner']);
 });
 
 // The automatic writer refuses a listing that already has a decision. Should it ever answer like a

@@ -510,7 +510,7 @@ describe('Opportunity drawer', () => {
 
   test.each([
     [['review-out-of-date'], 'The deal changed since you last reviewed it',
-      'To send again, open Operations, find the deal in Opportunity triage and press Mark reviewed.'],
+      'To send again, check the deal and press Request SIM again.'],
     [['priority-not-high'], "The deal's priority is no longer high",
       'To send again, open Operations, find the deal in Opportunity triage and set its priority to high.'],
     [['review-out-of-date', 'priority-not-high'], "The deal changed, and its priority is no longer high",
@@ -554,6 +554,9 @@ describe('Opportunity drawer', () => {
     expect(region.getByText(title)).toBeVisible();
     expect(region.getByText(`Nothing is being sent to the broker. ${action}`)).toBeVisible();
     expect(region.queryByText(/emails continue/)).not.toBeInTheDocument();
+    // The button is there exactly when the card says to press it.
+    expect(screen.queryAllByRole('button', { name: 'Request SIM Evergreen Fire Protection' }))
+      .toHaveLength(action.includes('press Request SIM again') ? 1 : 0);
     expect(screen.getByText(/CIM: Campaign On Hold/)).toBeVisible();
     const card = within(screen.getByRole('region', { name: 'Pursue CIM canary' }));
     expect(card.getAllByText('On Hold')).toHaveLength(2);

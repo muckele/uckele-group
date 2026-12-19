@@ -1,5 +1,7 @@
-// How a listing's Pursue campaign reads to the owner. Any campaign, running or finished,
-// means Request SIM has nothing to start, so it is hidden wherever this applies.
+// How a listing's Pursue campaign reads to the owner. Any campaign, running or finished, means
+// Request SIM has nothing to start, so it is hidden wherever this applies, except where pressing it
+// again is what lets a held campaign go on.
+import { requestSimClears } from '../../../shared/campaignHold.js';
 
 function label(value) {
   return String(value || '').replace(/[-_]/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase());
@@ -32,6 +34,11 @@ export function listingCampaign({ cimRelease = null, opportunity = null } = {}) 
   if (!campaign) return null;
   return campaignOnHold(campaign) && campaign.state !== 'expired'
     ? { ...campaign, state: campaignHoldLabel(campaign).toLowerCase().replace(' ', '-') } : campaign;
+}
+
+/** True when the listing offers Request SIM: it has no campaign, or one that only waits for it. */
+export function offersRequestSim(campaign) {
+  return !campaign || requestSimClears(campaign.hold);
 }
 
 export function campaignWorkflowLabel(campaign) {
@@ -104,6 +111,9 @@ export function heldCampaignPresentation({ hold }) {
     detail: `Nothing is being sent to the broker. ${action}` });
   const forGood = hold.find((reason) => !CLEARABLE_HOLDS.includes(reason));
   if (forGood) return card(...(HELD_FOR_GOOD[forGood] ?? HELD_FOR_ANOTHER_REASON));
+  if (requestSimClears(hold)) {
+    return card(CLEARABLE_TITLES['review-out-of-date'], 'To send again, check the deal and press Request SIM again.');
+  }
   const [ruleOff, review, priority] = CLEARABLE_HOLDS.map((reason) => hold.includes(reason));
   const steps = [
     'open Operations',
