@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getConfig, getInboundContentConfig } from '../config.js';
+import { emailAddressesIn } from '../storage/gmailSendStorageContract.js';
 import { getStorage } from '../storage/index.js';
 import { fetchWithTimeout } from '../utils/http.js';
 import { commitCrmActivityMutation } from './activity.js';
@@ -61,7 +62,6 @@ const ingestionClaimLeaseMs = 5 * 60 * 1000;
 const maxListPage = 10_000;
 const maxReferencesCount = 20;
 const maxReferencesLength = 2_000;
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const manualWorkflowWarnings = {
   pending: 'Communication logged. The optional CRM workflow update is pending confirmation.',
@@ -94,9 +94,7 @@ function normalizeIso(value, fallback = '') {
 }
 
 function extractEmail(value) {
-  const candidate = compactText(value, 320);
-  const address = candidate.match(/<?([^<>\s]+@[^<>\s]+)>?/)?.[1]?.toLowerCase() || '';
-  return emailPattern.test(address) ? address : '';
+  return emailAddressesIn(compactText(value, 320))[0] || '';
 }
 
 export function normalizeCommunicationAddresses(value, { max = maxAddressCount } = {}) {
@@ -480,6 +478,7 @@ export async function createManualCommunication({ submissionId = '', input = {},
 
   const normalized = normalizeCommunicationRecord({
     ...input,
+    from_address: manualParticipants.from,
     body_text: rawBody,
     // Manual entries are plain text. Never treat caller-supplied HTML as an
     // already-sanitized body merely because the JSON API included that field.
@@ -503,9 +502,13 @@ export async function createManualCommunication({ submissionId = '', input = {},
     } : null),
   }, { strict: true });
   if (normalized.error) return { ok: false, status: 400, error: normalized.error };
-  // An inbound email logged without its sender is from the record's broker. Saved now, so editing
-  // the record later changes nothing about who wrote.
-  if (normalized.direction === 'inbound' && normalized.channel === 'email' && !manualParticipants.from) {
+  // Who wrote an inbound email decides which broker the app stops emailing. Left empty it is the
+  // record's broker, saved now so that editing the record later changes nothing about it.
+  if (normalized.direction === 'inbound' && normalized.channel === 'email' && !normalized.from_address) {
+    if (manualParticipants.from) {
+      return { ok: false, status: 400,
+        error: "Enter the sender's email address, or leave From empty if this record's broker sent it." };
+    }
     normalized.from_address = extractEmail(submission.broker_email) || null;
   }
 

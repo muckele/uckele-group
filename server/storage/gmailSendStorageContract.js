@@ -405,18 +405,40 @@ export function brokerPriorEmails({ cimRequests = [], communications = [] } = {}
   return emails;
 }
 
+// An address as people type or paste one: letters of any script, no quotes, brackets or separators
+// in the name, and a domain that ends in a letter or digit.
+const ADDRESS_LABEL = '[\\p{L}\\p{N}](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}])?';
+const TYPED_ADDRESS = new RegExp(`[^\\s<>()[\\],;:"“”‘’«»*|@\\\\]+@${ADDRESS_LABEL}(?:\\.${ADDRESS_LABEL})+`, 'gu');
+
+/**
+ * Every email address in a typed text, lowercased: several of them, a name around one, `mailto:`,
+ * brackets or punctuation stuck to it. The ones in <angle brackets>, where a mail program puts
+ * the sender, come first.
+ */
+export function emailAddressesIn(value) {
+  // (Invisible formatting characters come along with a pasted address.)
+  const written = String(value ?? '').replace(/\p{Cf}/gu, '').toLowerCase();
+  const bracketed = written.match(/<[^<>]*>/g) ?? [];
+  return [...new Set([...bracketed, written].flatMap((part) => part.match(TYPED_ADDRESS) ?? [])
+    .map((address) => address.replace(/^['./]+/, '')).filter((address) => !address.startsWith('@')))];
+}
+
 /**
  * What brokers wrote outside the owner's Gmail, as `{ id, address, at }`: every inbound CRM email,
  * whoever recorded it (the Resend webhook, or the owner by hand), and every CIM request marked
  * responded. The Resend webhook can't tell an out-of-office from an answer, so each email counts.
- * An email logged without its sender counts as from its CRM record's broker (`broker_email`). A
- * phone call is not an email.
+ * It counts for every address in its sender, the saved one and what the owner typed
+ * (`typed_sender`). With no address there at all, only a name or nothing, it counts for its CRM
+ * record's broker (`broker_email`). A phone call is not an email.
  */
 export function brokerOtherAnswers({ communications = [], cimRequests = [] } = {}) {
   return [
-    ...communications.filter((row) => row.direction === 'inbound' && row.channel === 'email')
-      .map((row) => ({ id: `crm-communication:${row.id}`, address: row.from_address ?? row.broker_email,
-        at: optionalInstant(row.occurred_at) })),
+    ...communications.filter((row) => row.direction === 'inbound' && row.channel === 'email').flatMap((row) => {
+      const senders = emailAddressesIn(`${row.from_address ?? ''} ${row.typed_sender ?? ''}`);
+      const addresses = senders.length > 0 ? senders : emailAddressesIn(row.broker_email);
+      return [...new Set(addresses.map(normalizeBrokerAddress))].map((address) => (
+        { id: `crm-communication:${row.id}`, address, at: optionalInstant(row.occurred_at) }));
+    }),
     ...cimRequests.filter((row) => row.status === 'responded' || row.request_state === 'responded'
       || row.responded_at)
       .map((row) => ({ id: `cim-request:${row.id}`, address: row.recipient_email,

@@ -9,7 +9,8 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  brokerAddressPatterns, brokerOtherAnswers, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
+  brokerAddressPatterns, brokerOtherAnswers, brokerPriorEmails, emailAddressesIn, groupBrokerContacts,
+  normalizeBrokerAddress,
   SENT_COMMUNICATION_STATES, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
@@ -4442,24 +4443,24 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         .map((row) => [row.id, row.created_at]));
       const cimRequests = await ofAddress('deal_hunter_cim_requests', 'recipient_email',
         'id, recipient_email, status, request_state, responded_at, created_at, updated_at, first_requested_at, first_provider_accepted_at, provider_message_id');
-      // Inbound CRM emails from the address, with the CRM record's broker for those logged without
-      // a sender.
+      // Inbound CRM emails, with the CRM record's broker for those without a saved sender. For one
+      // broker: every email logged by hand, whose typed sender is read in full, and the others
+      // from a form of the address.
       const inboundCrmEmails = async () => {
         const rows = (narrow) => collectPagedRows(() => narrow(client.from('crm_communications')
-          .select('id, submission_id, direction, channel, from_address, occurred_at')
+          .select('id, submission_id, direction, channel, from_address, occurred_at, typed_sender:metadata->manualParticipants->>from')
           .eq('direction', 'inbound').eq('channel', 'email')).order('id', { ascending: true }),
         BROKER_CONTACT_ROWS);
-        const found = recipientAddress === null ? await rows((query) => query)
-          : await rows((query) => query.is('from_address', null));
-        if (recipientAddress !== null) {
-          for (const pattern of brokerAddressPatterns(recipientAddress)) {
-            found.push(...await rows((query) => query.ilike('from_address', pattern)));
-          }
+        const found = new Map();
+        for (const narrow of recipientAddress === null ? [(query) => query]
+          : [(query) => query.eq('source', 'manual'), (query) => query.is('from_address', null),
+            ...brokerAddressPatterns(recipientAddress).map((pattern) => (query) => query.ilike('from_address', pattern))]) {
+          for (const row of await rows(narrow)) found.set(row.id, row);
         }
         const brokerOf = new Map((await inChunks('contact_submissions', 'id',
-          [...new Set(found.filter((row) => row.from_address === null && row.submission_id)
+          [...new Set([...found.values()].filter((row) => row.submission_id && emailAddressesIn(row.from_address).length === 0)
             .map((row) => row.submission_id))], 'id, broker_email')).map((row) => [row.id, row.broker_email]));
-        return found.map((row) => ({ ...row, broker_email: brokerOf.get(row.submission_id) ?? null }));
+        return [...found.values()].map((row) => ({ ...row, broker_email: brokerOf.get(row.submission_id) ?? null }));
       };
       // Outbound CRM emails the provider accepted. For one broker, only those to a form of the
       // address a listing or CIM request used: the only ones that count (groupBrokerContacts).

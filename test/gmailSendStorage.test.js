@@ -7,7 +7,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 
 import { brokerAnswered } from '../server/services/pursueBrokerContact.js';
-import { normalizeBrokerAddress } from '../server/storage/gmailSendStorageContract.js';
+import { emailAddressesIn, normalizeBrokerAddress } from '../server/storage/gmailSendStorageContract.js';
 import { createSqliteStorage } from '../server/storage/sqlite.js';
 import { createSupabaseStorage } from '../server/storage/supabase.js';
 
@@ -468,7 +468,13 @@ function postgrestOver(database, reads = []) {
     let columns = '*';
     let limited = -1;
     const query = {
-      select(list) { columns = list; return query; },
+      select(list) {
+        // alias:column->a->>b, a JSON path as PostgREST takes it.
+        columns = list.replace(/([a-z_]+):([a-z_]+)((?:->[A-Za-z]+)*)->>([A-Za-z]+)/g, (_, alias, column, keys, last) =>
+          `CASE WHEN json_valid(${column}) THEN json_extract(${column},
+            '$${keys.replaceAll('->', '.')}.${last}') END AS ${alias}`);
+        return query;
+      },
       // A jsonb column holding every one of the items in `json`. Like PostgREST, only JSON text
       // works: an array is sent as cs.{a,b}, which a jsonb column rejects.
       contains(column, json) {
@@ -808,6 +814,67 @@ test('a broker\'s answer recorded outside Gmail counts, the same from both adapt
   assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
 });
 
+test('every email address in a typed sender is read, whatever is stuck to it', () => {
+  for (const typed of ['jordan@firm.test', ' Jordan@Firm.test ', 'jordan@firm.test;', 'jordan@firm.test.', 'jordan@firm.test,',
+    '(jordan@firm.test)', '[jordan@firm.test]', '"jordan@firm.test"', "'jordan@firm.test'", 'mailto:jordan@firm.test',
+    'mailto:jordan@firm.test?subject=Hi', 'Jordan Lee <jordan@firm.test>', 'Jordan Lee <mailto:jordan@firm.test>',
+    'Jordan Lee (jordan@firm.test)', 'From: jordan@firm.test (Jordan Lee)', 'Jordan jordan@firm.test!',
+    'jordan@firm.test / cell 555-0100', '*jordan@firm.test*']) {
+    assert.deepEqual(emailAddressesIn(typed), ['jordan@firm.test'], typed);
+  }
+  for (const both of ['pat@x.test, jordan@firm.test', 'pat@x.test;jordan@firm.test', 'pat@x.test jordan@firm.test',
+    'pat@x.test/jordan@firm.test', 'pat@x.test|jordan@firm.test', 'Pat <pat@x.test>, Jordan <jordan@firm.test>.',
+    'pat@x.test and (jordan@firm.test)']) {
+    assert.deepEqual(emailAddressesIn(both), ['pat@x.test', 'jordan@firm.test'], both);
+  }
+  // The address a mail program puts in brackets comes first: it is the one that wrote.
+  assert.deepEqual(emailAddressesIn('"pat@x.test" <jordan@firm.test>'), ['jordan@firm.test', 'pat@x.test']);
+  assert.deepEqual(emailAddressesIn("jo.o'neil+x_1@mail-2.firm.co.test"), ["jo.o'neil+x_1@mail-2.firm.co.test"]);
+  for (const none of ['', null, undefined, 'Pat Seller', 'jordan.lee@brokerfirm', '@firm.test', 'jordan@', 'a @ b.test']) {
+    assert.deepEqual(emailAddressesIn(none), [], String(none));
+  }
+});
+
+test('a sender typed by hand is read in full, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  database.exec('PRAGMA foreign_keys = OFF');
+  database.prepare(`INSERT INTO contact_submissions (id, created_at, updated_at, status, delivery_provider,
+    delivery_status, crm_status, source, ip_hash, name, email, message, broker_email) VALUES ('submission-record',
+    ?, ?, 'new', 'none', 'none', 'none', 'test', 'x', 'Listing', 'x@firm.test', '', 'record@firm.test;')`).run(at, at);
+  const addresses = { a: 'first@firm.test', b: 'second@firm.test', c: 'record@firm.test', d: 'quiet@firm.test' };
+  for (const [suffix, address] of Object.entries(addresses)) {
+    seedConversation(database, suffix);
+    database.prepare('UPDATE deal_hunter_broker_conversations SET recipient_address = ? WHERE id = ?')
+      .run(address, `conversation-${suffix}`);
+  }
+  const inbound = database.prepare(`INSERT INTO crm_communications (id, submission_id, direction, channel, source,
+    from_address, metadata, occurred_at, created_at, updated_at)
+    VALUES (?, 'submission-record', 'inbound', 'email', 'manual', ?, ?, ?, ?, ?)`);
+  const logged = (id, stored, typed) => inbound.run(id, stored,
+    typed === undefined ? 'not json' : JSON.stringify({ manualParticipants: { from: typed } }), at, at, at);
+  // Rows saved before senders were read in full: the first address kept what was stuck to it, and the rest of
+  // the field is only in the metadata.
+  logged('two', 'first@firm.test,', 'first@firm.test, (Second+x@Firm.test).');
+  logged('no-metadata', 'first@firm.test;');
+  logged('name-only', null, 'Pat Seller');
+  // Someone else entirely: not the record's broker.
+  logged('someone-else', 'pat@seller.test', 'Pat Seller <pat@seller.test>');
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(Object.fromEntries(all.map((contact) => [contact.address, contact.otherAnswers.map(({ id }) => id)])), {
+    'first@firm.test': ['crm-communication:no-metadata', 'crm-communication:two'],
+    'second@firm.test': ['crm-communication:two'], 'record@firm.test': ['crm-communication:name-only'],
+    'quiet@firm.test': [],
+  });
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  for (const contact of all) {
+    assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+    assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+  }
+});
+
 test('a campaign stopped because its broker wrote is their answer on its own, the same from both adapters', async (t) => {
   const { storage, database } = openStorage(t);
   const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
@@ -883,13 +950,13 @@ test('a broker\'s mail counts from the listing\'s enrollment or the app\'s first
   assert.deepEqual(await storage.listPursueBrokerContacts(), await supabase.listPursueBrokerContacts());
   assert.deepEqual((await storage.listPursueBrokerContacts()).find((contact) => contact.address === 'jo@firm.test'),
     earlier);
-  // Supabase reads only the CRM emails to those forms for one broker.
+  // Supabase reads only the sent CRM emails to those forms for one broker.
   const reads = [];
   const scoped = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
     supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database, reads) });
   assert.deepEqual(await contactOf(scoped, 'jo@firm.test'), earlier);
   const crmReads = reads.filter((read) => read.table === 'crm_communications'
-    && !read.where.some((clause) => clause.startsWith('from_address')));
+    && !read.where.some((clause) => /^(from_address|source) /.test(clause)));
   assert.ok(crmReads.length > 0);
   assert.ok(crmReads.every((read) => read.where.some((clause) => clause.startsWith('EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(to_addresses)'))),
     JSON.stringify(crmReads));

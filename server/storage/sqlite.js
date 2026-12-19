@@ -11868,11 +11868,15 @@ ${cimCapacityConsumeTriggerSql}
             replies: database.prepare(`SELECT * FROM deal_hunter_gmail_reply_messages
               WHERE classification IN ('reply', 'stop')`).all(),
             otherAnswers: brokerOtherAnswers({
+              // For one broker: every email logged by hand, whose typed sender is read in full, and
+              // the others from that domain.
               communications: read(`SELECT c.id, c.direction, c.channel, c.from_address, c.occurred_at,
-                  s.broker_email
+                  CASE WHEN json_valid(c.metadata) THEN json_extract(c.metadata,
+                    '$.manualParticipants.from') END AS typed_sender, s.broker_email
                 FROM crm_communications c LEFT JOIN contact_submissions s ON s.id = c.submission_id
                 WHERE c.direction = 'inbound' AND c.channel = 'email'${recipientAddress === null ? ''
-    : ' AND deal_hunter_broker_address_key(COALESCE(c.from_address, s.broker_email)) = @address'}`),
+    : ` AND (c.source = 'manual' OR c.from_address IS NULL OR instr(lower(c.from_address), @domain) > 0
+                  OR instr(lower(c.from_address), @otherDomain) > 0)`}`),
               cimRequests: read(`SELECT id, recipient_email, status, request_state, responded_at, updated_at
                 FROM deal_hunter_cim_requests
                 WHERE (status = 'responded' OR request_state = 'responded' OR responded_at IS NOT NULL)${

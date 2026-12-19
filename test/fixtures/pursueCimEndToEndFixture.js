@@ -633,6 +633,8 @@ const ANSWERS_OUTSIDE_GMAIL = [
   ['a reply to an older CIM request, received through Resend', brokerRepliesThroughResend],
   ['an email the owner logs in the CRM', (world, opportunityId) =>
     ownerLogs(world, opportunityId, { fromAddress: 'Jordan Lee <Jordan.Lee+crm@BrokerFirm.test>' })],
+  ['an email the owner logs in the CRM with the broker named second', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { fromAddress: 'pat@seller.test, (mailto:jordan.lee@brokerfirm.test).' })],
   // The form's From is optional: without it, the email counts as from the record's broker.
   ['an email the owner logs in the CRM without its sender', (world, opportunityId) =>
     ownerLogs(world, opportunityId, { fromAddress: '' })],

@@ -111,9 +111,10 @@ function literal(value) {
 /** PostgREST column expressions: `col`, `alias:col->>key`, `alias:col->key`. */
 function columnExpression(token) {
   const [alias, expression] = token.includes(':') ? token.split(':') : [null, token];
-  const json = /^([a-z_][a-z0-9_]*)(->>?)([a-zA-Z0-9_]+)$/.exec(expression.trim());
+  const json = /^([a-z_][a-z0-9_]*)((?:->[a-zA-Z0-9_]+)*)(->>?)([a-zA-Z0-9_]+)$/.exec(expression.trim());
   if (json) {
-    return [alias || json[3], `t.${identifier(json[1])}${json[2]}${dollar(json[3])}`];
+    const path = json[2].split('->').filter(Boolean).map((key) => `->${dollar(key)}`).join('');
+    return [alias || json[4], `t.${identifier(json[1])}${path}${json[3]}${dollar(json[4])}`];
   }
   return [alias || expression.trim(), `t.${identifier(expression.trim())}`];
 }
