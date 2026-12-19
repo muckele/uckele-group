@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { mock } from 'node:test';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-auto-pursue-'));
+test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 process.env.ADMIN_SESSION_SECRET = 'auto-pursue-secret';
 process.env.SECURE_DOCUMENTS_TOKEN_SECRET = 'auto-pursue-document-secret';
 process.env.SQLITE_PATH = path.join(tempDir, 'default.sqlite');
