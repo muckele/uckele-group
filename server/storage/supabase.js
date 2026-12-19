@@ -6061,11 +6061,13 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       return normalizeScheduledJobRow(data);
     },
 
-    async listScheduledJobs({ limit = 100, jobName = '' } = {}) {
+    /** The latest runs: of `jobName` only, or of every job but `excludeJobName`. */
+    async listScheduledJobs({ limit = 100, jobName = '', excludeJobName = '' } = {}) {
       let query = client
         .from('scheduled_job_runs')
         .select('*');
       if (jobName) query = query.eq('job_name', String(jobName));
+      else if (excludeJobName) query = query.neq('job_name', String(excludeJobName));
       const { data, error } = await query
         .order('updated_at', { ascending: false })
         .limit(Math.max(1, Math.min(Number(limit) || 100, 500)));

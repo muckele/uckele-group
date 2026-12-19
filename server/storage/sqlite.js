@@ -16371,7 +16371,8 @@ ${cimCapacityConsumeTriggerSql}
       return normalizeScheduledJobRow(run);
     },
 
-    async listScheduledJobs({ limit = 100, jobName = '' } = {}) {
+    /** The latest runs: of `jobName` only, or of every job but `excludeJobName`. */
+    async listScheduledJobs({ limit = 100, jobName = '', excludeJobName = '' } = {}) {
       const bounded = Math.max(1, Math.min(Number(limit) || 100, 500));
       if (jobName) {
         return database
@@ -16380,8 +16381,8 @@ ${cimCapacityConsumeTriggerSql}
           .map(normalizeScheduledJobRow);
       }
       return database
-        .prepare('SELECT * FROM scheduled_job_runs ORDER BY updated_at DESC LIMIT ?')
-        .all(bounded)
+        .prepare('SELECT * FROM scheduled_job_runs WHERE job_name <> ? ORDER BY updated_at DESC LIMIT ?')
+        .all(String(excludeJobName || ''), bounded)
         .map(normalizeScheduledJobRow);
     },
 

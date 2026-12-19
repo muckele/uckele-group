@@ -2,8 +2,11 @@
 // follow-ups together, across every listing. Real SQLite under a controlled clock; only the Gmail
 // mailbox is the fake provider. Times are 2030 America/Los_Angeles (see the sender fixture).
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 
+import { getOperationsCenter } from '../server/services/operations.js';
+import { BROKER_SEND_DAY_JOB_NAME } from '../server/services/pursueBrokerContact.js';
 import { PURSUE_GMAIL_FOLLOW_UP_RECIPIENT_CAP } from '../server/services/pursueGmailCapabilities.js';
 import { createSupabaseStorage } from '../server/storage/supabase.js';
 import { createSenderFixture } from './fixtures/pursueCimSenderFixture.js';
@@ -372,4 +375,37 @@ test('Supabase lists the first page of due emails with the _v1 lists and later p
   ]);
   await assert.rejects(storage.listDueCimInitialTouches({ now, after: { dueAt: after.dueAt } }),
     /Invalid Pursue CIM due selection/);
+});
+
+test('the one-a-day claims never show in Operations, and never push real job runs out of its list', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [
+    toBroker('a', MONDAY_0800, 'a@firm.test'), toBroker('b', MONDAY_0800, 'b@firm.test'),
+    toBroker('c', MONDAY_0800, 'c@firm.test')] });
+  const job = async (jobName, jobKey, status) => {
+    const nowIso = fixture.clock.peek().toISOString();
+    const claimToken = randomUUID();
+    const claim = await fixture.storage.claimScheduledJob({ jobKey, jobName, triggeredBy: 'test',
+      claimToken, nowIso });
+    assert.equal(claim.applied ?? claim.claimed, true);
+    if (status) {
+      await fixture.storage.transitionScheduledJob({ jobKey, claimToken, expectedStatuses: ['pending'],
+        status, lastError: 'boom', nowIso });
+    }
+  };
+  // A real failure, then a morning of sends to more brokers than the list has rows.
+  await job('daily-backup', 'daily-backup:1', 'failed');
+  assert.equal((await fixture.run()).sentInitial, 3);
+  fixture.clock.advance(60_000);
+  for (let index = 0; index < 60; index += 1) await job(BROKER_SEND_DAY_JOB_NAME, `claim-${index}`, 'failed');
+  // One claim a run still holds.
+  await job(BROKER_SEND_DAY_JOB_NAME, 'claim-held');
+
+  const ok = async () => ({});
+  const { scheduler } = await getOperationsCenter({ storage: fixture.storage, now: fixture.clock.peek(),
+    checks: { sourceHealth: ok, disk: ok, database: ok, backup: ok, emailReadiness: ok, cimAutomation: ok,
+      communications: ok, cimIdentity: ok, pursueCim: ok } });
+  // The fixture's reply poller ran too.
+  assert.deepEqual(scheduler.runs.map((run) => [run.job_name, run.status]).sort(),
+    [['daily-backup', 'failed'], ['pursue-cim-reply-poller', 'completed']]);
+  assert.deepEqual([scheduler.failures, scheduler.pending, scheduler.error], [1, 0, '']);
 });

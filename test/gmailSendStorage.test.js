@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -498,6 +498,11 @@ function postgrestOver(database, reads = []) {
         values.push(value);
         return query;
       },
+      neq(column, value) {
+        where.push(`${column} <> ?`);
+        values.push(value);
+        return query;
+      },
       is(column, value) {
         assert.equal(value, null);
         where.push(`${column} IS NULL`);
@@ -508,9 +513,16 @@ function postgrestOver(database, reads = []) {
         return query;
       },
       limit(count) { limited = count; return query; },
+      // Awaiting the query itself reads its rows.
+      then(resolve, reject) {
+        try {
+          resolve({ data: database.prepare(`SELECT ${columns} FROM ${table}
+            ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${orders.join(', ')} LIMIT ?`)
+            .all(...values, limited), error: null });
+        } catch (error) { reject(error); }
+      },
       async maybeSingle() {
-        const data = database.prepare(`SELECT ${columns} FROM ${table} WHERE ${where.join(' AND ')}
-          ORDER BY ${orders.join(', ')} LIMIT ?`).all(...values, limited);
+        const { data } = await query;
         assert.ok(data.length <= 1, 'maybeSingle reads at most one row');
         return { data: data[0] ?? null, error: null };
       },
@@ -543,6 +555,23 @@ test('the final gate\'s latest refusal of one email reads the same from both ada
       { reasonCode: 'outbox_changed', occurredAt: later });
     assert.equal(await adapter.readLatestCimGateRefusal({ transmissionId: 'transmission-c' }), null);
     await assert.rejects(adapter.readLatestCimGateRefusal({}));
+  }
+});
+
+test('a job list can leave one job out before its limit, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const [jobKey, jobName, minute] of [['backup:1', 'backup', 1], ['claim:1', 'claim', 2], ['claim:2', 'claim', 3],
+    ['backup:2', 'backup', 4], ['claim:3', 'claim', 5]]) {
+    await storage.claimScheduledJob({ jobKey, jobName, triggeredBy: 'test', claimToken: randomUUID(),
+      nowIso: `2026-11-03T12:0${minute}:00.000Z` });
+  }
+  for (const adapter of [storage, supabase]) {
+    const keys = async (options) => (await adapter.listScheduledJobs(options)).map((row) => row.job_key);
+    assert.deepEqual(await keys({ limit: 2, excludeJobName: 'claim' }), ['backup:2', 'backup:1']);
+    assert.deepEqual(await keys({ limit: 2 }), ['claim:3', 'backup:2']);
+    assert.deepEqual(await keys({ limit: 2, jobName: 'claim' }), ['claim:3', 'claim:2']);
   }
 });
 
