@@ -36,6 +36,10 @@ const PIPELINE_STAGE = Object.freeze({
   passed: 'passed',
 });
 
+/** The CRM `pipelineStage` values that say the broker replied. */
+export const BROKER_REPLIED_PIPELINE_STAGES = Object.freeze(Object.keys(PIPELINE_STAGE)
+  .filter((stage) => PIPELINE_STAGE[stage] === 'broker-replied'));
+
 const stageIndex = (stage) => PURSUIT_STAGES.indexOf(stage);
 const maxStage = (a, b) => (stageIndex(b) > stageIndex(a) ? b : a);
 const time = (instant) => (instant ? Date.parse(instant) : Number.NaN);
@@ -121,6 +125,55 @@ function notMember(latestEventId) {
     needsAction: null, lastReplyAt: null, latestEventId, replyCount: 0 };
 }
 
+// The stages on the deal's CRM record as fold items, each at the later of its own instant and the
+// pursue's; `earlier` marks one from before the pursue.
+function crmStageItems({ crm, campaign }, startAt) {
+  return (crm ? [
+    ['crm-diligence', DILIGENCE_STAGE[crm.diligenceStage], crm.diligenceUpdatedAt],
+    ['crm-pipeline', PIPELINE_STAGE[crm.pipelineStage], crm.pipelineUpdatedAt],
+  ] : []).filter(([, stage]) => stage).map(([id, stage, updatedAt]) => {
+    const at = Math.max(time(updatedAt) || startAt, startAt);
+    return { at, instant: new Date(at).toISOString(), owner: 0, id, earlier: time(updatedAt) < startAt,
+      evidenceId: `crm-stage:${campaign?.crmSubmissionId}`,
+      apply: (state, instant) => forward(state, stage, instant) };
+  });
+}
+
+// Owner events fold on their effective instants; among themselves, in chain order.
+function ownerEventItems(events, startAt) {
+  return ownerEventsInChainOrder(events).filter((entry) => entry.at >= startAt)
+    .map(({ event, at, instant, position }) => ({ event, at, instant, owner: 1, id: event.id, position,
+      evidenceId: `tracker-event:${event.id}`, apply: (state, applyAt) => applyOwnerEvent(state, event, applyAt) }));
+}
+
+// Applies the items in order to a deal just pursued; `evidenceId` is what set the stage last.
+function foldItems(pursue, items) {
+  items.sort((a, b) => (a.at - b.at) || (a.owner - b.owner)
+    || (a.owner ? a.position - b.position : compareText(a.id, b.id)));
+  const state = { stage: 'cim-requested', stageSince: pursue.createdAt, stageSource: 'evidence', evidenceId: null };
+  for (const item of items) {
+    const before = state.stage;
+    item.apply(state, item.instant);
+    if (state.stage !== before) state.evidenceId = item.evidenceId;
+  }
+  return state;
+}
+
+/**
+ * What closed a deal for its emails, as `{ id, stage, at }`, or null: the stage past "SIM requested"
+ * the owner last gave it since the latest pursue, in the tracker or on its CRM record, by the same
+ * mapping and in the same order as foldPursuitStage. Only a CRM stage from before the pursue, which
+ * the tracker still shows, doesn't count: the pursue is the owner's newer word.
+ */
+export function ownerClosedDeal(bundle) {
+  const pursue = (bundle.decisions ?? []).findLast((decision) => decision.action === 'pursue');
+  if (!pursue) return null;
+  const startAt = time(pursue.createdAt);
+  const { stage, stageSince, evidenceId } = foldItems(pursue, [
+    ...crmStageItems(bundle, startAt).filter((item) => !item.earlier), ...ownerEventItems(bundle.events ?? [], startAt)]);
+  return stage === 'cim-requested' ? null : { id: evidenceId, stage, at: stageSince };
+}
+
 /**
  * Folds one pursuit bundle into its projection (§5.1-§5.3). Membership follows the latest
  * owner decision; the fold starts at the latest `pursue`.
@@ -152,28 +205,9 @@ export function foldPursuitStage(bundle) {
     items.push({ at, instant: new Date(at).toISOString(), owner: 0, id: doc.id,
       apply: (state, instant) => forward(state, 'cim-received', instant) });
   }
-  const crm = bundle.crm;
-  for (const [id, stage, updatedAt] of crm ? [
-    ['crm-diligence', DILIGENCE_STAGE[crm.diligenceStage], crm.diligenceUpdatedAt],
-    ['crm-pipeline', PIPELINE_STAGE[crm.pipelineStage], crm.pipelineUpdatedAt],
-  ] : []) {
-    if (!stage) continue;
-    const at = Math.max(time(updatedAt) || startAt, startAt);
-    items.push({ at, instant: new Date(at).toISOString(), owner: 0, id,
-      apply: (state, instant) => forward(state, stage, instant) });
-  }
-  // Owner events fold on their effective instants; among themselves, in chain order.
-  const ownerEntries = ownerEventsInChainOrder(events).filter((entry) => entry.at >= startAt);
-  for (const { event, at, instant, position } of ownerEntries) {
-    items.push({ at, instant, owner: 1, id: event.id, position,
-      apply: (state, applyAt) => applyOwnerEvent(state, event, applyAt) });
-  }
-  items.sort((a, b) => (a.at - b.at) || (a.owner - b.owner)
-    || (a.owner ? a.position - b.position : compareText(a.id, b.id)));
-  const ownerEvents = ownerEntries.map((entry) => entry.event);
-
-  const state = { stage: 'cim-requested', stageSince: pursue.createdAt, stageSource: 'evidence' };
-  for (const item of items) item.apply(state, item.instant);
+  const ownerItems = ownerEventItems(events, startAt);
+  const ownerEvents = ownerItems.map((item) => item.event);
+  const state = foldItems(pursue, [...items, ...crmStageItems(bundle, startAt), ...ownerItems]);
 
   let ackAt = null;
   let ackId = null;

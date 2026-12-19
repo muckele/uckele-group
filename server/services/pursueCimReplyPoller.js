@@ -373,7 +373,7 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
  * mailbox is asked about that broker alone, from firstContactAt, what it finds is recorded and
  * applied, and every listing of a broker who has answered stops. Returns true when the broker's
  * mail was read completely and every new message recorded, false otherwise (the caller then holds
- * the email). Also false while a deal of theirs the owner closed in the tracker could not be
+ * the email). Also false while a deal of theirs the owner closed (`closedBy`) could not be
  * stopped. Also false when the records show no listing of theirs being emailed: then nobody's
  * mail was asked for. Throws when the records or the mailbox cannot be read.
  */

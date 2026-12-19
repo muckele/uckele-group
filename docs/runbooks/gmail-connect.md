@@ -423,6 +423,11 @@ and contact your engineer. Don't go on to step 6.
     that deal's emails only. Moving the deal back restarts nothing: a stopped campaign stays stopped,
     and a broker you said replied stays stopped. That's why the tracker asks before it moves a deal
     to **Broker replied**.
+  - The stage on the deal's CRM record counts the same way, at the next reply check (within 5 minutes,
+    and always before the next email). Set it to NDA sent or any later stage, Passed included, and that
+    deal's emails stop. Your latest word wins: move the deal back to **SIM requested** in the tracker
+    before that check and they go on. A stage that was already on the record when you pressed
+    **Request SIM** stops nothing, although the tracker still shows it.
   - A phone call you log is not an email: it holds the listing you log it on, and no other.
   - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
     under LOI" their system sends, even one stamped as an automatic reply, or their newsletter. An

@@ -97,7 +97,7 @@ export async function claimBrokerSendDay({ storage, address, at, timezone, actor
  * Stops every open campaign of every broker who has emailed the owner, except a listing they
  * answered in its own thread: that one becomes `responded` through the inbound path, at once or
  * as soon as its ambiguous email is settled. Also stops the one campaign of a deal the owner has
- * closed in the tracker (`closedBy`). Each stop goes through the ordinary terminal event,
+ * closed, in the tracker or on its CRM record (`closedBy`). Each stop goes through the ordinary terminal event,
  * which cancels scheduled touches and emails prepared but never authorized. The event id derives
  * from the campaign and the evidence, so running this again changes nothing; a campaign that
  * moved meanwhile is stopped by the next run. Returns how many campaigns it stopped.
@@ -121,7 +121,8 @@ export async function stopAnsweredBrokerCampaigns({ storage, now, actor } = {}) 
     if (!brokerAnswered(contact)) {
       for (const campaign of contact.openCampaigns.filter(({ closedBy }) => closedBy)) {
         await stop(campaign, { key: 'pursue-tracker-closed-v1', reasonCode: 'campaign_stopped',
-          evidenceType: 'pursuit-stage-event', evidenceId: campaign.closedBy.id, observedAt: campaign.closedBy.at });
+          evidenceType: campaign.closedBy.id.startsWith('crm-stage:') ? 'crm-stage' : 'pursuit-stage-event',
+          evidenceId: campaign.closedBy.id, observedAt: campaign.closedBy.at });
       }
       continue;
     }

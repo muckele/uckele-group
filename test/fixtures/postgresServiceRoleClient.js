@@ -147,7 +147,7 @@ function condition(column, operator, value) {
   const negate = operator.startsWith('not.');
   const op = negate ? operator.slice(4) : operator;
   let sql;
-  const target = column.includes('.') ? column.split('.').map(identifier).join('.') : `t.${identifier(column)}`;
+  const target = column.includes('.') ? column.split('.').map(identifier).join('.') : columnExpression(column)[1];
   switch (op) {
     case 'eq': sql = `${target} = ${literal(value)}`; break;
     case 'neq': sql = `${target} <> ${literal(value)}`; break;

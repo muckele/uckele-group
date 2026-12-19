@@ -26,7 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-import { getSourceHealth } from '../../server/services/acquisitionCommandCenter.js';
+import { getSourceHealth, updateAcquisitionCommandCenterRecord } from '../../server/services/acquisitionCommandCenter.js';
 import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../../server/services/autoPursue.js';
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
 import { passTriageOpportunity, recordAcquisitionOwnerCommand, setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
@@ -261,13 +261,17 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
   return opportunityId;
 }
 
-/** The owner clicks Request SIM on a deal (POST /api/admin/deal-hunter/triage/:id/action). */
-export async function ownerRequestsSim(world, opportunityId) {
+/** The owner presses Request SIM (`pursue`) or Watch on a deal (POST /api/admin/deal-hunter/triage/:id/action). */
+async function ownerPresses(world, opportunityId, action) {
   const opportunity = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
-  const result = await recordAcquisitionOwnerCommand({ opportunityId, action: 'pursue',
+  return recordAcquisitionOwnerCommand({ opportunityId, action,
     idempotencyKey: randomUUID(), expectedDiscoveryRevision: Number(opportunity.discovery_revision),
     expectedMaterialRevision: Number(opportunity.material_revision), actor: OWNER,
     storage: world.storage, getCachedSourceHealth: getSourceHealth });
+}
+
+export async function ownerRequestsSim(world, opportunityId) {
+  const result = await ownerPresses(world, opportunityId, 'pursue');
   assert.equal(result.ok, true, JSON.stringify(result));
   return result;
 }
@@ -623,6 +627,22 @@ async function ownerEditsBroker(world, opportunityId, brokerEmail) {
   assert.equal(edited?.broker_email, brokerEmail, JSON.stringify(edited));
 }
 
+/** The owner sets the diligence stage on a deal's CRM record (PATCH /api/admin/submissions/:id). */
+async function ownerSetsCrmStage(world, opportunityId, stage) {
+  const { primary_submission_id: id } = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
+  const { updated_at: expected } = await world.storage.getSubmission(id);
+  const saved = await updateSubmissionWorkflow(id, { diligence: { stage }, expected_updated_at: expected },
+    { storage: world.storage, actor: OWNER });
+  assert.equal(saved?.metadata?.diligence?.stage, stage, JSON.stringify(saved));
+}
+
+/** The stage the Pursued deals tracker shows for a deal. */
+async function trackerStage(world, opportunityId) {
+  const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin',
+    now: world.clock.peek() });
+  return rows.find((row) => row.opportunityId === opportunityId).stage;
+}
+
 /** An older Request CIM email on a listing's record; returns how mail to its Resend reply address arrives. */
 async function olderCimRequest(world, opportunityId) {
   const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
@@ -672,6 +692,13 @@ const ANSWERS_OUTSIDE_GMAIL = [
     // Setting it back changes nothing about the broker having answered.
     assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
   }]),
+  ['"broker-replied", set by the owner as the CRM record\'s pipeline stage,', async (world, opportunityId) => {
+    const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
+    const saved = await updateAcquisitionCommandCenterRecord({ submissionId, pipelineStage: 'broker-replied',
+      updatedBy: OWNER, storage: world.storage });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.equal(await trackerStage(world, opportunityId), 'broker-replied');
+  }],
 ];
 
 /** An answer that never reaches the owner's Gmail ends every listing of that broker too. */
@@ -780,6 +807,64 @@ function trackerEndsItsOwnDeal(stage) {
     assert.equal(world.mailProvider.sent.filter((message) => message.threadId === thread).length, 1);
     assert.equal(world.mailProvider.sent.length, 4);
   };
+}
+
+/** The owner closing one deal on its CRM record ends that deal's emails before the next one, and no others. */
+function crmStageEndsItsOwnDeal({ stage, firstEmailSent }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    await ownerSetsCrmStage(world, opportunityId, stage);
+    assert.equal(await trackerStage(world, opportunityId), stage);
+    await nothingGoesOut(world, firstEmailSent ? ['2030-01-08', '2030-01-09'] : ['2030-01-07', '2030-01-08']);
+    const campaign = await world.campaignFor(opportunityId);
+    assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'campaign_stopped']);
+    assert.deepEqual(await world.scheduled(campaign), []);
+
+    const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, other)).enrollment.state, 'campaign-created');
+    assert.equal((await sendAt(world, pacific('2030-01-10', '08:05'))).sentInitial, 1);
+  };
+}
+
+/** Moved back to "SIM requested" in the tracker, the newer word, before a check stopped it, the deal goes on. */
+async function crmStageMovedBackGoesOn(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await ownerSetsCrmStage(world, opportunityId, 'passed');
+  world.clock.set(pacific('2030-01-07', '12:01'));
+  assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
+  assert.equal(await trackerStage(world, opportunityId), 'cim-requested');
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentFollowUps, 1);
+  // Passed again on the record, now the newest word.
+  await ownerSetsCrmStage(world, opportunityId, 'nda-sent');
+  assert.equal(await trackerStage(world, opportunityId), 'nda-sent');
+  await nothingGoesOut(world, ['2030-01-11', '2030-01-14']);
+}
+
+/** Request SIM is newer than a stage already on the CRM record, so the deal's emails go out. */
+async function requestSimOutranksAnOlderCrmStage(t, createBackend) {
+  const { world, opportunityId: first } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  const deal = await seedDeal(world, { opportunityId: 'opp-earlier', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review', brokerEmail: 'kim@otherfirm.test' });
+  // The records can't be read in full, so the deal gets its CRM record but no campaign yet.
+  const read = world.storage.readPursuitCrmMatchAuthorityFingerprint;
+  world.storage.readPursuitCrmMatchAuthorityFingerprint = async () => null;
+  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'waiting-on-eligibility');
+  world.storage.readPursuitCrmMatchAuthorityFingerprint = read;
+  await ownerSetsCrmStage(world, deal, 'passed');
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  assert.equal((await ownerPresses(world, deal, 'watch')).ok, true);
+  world.clock.set(pacific('2030-01-07', '12:30'));
+  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'campaign-created');
+  await sendAt(world, pacific('2030-01-08', '08:05'));
+  await sendAt(world, pacific('2030-01-10', '08:05'));
+  const campaign = await world.campaignFor(deal);
+  assert.equal(campaign.state, 'active-follow-up');
+  const { gmail_thread_id: thread } = await world.conversation(campaign.conversation_id);
+  assert.equal(world.mailProvider.sent.filter((message) => message.threadId === thread).length, 2);
+  assert.equal((await world.campaignFor(first)).state, 'active-follow-up');
 }
 
 /**
@@ -1331,7 +1416,8 @@ function advice({ changes, clears, firstEmailSent = true }) {
   };
 }
 
-/** The older Pass (POST /api/admin/deal-hunter/dispositions) leaves the campaign running, but held. */
+/** The older Pass (POST /api/admin/deal-hunter/dispositions) leaves the campaign running, but held. It also
+ * sets the CRM record's pipeline stage to passed, so the next reply check stops the campaign. */
 async function ownerPassesTheOlderWay(world, opportunityId) {
   const passed = await passTriageOpportunity({ opportunityId, reason: 'not-a-fit', actor: OWNER,
     storage: world.storage, getCachedSourceHealth: getSourceHealth });
@@ -1344,6 +1430,8 @@ async function heldByOlderPass(t, createBackend) {
   await ownerPassesTheOlderWay(world, opportunityId);
   assert.deepEqual(await shownHold(world, opportunityId), ['passed']);
   await nothingGoesOut(world);
+  const campaign = await world.campaignFor(opportunityId);
+  assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'campaign_stopped']);
 }
 
 /** The contact rule off holds every campaign that runs under it, and its card says so. */
@@ -1409,6 +1497,11 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...[['Passed', 'passed'], ['NDA', 'nda-sent']].map(([name, stage]) => [
     `a deal the owner moves to "${name}" in the tracker ends that deal's emails and no others`,
     trackerEndsItsOwnDeal(stage)]),
+  ...[['Passed', 'passed'], ['NDA sent', 'nda-sent']].flatMap(([name, stage]) => [false, true].map((firstEmailSent) => [
+    `a deal the owner sets to "${name}" on its CRM record gets no ${firstEmailSent ? 'follow-up' : 'first email'}, and no other deal stops`,
+    crmStageEndsItsOwnDeal({ stage, firstEmailSent })])),
+  ['a deal passed on its CRM record and moved back in the tracker right after goes on', crmStageMovedBackGoesOn],
+  ['a stage already on the CRM record when the owner presses Request SIM stops nothing', requestSimOutranksAnOlderCrmStage],
   ["the owner's own message to an older CIM request's reply address is not the broker's answer", ownMessageIsNoAnswer],
   ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],
@@ -1427,7 +1520,7 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...LISTING_CHANGES.map(([name, change]) => [
     `a campaign whose listing changed (${name}) shows on hold, and nothing but Stop is left`,
     heldForGoodByListingChange(change)]),
-  ['a campaign whose listing the older Pass dismissed shows on hold and sends nothing', heldByOlderPass],
+  ['a campaign whose listing the older Pass dismissed shows on hold, and the next reply check stops it', heldByOlderPass],
   ...HOLDS_FOR_GOOD.flatMap(([name, change, hold]) => [false, true].map((firstEmailSent) => [
     `a campaign shows on hold when ${name} ${firstEmailSent ? 'after' : 'before'} the first email`,
     heldForGood({ change, hold, firstEmailSent })])),
@@ -1436,7 +1529,7 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     `doing what the card says sends ${firstEmailSent ? 'the follow-up' : 'the first email'} again after ${causes.map(([name]) => name).join(' and ')}`,
     advice({ changes: causes.map(([, change]) => change), clears: true, firstEmailSent })])),
   // With everything the owner could clear wrong too, so the card has every chance to say so.
-  ...[...HOLDS_FOR_GOOD, ...LISTING_CHANGES, ['the owner passed on the deal', ownerPassesTheOlderWay]]
+  ...[...HOLDS_FOR_GOOD, ...LISTING_CHANGES]
     .map(([name, change]) => [`the card never offers to send again when ${name}, whatever else is wrong`,
       advice({ changes: [...CLEARABLE.map(([, cause]) => cause), change], clears: false })]),
 ]);

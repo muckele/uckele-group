@@ -9,15 +9,17 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  brokerAddressPatterns, brokerOtherAnswers, brokerPriorEmails, emailAddressesIn, groupBrokerContacts,
-  normalizeBrokerAddress,
+  brokerAddressPatterns, brokerOtherAnswers, brokerPriorEmails, dealsWithOpenCampaign, emailAddressesIn,
+  groupBrokerContacts, normalizeBrokerAddress,
   SENT_COMMUNICATION_STATES, trackerSaysBrokerReplied, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
-  normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_SIM_INTAKE_CONFLICTS,
+  normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_BUNDLE_MAX_IDS,
+  PURSUIT_SIM_INTAKE_CONFLICTS,
   PURSUIT_STAGE_EVENT_CONFLICTS, validatePursuitBundleListCommand, validatePursuitSimIntakeCommand,
   validatePursuitStageEventCommand,
 } from './pursuitTrackerStorageContract.js';
+import { BROKER_REPLIED_PIPELINE_STAGES } from '../services/pursuitTracker.js';
 import { createClient } from '@supabase/supabase-js';
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeLeadType, normalizeSbaEligibility } from '../services/workflow.js';
@@ -4482,6 +4484,16 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         for (const form of forms) for (const row of await rows(form)) byId.set(row.id, row);
         return [...byId.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
       };
+      // The address the latest campaign of each of `values` writes to; `column` is the campaign's.
+      const recipientsOf = async (column, values) => {
+        const found = (await inChunks('deal_hunter_cim_campaigns', column, values,
+          `id, ${column}, conversation_id, generation`))
+          .sort((left, right) => Number(left.generation) - Number(right.generation));
+        const addressOf = new Map((await inChunks('deal_hunter_broker_conversations', 'id',
+          [...new Set(found.map((row) => row.conversation_id))], 'id, recipient_address'))
+          .map((row) => [row.id, row.recipient_address]));
+        return new Map(found.map((row) => [row[column], addressOf.get(row.conversation_id)]));
+      };
       // What the owner said in the tracker, with the deal's broker: the address its campaign writes
       // to, else the one on its CRM record.
       const trackerEvents = async () => {
@@ -4489,23 +4501,32 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
           .select('id, opportunity_id, kind, stage, created_at')
           .in('kind', ['stage-move', 'reply-type']).order('id', { ascending: true }), BROKER_CONTACT_ROWS);
         const deals = [...new Set(events.filter(trackerSaysBrokerReplied).map((row) => row.opportunity_id))];
-        const ofDeals = (await inChunks('deal_hunter_cim_campaigns', 'opportunity_id', deals,
-          'id, opportunity_id, conversation_id, generation'))
-          .sort((left, right) => Number(left.generation) - Number(right.generation));
-        const conversationOf = new Map(ofDeals.map((row) => [row.opportunity_id, row.conversation_id]));
-        const recipientOf = new Map((await inChunks('deal_hunter_broker_conversations', 'id',
-          [...new Set(conversationOf.values())], 'id, recipient_address')).map((row) => [row.id, row.recipient_address]));
+        const recipientOf = await recipientsOf('opportunity_id', deals);
         const recordOf = new Map((await inChunks('deal_hunter_opportunities', 'opportunity_id',
-          deals.filter((deal) => !conversationOf.has(deal)), 'opportunity_id, primary_submission_id', 'opportunity_id'))
+          deals.filter((deal) => !recipientOf.has(deal)), 'opportunity_id, primary_submission_id', 'opportunity_id'))
           .filter((row) => row.primary_submission_id).map((row) => [row.opportunity_id, row.primary_submission_id]));
         const brokerOf = new Map((await inChunks('contact_submissions', 'id', [...new Set(recordOf.values())],
           'id, broker_email')).map((row) => [row.id, row.broker_email]));
-        return events.map((row) => ({ ...row, broker_address: recipientOf.get(conversationOf.get(row.opportunity_id))
+        return events.map((row) => ({ ...row, broker_address: recipientOf.get(row.opportunity_id)
           ?? brokerOf.get(recordOf.get(row.opportunity_id)) ?? null }));
       };
-      const stageEvents = await trackerEvents();
+      // The CRM records the owner set to a stage that says the broker replied, with that broker.
+      const repliedRecords = async () => {
+        const records = await collectPagedRows(() => client.from('contact_submissions')
+          .select('id, broker_email, updated_at:metadata->acquisitionCommand->>updatedAt')
+          .in('metadata->acquisitionCommand->>pipelineStage', BROKER_REPLIED_PIPELINE_STAGES)
+          .order('id', { ascending: true }), BROKER_CONTACT_ROWS);
+        const recipientOf = await recipientsOf('crm_submission_id', records.map((row) => row.id));
+        return records.map((row) => ({ ...row, broker_address: recipientOf.get(row.id) ?? row.broker_email }));
+      };
+      const pursuits = [];
+      const running = dealsWithOpenCampaign(campaigns);
+      for (let index = 0; index < running.length; index += PURSUIT_BUNDLE_MAX_IDS) {
+        pursuits.push(...await this.listPursuitBundles({
+          opportunityIds: running.slice(index, index + PURSUIT_BUNDLE_MAX_IDS) }));
+      }
       return groupBrokerContacts({
-        stageEvents,
+        pursuits,
         conversations,
         campaigns: campaigns.map(({ enrollment_id: enrollmentId, ...row }) => ({ ...row,
           enrollment_created_at: enrollmentCreated.get(enrollmentId) ?? null })),
@@ -4515,7 +4536,8 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         replies: await collectPagedRows(() => client.from('deal_hunter_gmail_reply_messages').select('*')
           .in('classification', ['reply', 'stop']).order('gmail_message_id', { ascending: true }),
         BROKER_CONTACT_ROWS),
-        otherAnswers: brokerOtherAnswers({ communications: await inboundCrmEmails(), cimRequests, stageEvents }),
+        otherAnswers: brokerOtherAnswers({ communications: await inboundCrmEmails(), cimRequests,
+          stageEvents: await trackerEvents(), crmRecords: await repliedRecords() }),
         // Emails sent another way (Stage 1 CIM requests, CRM email): the grouping keeps the ones
         // to an address it knows and decides which count as sent.
         priorEmails: conversations.length === 0 ? [] : brokerPriorEmails({

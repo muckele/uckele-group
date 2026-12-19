@@ -2,6 +2,7 @@
 // Gmail connection, the Pursue send controls and the conversation Gmail thread.
 // Validation messages name the field only, never its value, so a refresh token can
 // never reach an error message.
+import { ownerClosedDeal } from '../services/pursuitTracker.js';
 import { sha256 } from '../utils/security.js';
 
 export const PURSUE_SEND_CONTROL_KEYS = Object.freeze({
@@ -440,12 +441,17 @@ export function trackerSaysBrokerReplied(event) {
  *   is not an email;
  * - every CIM request marked responded, unless by the owner's own message;
  * - the owner saying in the tracker that the broker replied (trackerSaysBrokerReplied), for the
- *   deal's broker (`broker_address`), also once the deal is moved to another stage.
+ *   deal's broker (`broker_address`), also once the deal is moved to another stage;
+ * - a CRM record whose pipeline stage says so now (`crmRecords`), for its deal's broker.
  */
-export function brokerOtherAnswers({ communications = [], cimRequests = [], stageEvents = [] } = {}) {
+export function brokerOtherAnswers({ communications = [], cimRequests = [], stageEvents = [], crmRecords = [] } = {}) {
+  // (CRM metadata is free-form: an instant there may not be one.)
+  const saidOf = (row, id, instant) => emailAddressesIn(row.broker_address)
+    .map((address) => ({ id, address, at: earliestInstant([instant]) }));
   return [
-    ...stageEvents.filter(trackerSaysBrokerReplied).flatMap((row) => emailAddressesIn(row.broker_address)
-      .map((address) => ({ id: `tracker-event:${row.id}`, address, at: optionalInstant(row.created_at) }))),
+    ...stageEvents.filter(trackerSaysBrokerReplied)
+      .flatMap((row) => saidOf(row, `tracker-event:${row.id}`, row.created_at)),
+    ...crmRecords.flatMap((row) => saidOf(row, `crm-stage:${row.id}`, row.updated_at)),
     ...communications.filter((row) => row.direction === 'inbound' && row.channel === 'email').flatMap((row) => {
       const senders = emailAddressesIn(`${row.from_address ?? ''} ${row.typed_sender ?? ''}`);
       const addresses = senders.length > 0 ? senders : emailAddressesIn(row.broker_email);
@@ -512,6 +518,11 @@ export function brokerAddressPatterns(address) {
   return domains.map((domain) => `%${name}%${escape(domain)}%`);
 }
 
+/** The deals that have a campaign still running. */
+export function dealsWithOpenCampaign(campaigns) {
+  return [...new Set(campaigns.filter((row) => OPEN_CAMPAIGN_STATES.has(row.state)).map((row) => row.opportunity_id))];
+}
+
 /** `{ recipientAddress }` for one broker, or nothing for every broker the app has a conversation with. */
 export function validateBrokerContactLookup(command = {}) {
   if (command.recipientAddress === undefined || command.recipientAddress === null) {
@@ -540,8 +551,9 @@ function byInstant(left, right, instantKey, idKey) {
  * - `answers`: recorded broker messages (reply or stop), oldest first. A message answers for the
  *   conversation it was recorded on and for the address it came from, so a broker who writes from
  *   a second address the app has also emailed has answered for both;
- * - `openCampaigns`: the campaigns still running, with `closedBy`: the tracker event, as
- *   `{ id, at }`, by which the owner moved the deal past "SIM requested" since pursuing it, or null;
+ * - `openCampaigns`: the campaigns still running, with `closedBy`: the tracker event or CRM stage,
+ *   as `{ id, at }`, by which the owner moved the deal past "SIM requested" since pursuing it
+ *   (ownerClosedDeal, from the deal's bundle in `pursuits`), or null;
  * - `otherAnswers`: what the broker wrote outside the owner's Gmail (brokerOtherAnswers), as
  *   `{ id, at }`, oldest first;
  * - `responded`: a conversation or campaign to the address already ended because the broker
@@ -558,17 +570,11 @@ function byInstant(left, right, instantKey, idKey) {
  * conversation still gets a contact when a recorded answer came from it.
  */
 export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
-  replies = [], otherAnswers = [], stageEvents = [], priorEmails = [], address: askedAddress = null }) {
-  // Where the owner last put each deal in the tracker.
-  const lastMove = new Map();
-  for (const event of [...stageEvents].sort((left, right) => byInstant(left, right, 'created_at', 'id'))) {
-    lastMove.set(event.opportunity_id, event);
-  }
+  replies = [], otherAnswers = [], pursuits = [], priorEmails = [], address: askedAddress = null }) {
+  const closed = new Map(pursuits.map((bundle) => [bundle.opportunityId, ownerClosedDeal(bundle)]));
   const closedBy = (campaign) => {
-    const event = lastMove.get(campaign.opportunity_id);
-    return event && event.stage !== 'cim-requested'
-      && Date.parse(event.created_at) >= Date.parse(campaign.enrollment_created_at ?? campaign.created_at)
-      ? { id: `tracker-event:${event.id}`, at: optionalInstant(event.created_at) } : null;
+    const by = closed.get(campaign.opportunity_id);
+    return by ? { id: by.id, at: by.at } : null;
   };
   const contacts = new Map();
   const ofConversation = new Map();

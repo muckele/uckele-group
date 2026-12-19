@@ -461,7 +461,30 @@ test('gmail signature snapshot: stored on success, kept with the code on a faile
  * Supabase adapter makes, with PostgREST's cap of 1000 rows a response.
  */
 function postgrestOver(database, reads = []) {
-  return { from(table) {
+  // A JSON path as PostgREST takes it, column->a->>b, in a select (with an alias) or a filter.
+  const jsonPath = (text, alias = '') => text.replace(
+    new RegExp(`${alias && '([a-z_]+):'}([a-z_]+)((?:->[A-Za-z]+)*)->>([A-Za-z_]+)`, 'g'), (...match) => {
+      const [name, column, keys, last] = alias ? match.slice(1) : ['', ...match.slice(1)];
+      return `CASE WHEN json_valid(${column}) THEN json_extract(${column},
+        '$${keys.replaceAll('->', '.')}.${last}') END${alias && ` AS ${name}`}`;
+    });
+  // What pursuit_tracker_list_v1 returns, but for the parts no broker contact reads.
+  const rpc = async (name, { p_command: command }) => {
+    assert.equal(name, 'pursuit_tracker_list_v1');
+    const rows = (sql, id) => database.prepare(sql).all(id);
+    return { error: null, data: command.opportunityIds.map((id) => ({ opportunity_id: id,
+      decisions: rows(`SELECT id, action, created_at FROM deal_hunter_owner_decision_events
+        WHERE opportunity_id = ? ORDER BY created_at, id`, id),
+      campaign: rows('SELECT * FROM deal_hunter_cim_campaigns WHERE opportunity_id = ? ORDER BY generation DESC', id)[0],
+      crm: rows(`SELECT ${jsonPath(`diligence_stage:metadata->diligence->>stage,
+          diligence_updated_at:metadata->diligence->>updated_at,
+          pipeline_stage:metadata->acquisitionCommand->>pipelineStage,
+          pipeline_updated_at:metadata->acquisitionCommand->>updatedAt`, 'alias')} FROM contact_submissions
+        WHERE id = (SELECT crm_submission_id FROM deal_hunter_cim_campaigns WHERE opportunity_id = ?)`, id)[0],
+      events: rows('SELECT * FROM deal_hunter_pursuit_stage_events WHERE opportunity_id = ? ORDER BY created_at, id', id),
+    })) };
+  };
+  return { rpc, from(table) {
     const where = [];
     const values = [];
     const orders = [];
@@ -469,10 +492,7 @@ function postgrestOver(database, reads = []) {
     let limited = -1;
     const query = {
       select(list) {
-        // alias:column->a->>b, a JSON path as PostgREST takes it.
-        columns = list.replace(/([a-z_]+):([a-z_]+)((?:->[A-Za-z]+)*)->>([A-Za-z]+)/g, (_, alias, column, keys, last) =>
-          `CASE WHEN json_valid(${column}) THEN json_extract(${column},
-            '$${keys.replaceAll('->', '.')}.${last}') END AS ${alias}`);
+        columns = jsonPath(list, 'alias');
         return query;
       },
       // A jsonb column holding every one of the items in `json`. Like PostgREST, only JSON text
@@ -490,7 +510,7 @@ function postgrestOver(database, reads = []) {
         return query;
       },
       in(column, items) {
-        where.push(`${column} IN (${items.map(() => '?').join(', ')})`);
+        where.push(`${jsonPath(column)} IN (${items.map(() => '?').join(', ')})`);
         values.push(...items);
         return query;
       },
@@ -926,6 +946,58 @@ test('what the owner says in the tracker counts, the same from both adapters', a
     ['c', [], { id: 'tracker-event:c-1', at: minutes(1) }],
     ['d', [], null], ['e', [], null],
     ['f', [{ id: 'tracker-event:recorded-1', at: minutes(1) }], null], ['g', [], null]]);
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  for (const contact of all) {
+    assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+    assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+  }
+});
+
+test('the stage on the CRM record counts like a tracker move, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  database.exec('PRAGMA foreign_keys = OFF');
+  const minutes = (count) => new Date(Date.parse(at) + count * 60_000).toISOString();
+  const record = database.prepare(`INSERT INTO contact_submissions (id, created_at, updated_at, status, delivery_provider,
+    delivery_status, crm_status, source, ip_hash, name, email, message, broker_email, metadata) VALUES (?, ?, ?, 'new',
+    'none', 'none', 'none', 'test', 'x', 'Listing', 'x@firm.test', '', ?, ?)`);
+  const recorded = (suffix, metadata, broker = `broker-${suffix}@example.test`) =>
+    record.run(`submission-${suffix}`, at, at, broker, typeof metadata === 'string' ? metadata : JSON.stringify(metadata));
+  const diligence = (stage, after) => ({ diligence: { stage, updated_at: minutes(after) } });
+  const pipeline = (stage, after) => ({ acquisitionCommand: { pipelineStage: stage, updatedAt: minutes(after) } });
+  const closed = (suffix, after) => ({ id: `crm-stage:submission-${suffix}`, at: minutes(after) });
+  const deals = [
+    ['a', diligence('passed', 1), closed('a', 1)], ['b', diligence('nda-sent', 1), closed('b', 1)],
+    ['c', pipeline('passed', 1), closed('c', 1)], ['d', diligence('cim-requested', 1), null],
+    // From before the pursue.
+    ['e', diligence('passed', -1), null],
+    ['f', 'not json', null],
+    // Moved back in the tracker since.
+    ['g', diligence('passed', 1), null],
+    ['h', pipeline('broker-replied', -1), null], ['i', pipeline('broker-replied', 1), closed('i', 1)],
+    ['j', {}, null],
+  ];
+  for (const [suffix, metadata] of deals) {
+    seedConversation(database, suffix);
+    // A campaign's broker is who it writes to, whoever its record names now.
+    recorded(suffix, metadata, suffix === 'i' ? 'broker-d@example.test' : undefined);
+    database.prepare('UPDATE deal_hunter_cim_campaigns SET crm_submission_id = ? WHERE id = ?')
+      .run(`submission-${suffix}`, `campaign-${suffix}`);
+  }
+  // A record of broker j that no campaign uses.
+  recorded('loose', pipeline('broker-replied', 2), 'Broker J <broker-j@example.test>');
+  database.prepare(`INSERT INTO deal_hunter_pursuit_stage_events (id, idempotency_key, request_digest, opportunity_id,
+    previous_event_id, kind, from_stage, stage, actor, policy_version, created_at) VALUES ('g-back', 'key-g', ?,
+    'opportunity-g', 'genesis', 'stage-move', 'passed', 'cim-requested', 'owner', 'pursuit-tracker-v1', ?)`)
+    .run(hex('g-back'), minutes(2));
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => [contact.address.slice(7, 8), contact.openCampaigns[0].closedBy]),
+    deals.map(([suffix, , closedBy]) => [suffix, closedBy]));
+  const answered = (suffix, after) => [{ id: `crm-stage:submission-${suffix}`, at: minutes(after) }];
+  assert.deepEqual(all.filter(brokerAnswered).map((contact) => [contact.address.slice(7, 8), contact.otherAnswers]),
+    [['h', answered('h', -1)], ['i', answered('i', 1)], ['j', answered('loose', 2)]]);
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
   for (const contact of all) {
     assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);

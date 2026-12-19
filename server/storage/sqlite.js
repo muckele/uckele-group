@@ -31,6 +31,7 @@ import {
 import { consumeCompleteGoogleSheetSourceSnapshotAdmissionInSlices } from '../services/dealHunterSourceSnapshotAdmission.js';
 import { normalizeDealHunterListingIdentity } from '../services/dealHunterListingIdentity.js';
 import { CrmSubmissionSupersededError } from '../services/crmSubmissionSupersession.js';
+import { BROKER_REPLIED_PIPELINE_STAGES } from '../services/pursuitTracker.js';
 import { buildFreshInboxAreas, classifyFreshInboxCandidate } from '../services/dealHunterFreshInboxPolicy.js';
 import { createPursueCimSqliteTransitions } from './pursueCimSqliteTransitions.js';
 import { installSqliteExclusiveGate } from './sqliteExclusiveGate.js';
@@ -49,7 +50,8 @@ import {
   validateGmailReplyMessage, validateGmailReplyMessageLookup, validateGmailSentIdentityLookup,
   validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  brokerAddressDomains, brokerOtherAnswers, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
+  brokerAddressDomains, brokerOtherAnswers, brokerPriorEmails, dealsWithOpenCampaign, groupBrokerContacts,
+  normalizeBrokerAddress,
   SENT_COMMUNICATION_STATES, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
@@ -76,6 +78,52 @@ function pursuitCrmFields(metadataJson) {
     pipeline_stage: field('acquisitionCommand', 'pipelineStage'),
     pipeline_updated_at: field('acquisitionCommand', 'updatedAt'),
   };
+}
+
+/** The bundles of every pursued deal, or of `opportunityIds`; the caller holds the read transaction. */
+function readPursuitBundles(database, opportunityIds = null) {
+  const members = database.prepare(`
+    SELECT o.opportunity_id, o.canonical_name AS name, o.status AS opportunity_status
+    FROM deal_hunter_opportunities o
+    WHERE EXISTS (SELECT 1 FROM deal_hunter_owner_decision_events d
+      WHERE d.opportunity_id = o.opportunity_id AND d.action = 'pursue')
+    ORDER BY o.opportunity_id
+  `).all().filter((member) => opportunityIds === null || opportunityIds.includes(member.opportunity_id));
+  const decisions = database.prepare(`
+    SELECT id, action, created_at FROM deal_hunter_owner_decision_events WHERE opportunity_id = ?
+    ORDER BY julianday(created_at), id`);
+  const campaigns = database.prepare(`
+    SELECT campaign.id, campaign.state, campaign.reason_code, campaign.crm_submission_id,
+      campaign.conversation_id, conversation.gmail_thread_id
+    FROM deal_hunter_cim_campaigns campaign
+    LEFT JOIN deal_hunter_broker_conversations conversation ON conversation.id = campaign.conversation_id
+    WHERE campaign.opportunity_id = ? ORDER BY campaign.generation DESC LIMIT 1`);
+  const replies = database.prepare(`
+    SELECT gmail_message_id, classification, processed_at, message_at
+    FROM deal_hunter_gmail_reply_messages WHERE conversation_id = ?
+    ORDER BY julianday(processed_at), gmail_message_id`);
+  const documents = database.prepare(`
+    SELECT id, document_type, original_name, size_bytes, created_at FROM secure_documents
+    WHERE submission_id = ? AND document_type IN (${PURSUIT_CIM_DOCUMENT_TYPES.map(() => '?').join(', ')})
+    ORDER BY julianday(created_at), id`);
+  const submissions = database.prepare('SELECT metadata FROM contact_submissions WHERE id = ?');
+  const events = database.prepare(`
+    SELECT * FROM deal_hunter_pursuit_stage_events WHERE opportunity_id = ?
+    ORDER BY julianday(created_at), id`);
+  return members.map((member) => {
+    const campaign = campaigns.get(member.opportunity_id) ?? null;
+    const submissionId = campaign?.crm_submission_id ?? null;
+    const submission = submissionId === null ? undefined : submissions.get(submissionId);
+    return normalizePursuitBundle({
+      ...member,
+      decisions: decisions.all(member.opportunity_id),
+      campaign,
+      replies: campaign ? replies.all(campaign.conversation_id) : [],
+      documents: submissionId === null ? [] : documents.all(submissionId, ...PURSUIT_CIM_DOCUMENT_TYPES),
+      crm: submission ? pursuitCrmFields(submission.metadata) : null,
+      events: events.all(member.opportunity_id),
+    });
+  });
 }
 
 /**
@@ -11851,27 +11899,35 @@ ${cimCapacityConsumeTriggerSql}
           const parameters = recipientAddress === null ? {} : { address: recipientAddress,
             domain: domains[0], otherDomain: domains.at(-1) };
           const read = (sql) => database.prepare(sql).all(parameters);
-          // What the owner said in the tracker, with the deal's broker: the address its campaign
-          // writes to, else the one on its CRM record.
+          // A deal's broker: the address its campaign writes to, else the one on its CRM record.
+          const brokerOf = (campaigns) => `COALESCE((SELECT v.recipient_address FROM deal_hunter_cim_campaigns c
+            JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
+            WHERE ${campaigns} ORDER BY c.generation DESC LIMIT 1), s.broker_email)`;
+          // What the owner said in the tracker, and on a CRM record.
           const stageEvents = database.prepare(`SELECT e.id, e.opportunity_id, e.kind, e.stage,
-              e.created_at, COALESCE((SELECT v.recipient_address FROM deal_hunter_cim_campaigns c
-                JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
-                WHERE c.opportunity_id = e.opportunity_id ORDER BY c.generation DESC LIMIT 1),
-                s.broker_email) AS broker_address
+              e.created_at, ${brokerOf('c.opportunity_id = e.opportunity_id')} AS broker_address
             FROM deal_hunter_pursuit_stage_events e
             LEFT JOIN deal_hunter_opportunities o ON o.opportunity_id = e.opportunity_id
             LEFT JOIN contact_submissions s ON s.id = o.primary_submission_id
             WHERE e.kind IN ('stage-move', 'reply-type')`).all();
+          const crmRecords = database.prepare(`SELECT s.id,
+              json_extract(s.metadata, '$.acquisitionCommand.updatedAt') AS updated_at,
+              ${brokerOf('c.crm_submission_id = s.id')} AS broker_address
+            FROM contact_submissions s
+            WHERE CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata,
+              '$.acquisitionCommand.pipelineStage') END IN (${BROKER_REPLIED_PIPELINE_STAGES
+    .map((stage) => `'${stage}'`).join(', ')})`).all();
+          const campaigns = read(`SELECT c.id, c.conversation_id, c.opportunity_id, c.state, c.reason_code,
+              c.terminal_revision, c.row_version, c.created_at,
+              e.created_at AS enrollment_created_at
+            FROM deal_hunter_cim_campaigns c
+            JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
+            LEFT JOIN deal_hunter_pursuit_enrollments e ON e.id = c.enrollment_id${scope}`);
           return groupBrokerContacts({
-            stageEvents,
+            pursuits: readPursuitBundles(database, dealsWithOpenCampaign(campaigns)),
             conversations: read(`SELECT v.id, v.recipient_address, v.gmail_thread_id, v.state
               FROM deal_hunter_broker_conversations v${scope}`),
-            campaigns: read(`SELECT c.id, c.conversation_id, c.opportunity_id, c.state, c.reason_code,
-                c.terminal_revision, c.row_version, c.created_at,
-                e.created_at AS enrollment_created_at
-              FROM deal_hunter_cim_campaigns c
-              JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
-              LEFT JOIN deal_hunter_pursuit_enrollments e ON e.id = c.enrollment_id${scope}`),
+            campaigns,
             transmissions: read(`SELECT tr.id, tr.conversation_id, tr.state, tr.created_at,
                 tr.provider_seam_entered_at, tr.provider_invocation_authorized_at
               FROM deal_hunter_cim_transmissions tr
@@ -11881,6 +11937,7 @@ ${cimCapacityConsumeTriggerSql}
               WHERE classification IN ('reply', 'stop')`).all(),
             otherAnswers: brokerOtherAnswers({
               stageEvents,
+              crmRecords,
               // For one broker: every email logged by hand, whose typed sender is read in full, and
               // the others from that domain.
               communications: read(`SELECT c.id, c.direction, c.channel, c.from_address, c.occurred_at,
@@ -11989,48 +12046,7 @@ ${cimCapacityConsumeTriggerSql}
       async listPursuitBundles(command = {}) {
         const { opportunityIds } = validatePursuitBundleListCommand(command);
         return database.transaction(() => {
-          const members = database.prepare(`
-            SELECT o.opportunity_id, o.canonical_name AS name, o.status AS opportunity_status
-            FROM deal_hunter_opportunities o
-            WHERE EXISTS (SELECT 1 FROM deal_hunter_owner_decision_events d
-              WHERE d.opportunity_id = o.opportunity_id AND d.action = 'pursue')
-            ORDER BY o.opportunity_id
-          `).all().filter((member) => opportunityIds === null || opportunityIds.includes(member.opportunity_id));
-          const decisions = database.prepare(`
-            SELECT id, action, created_at FROM deal_hunter_owner_decision_events WHERE opportunity_id = ?
-            ORDER BY julianday(created_at), id`);
-          const campaigns = database.prepare(`
-            SELECT campaign.id, campaign.state, campaign.reason_code, campaign.crm_submission_id,
-              campaign.conversation_id, conversation.gmail_thread_id
-            FROM deal_hunter_cim_campaigns campaign
-            LEFT JOIN deal_hunter_broker_conversations conversation ON conversation.id = campaign.conversation_id
-            WHERE campaign.opportunity_id = ? ORDER BY campaign.generation DESC LIMIT 1`);
-          const replies = database.prepare(`
-            SELECT gmail_message_id, classification, processed_at, message_at
-            FROM deal_hunter_gmail_reply_messages WHERE conversation_id = ?
-            ORDER BY julianday(processed_at), gmail_message_id`);
-          const documents = database.prepare(`
-            SELECT id, document_type, original_name, size_bytes, created_at FROM secure_documents
-            WHERE submission_id = ? AND document_type IN (${PURSUIT_CIM_DOCUMENT_TYPES.map(() => '?').join(', ')})
-            ORDER BY julianday(created_at), id`);
-          const submissions = database.prepare('SELECT metadata FROM contact_submissions WHERE id = ?');
-          const events = database.prepare(`
-            SELECT * FROM deal_hunter_pursuit_stage_events WHERE opportunity_id = ?
-            ORDER BY julianday(created_at), id`);
-          return members.map((member) => {
-            const campaign = campaigns.get(member.opportunity_id) ?? null;
-            const submissionId = campaign?.crm_submission_id ?? null;
-            const submission = submissionId === null ? undefined : submissions.get(submissionId);
-            return normalizePursuitBundle({
-              ...member,
-              decisions: decisions.all(member.opportunity_id),
-              campaign,
-              replies: campaign ? replies.all(campaign.conversation_id) : [],
-              documents: submissionId === null ? [] : documents.all(submissionId, ...PURSUIT_CIM_DOCUMENT_TYPES),
-              crm: submission ? pursuitCrmFields(submission.metadata) : null,
-              events: events.all(member.opportunity_id),
-            });
-          });
+          return readPursuitBundles(database, opportunityIds);
         })();
       },
 
