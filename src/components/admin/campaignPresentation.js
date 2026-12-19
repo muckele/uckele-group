@@ -21,6 +21,22 @@ export function campaignWorkflowLabel(campaign) {
   return `Campaign ${label(campaign.state)}`;
 }
 
+const runningStates = new Set(['initial-pending', 'active-follow-up']);
+
+/** True while the campaign's next email is still ahead: not ended, expired or held for the owner. */
+function campaignRunning(cimRelease) {
+  return runningStates.has(cimRelease?.campaign?.state) && cimRelease.status?.code !== 'expired';
+}
+
+/** For a running campaign that got automatic replies: how many, and that they stop nothing. */
+export function automaticRepliesNote(cimRelease) {
+  const count = Number(cimRelease?.automaticReplies) || 0;
+  if (count < 1 || !campaignRunning(cimRelease) || cimRelease.recipientAuthority?.searchable === false) return '';
+  const arrived = count === 1 ? "1 automatic reply arrived, like an out-of-office. It doesn't stop this campaign"
+    : `${count} automatic replies arrived, like an out-of-office. They don't stop this campaign`;
+  return `${arrived}${cimRelease.pause?.paused ? '' : ', so emails continue'}.`;
+}
+
 const ownerStopReasons = new Set(['campaign_stopped', 'watch-selected', 'pass-selected']);
 const notYetSentTouchStates = new Set(['scheduled', 'claimed', 'cancelled-before-provider']);
 

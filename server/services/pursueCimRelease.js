@@ -5,6 +5,7 @@ import { isContactRuleCampaign } from './pursueCimContactPolicy.js';
 const terminalCampaignStates = new Set([
   'responded', 'materials-received', 'stopped', 'expired',
 ]);
+const runningCampaignStates = new Set(['initial-pending', 'active-follow-up']);
 
 async function defaultGetPauseStatus({ storage }) {
   const { readCentralPause } = await import('./pursueEmailSending.js');
@@ -161,7 +162,7 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
   if (campaign && campaign.opportunity_id !== opportunityId) {
     throw new Error('Pursue CIM release report campaign binding mismatch');
   }
-  const [communication, conversation, cadenceContext, liveAuthorization] = await Promise.all([
+  const [communication, conversation, cadenceContext, liveAuthorization, bundles] = await Promise.all([
     transmission && typeof storage.getCrmCommunication === 'function'
       ? storage.getCrmCommunication(transmission.communication_id) : null,
     campaign?.conversation_id && typeof storage.getPursueCimBrokerConversation === 'function'
@@ -170,6 +171,8 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
       ? storage.readCimCadenceContext({ transmissionId: transmission.id }) : null,
     transmission && typeof storage.getPursueCimLiveProviderAuthorization === 'function'
       ? storage.getPursueCimLiveProviderAuthorization(transmission.id) : null,
+    runningCampaignStates.has(campaign?.state) && typeof storage.listPursuitBundles === 'function'
+      ? storage.listPursuitBundles({ opportunityIds: [opportunityId] }) : [],
   ]);
   if (conversation && (conversation.id !== campaign?.conversation_id
     || conversation.recipient_authority_id !== campaign.recipient_authority_id
@@ -257,6 +260,9 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
       rowVersion: finiteRevision(initialTouch.row_version),
     } : null,
     transmission: releasedTransmission,
+    // Automatic replies (an out-of-office, say) recorded for a running campaign: they stop nothing.
+    automaticReplies: (bundles[0]?.replies ?? [])
+      .filter((reply) => reply.classification === 'auto-reply').length,
     liveAuthorization: liveAuthorization ? {
       id: boundedText(liveAuthorization.id, 240),
       capability: boundedText(liveAuthorization.capability, 40),

@@ -416,6 +416,8 @@ and contact your engineer. Don't go on to step 6.
     vacation", "OOO" or "Read:". An email the broker typed doesn't carry that stamp, so it stops
     them whatever its subject. An out-of-office with any other subject, such as one in another
     language, stops them too.
+  - While a campaign runs, the listing says how many automatic replies arrived and that emails
+    continue. **Last runs** counts them too.
   - `bob+deals@firm.com` and `bob@firm.com` are the same broker, for the one-a-day limit and for
     stopping. Emails still go to the exact address on the listing.
   - If they answer with a stop word ("stop", "remove me"), their address is also suppressed for

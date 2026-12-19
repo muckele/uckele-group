@@ -124,6 +124,9 @@ function runLine(run, kind) {
       plural(counts.sentFollowUps || 0, 'follow-up', 'follow-ups'), `${counts.expired || 0} expired`]
     : [plural(counts.processed || 0, 'message checked', 'messages checked'), `${counts.responded || 0} replies`,
       `${counts.stopped || 0} stopped`, `${counts.stoppedElsewhere || 0} stopped on other listings`];
+  if (kind === 'poller' && counts.autoReplies > 0) {
+    parts.push(`${plural(counts.autoReplies, 'automatic reply', 'automatic replies')} (emails continue)`);
+  }
   const notes = [];
   if (counts.brokersUnchecked > 0) {
     const brokers = plural(counts.brokersUnchecked, 'broker', 'brokers');

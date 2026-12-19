@@ -221,6 +221,18 @@ test('an auto-reply or a bounce about one listing leaves the others running', as
   assert.ok(w.sentTo().filter((to) => to === BROKER).length === 3);
 });
 
+test('the listing\'s report counts its automatic replies while its campaign runs', async (t) => {
+  const w = await twoListingsSent(t);
+  const automaticReplies = async (suffix) => (await getPursueCimReleaseReport({ storage: w.storage,
+    opportunityId: w.campaigns[suffix].opportunityId, now: w.clock.peek().toISOString(),
+    getPauseStatus: async () => ({ paused: false }) })).automaticReplies;
+  assert.equal(await automaticReplies('a'), 0);
+  w.replyTo('a', 'Back Monday.', { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' });
+  w.replyTo('a', 'Back Tuesday.', { subject: 'Out of office', autoSubmitted: 'auto-replied' });
+  assert.equal((await w.poll()).autoReplies, 2);
+  assert.deepEqual([await automaticReplies('a'), await automaticReplies('b')], [2, 0]);
+});
+
 test('the owner writing in one listing\'s thread stops that listing only', async (t) => {
   const w = await twoListingsSent(t);
   w.replyTo('a', 'Jordan, calling you now.', { from: SENDER, messageId: '<CAowner@mail.gmail.com>' });

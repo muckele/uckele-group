@@ -473,6 +473,38 @@ describe('Opportunity drawer', () => {
     expect(region.getByText(/Write to them yourself/)).toBeVisible();
   });
 
+  test.each([
+    [1, 'active-follow-up', "1 automatic reply arrived, like an out-of-office. It doesn't stop this campaign, so emails continue."],
+    [3, 'initial-pending', "3 automatic replies arrived, like an out-of-office. They don't stop this campaign, so emails continue."],
+  ])('says that %i automatic replies arrived and emails continue', (automaticReplies, state, note) => {
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({ automaticReplies,
+      campaign: { ...cimReleaseFixture().campaign, state }, pause: { paused: false },
+    })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    expect(within(screen.getByRole('region', { name: 'Pursue next action' })).getByText(note)).toBeVisible();
+  });
+
+  test.each([
+    ['none arrived', { automaticReplies: 0 }],
+    ['the campaign has ended', { automaticReplies: 2, status: { code: 'campaign_stopped' },
+      campaign: { ...cimReleaseFixture().campaign, state: 'stopped', reasonCode: 'campaign_stopped' } }],
+    ['the campaign window is over', { automaticReplies: 2, status: { code: 'expired' } }],
+    ['the app never emails this broker', { automaticReplies: 2, recipientAuthority: { searchable: false } }],
+  ])('says nothing about automatic replies when %s', (_name, overrides) => {
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({ pause: { paused: false }, ...overrides })}
+      detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    expect(screen.queryByText(/automatic repl/)).not.toBeInTheDocument();
+  });
+
+  test('does not say emails continue while all sending is paused', () => {
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({ automaticReplies: 2 })}
+      detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    expect(screen.getByText("2 automatic replies arrived, like an out-of-office. They don't stop this campaign."))
+      .toBeVisible();
+  });
+
   test('says a running campaign waits because the app can\'t check its broker\'s mail', () => {
     const fixture = cimReleaseFixture();
     render(<OpportunityDrawer cimRelease={cimReleaseFixture({

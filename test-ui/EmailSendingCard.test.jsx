@@ -433,6 +433,19 @@ describe('Email sending card', () => {
     expect(screen.getByText(/pursue_reply_poller_failed/)).toBeVisible();
   });
 
+  test.each([[0, null], [1, /· 1 automatic reply \(emails continue\)/], [2, /· 2 automatic replies \(emails continue\)/]])(
+    'the last reply check names %i automatic replies only when there are some', async (autoReplies, text) => {
+      stubFetch(status({ lastRuns: { sender: null,
+        replyPoller: { status: 'completed', updatedAt: '2026-11-03T15:10:00.000Z', completedAt: '2026-11-03T15:10:00.000Z',
+          counts: { processed: 2, responded: 0, stopped: 0, autoReplies }, stoppedFor: null,
+          notReadyReasons: [], error: null } } }));
+      render(<EmailSendingCard />);
+
+      expect(await screen.findByText(/2 messages checked/)).toBeVisible();
+      if (text) expect(screen.getByText(text)).toBeVisible();
+      else expect(screen.queryByText(/automatic repl/)).not.toBeInTheDocument();
+    });
+
   test('counts brokers stopped elsewhere, and says plainly when the inbox could not be checked', async () => {
     stubFetch(status({ lastRuns: {
       sender: { status: 'completed', updatedAt: '2026-11-03T15:15:00.000Z', completedAt: '2026-11-03T15:15:00.000Z',
