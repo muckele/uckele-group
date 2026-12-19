@@ -166,14 +166,37 @@ test('Southern California needs a California deal and a Southern California plac
 test('the approved industries pass in singular and plural', () => {
   for (const industry of ['Healthcare Services', 'Professional Services', 'Landscaping', 'Landscape Service',
     'Pest Control', 'Commercial Cleaning', 'Electricians', 'Electric Contractor', 'Plumbers', 'Home Services',
-    'HVAC', 'Veterinary', 'Pet Care', 'Health Care Services', 'Healthcare', 'Home Health Care', 'Accounting Firm',
+    'HVAC', 'Veterinary', 'Pet Care', 'Health Care Services', 'Home Health Care', 'Accounting Firm',
     'Engineering Services', 'Lawn Care', 'Pest Management', 'Exterminators', 'Custodial Services', 'Maid Service',
-    'Tree Services', 'Cleaners']) {
+    'Tree Services', 'Cleaning Services', 'House Cleaners', 'Residential Cleaning', 'Carpet Cleaning', 'Office Cleaning Company',
+    'Heating and Cooling', 'Heating Contractor', 'Plumbing & Heating', 'Home Healthcare', 'Non-Medical Home Care']) {
     assert.equal(namesTargetIndustry(industry), true, industry);
     assert.equal(judge({ industry }).group, 'auto', industry);
   }
   for (const industry of ['Carpet Store', 'Petroleum', 'Wasted Youth Apparel', 'Health Care & Fitness', '']) {
     assert.equal(namesTargetIndustry(industry), false, industry);
+  }
+});
+
+test('a shop, a pharmacy or a fuel dealer is not a target industry because of one shared word', () => {
+  for (const [name, industry] of [
+    ['Dry Cleaners - 2 Locations', 'Dry Cleaning'], ['Dry Cleaning Business', 'Other Personal Services'],
+    ['Dry-Cleaning Service', 'Cleaning Services'], ['Drycleaner', 'Commercial Cleaning'], ['Elite Cleaners', 'Cleaning Services'],
+    ['Sparkle Cleaners', 'Personal Services'], ['Coin Laundry & Cleaners', 'Laundromat'], ['Laundromat', 'Cleaning Services'],
+    ['Wash & Fold Laundry Service', 'Residential Cleaning'], ['Nail Salon Cleaning', 'Beauty'], ['Nail Salon', 'Healthcare Services'],
+    ['Nail Salon', 'Cleaning Services'], ['Pharmacy', 'Healthcare'], ['Compounding Pharmacy', 'Healthcare Services'],
+    ['Assisted Living Facility', 'Healthcare'], ['Assisted Living Facility', 'Healthcare Services'],
+    ['Assisted Living Home Care', 'Health Care Services'], ['Heating Oil Delivery', 'Fuel'], ['Home Heating Oil Dealer', 'Energy'],
+    ['Heating Fuel Company', 'Distribution'], ['Cleaning Products Amazon Brand', 'E-commerce'], ['Bar Cleaning Equipment Maker', 'Manufacturing'],
+    ['Established Company', 'Cleaners'], ['Established Company', 'Healthcare'],
+  ]) {
+    assert.equal(namesTargetIndustry(`${name} ${industry}`), false, `${name} / ${industry}`);
+    assert.notEqual(judge({ name, industry }).group, 'auto', `${name} / ${industry}`);
+  }
+  // Another trade in the name still counts, as it always has.
+  for (const text of ['Laundry Equipment Repair', 'Assisted Living Facility Maintenance', 'Pharmacy HVAC Contractor',
+    'Commercial Window Cleaners', 'Restaurant Hood Cleaning', 'Medical Office Cleaning']) {
+    assert.equal(namesTargetIndustry(text), true, text);
   }
 });
 

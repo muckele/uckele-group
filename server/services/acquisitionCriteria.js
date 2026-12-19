@@ -15,33 +15,64 @@ export const acquisitionLimits = Object.freeze({
   maximumAnnualRevenue: 5_000_000,
 });
 
+// "Cleaning" alone is also a dry cleaner, a product or a machine, so the word needs its trade.
+const cleaningTerms = Object.freeze([
+  'housecleaning', 'cleaning service', 'cleaning company', 'cleaning business', 'cleaning contractor',
+  ...['commercial', 'residential', 'domestic', 'house', 'home', 'office', 'building', 'facility', 'janitorial',
+    'industrial', 'construction', 'restaurant', 'kitchen', 'hood', 'exhaust', 'medical', 'hospital', 'school',
+    'hotel', 'apartment', 'warehouse', 'carpet', 'rug', 'upholstery', 'floor', 'tile', 'grout', 'window', 'gutter',
+    'roof', 'chimney', 'duct', 'vent', 'drain', 'sewer', 'septic', 'tank', 'pool', 'solar panel', 'exterior', 'pressure']
+    .flatMap((what) => [`${what} cleaning`, `${what} cleaner`]),
+]);
+const healthTerms = Object.freeze([
+  'home health', 'home healthcare', 'home care', 'healthcare service', 'health care service',
+]);
+
 // Trades that say on their own what the business does.
 const specificTradeTerms = Object.freeze([
   'hvac', 'heating', 'air conditioning', 'refrigeration', 'plumbing', 'plumber', 'electrical',
   'electrician', 'landscape', 'landscaping',
   'landscaper', 'lawn care', 'lawn service', 'tree service', 'tree care', 'pest control',
-  'pest management', 'exterminator', 'exterminating', 'termite', 'cleaning', 'cleaner',
+  'pest management', 'exterminator', 'exterminating', 'termite', ...cleaningTerms,
   'janitorial', 'janitor', 'custodial', 'housekeeping', 'maid service', 'maintenance', 'repair',
   'restoration', 'field service', 'commercial service', 'environmental', 'waste',
-  'property management', 'home health', 'home care', 'accounting', 'bookkeeping', 'cpa',
+  'property management', 'home health', 'home healthcare', 'home care', 'accounting', 'bookkeeping', 'cpa',
   'engineering service', 'engineering firm',
 ]);
 // Target industries too broad to say what the business does: a "healthcare services" listing
 // may still be a dental practice, so its description keeps deciding the category gate.
 const broadIndustryTerms = Object.freeze([
-  'electric', 'pet', 'veterinary', 'healthcare', 'health care', 'professional service', 'home service',
+  'electric', 'pet', 'veterinary', 'healthcare service', 'health care service', 'professional service', 'home service',
 ]);
 export const targetIndustryTerms = Object.freeze([...specificTradeTerms, ...broadIndustryTerms]);
 
-function namesTerm(text, terms) {
-  return terms.some((term) => new RegExp(
-    `(^|[^a-z0-9])${term.replace(/\s+/g, '\\s+')}(?:s|es)?([^a-z0-9]|$)`, 'i').test(text));
+const termsPattern = (terms, flags = 'i') => new RegExp(
+  `(?<![a-z0-9])(?:${terms.map((term) => term.replace(/\s+/g, '\\s+')).join('|')})(?:s|es)?(?![a-z0-9])`, flags);
+const specificTradePattern = termsPattern(specificTradeTerms);
+const targetIndustryPattern = termsPattern(targetIndustryTerms);
+const cleaningPattern = termsPattern(cleaningTerms, 'gi');
+
+// Businesses that share a word or a marketplace category with a target industry: a dry cleaner under
+// "Cleaning Services", a pharmacy under "Healthcare Services", a heating-oil dealer. Where the text
+// names one, that word does not count; another trade it names ("Laundry Equipment Repair") does.
+const lookalikes = [
+  { named: /dry[\s-]*clean|laundr|\bwash\s*(?:&|and)\s*fold\b|\bsalons?\b/i, words: cleaningPattern },
+  { named: /\bpharmac|\bdrug\s*stores?\b|\bassisted\s+living\b|\bresidential\s+care\b|\bboard\s+and\s+care\b|\bmemory\s+care\b|\bnursing\s+homes?\b|\bsenior\s+living\b|\bsalons?\b/i,
+    words: termsPattern(healthTerms, 'gi') },
+  { named: /\b(?:heating|fuel)\s+(?:oil|fuel)|\boil\s+(?:heat|dealer|delivery)|\bfuels?\b|\bpropane\b/i, words: /\bheating\b/gi },
+];
+
+function withoutLookalikes(text) {
+  // "Health Care & Fitness" is a marketplace category that is mostly gyms and salons.
+  let kept = String(text || '').replace(/health\s*care\s*(?:&|and)\s*fitness/gi, ' ');
+  for (const { named, words } of lookalikes) if (named.test(kept)) kept = kept.replace(words, ' ');
+  // "Elite Cleaners" under "Cleaning Services" is most likely a dry cleaner; "House Cleaners" is not.
+  return /\bcleaners?\b/i.test(kept.replace(cleaningPattern, ' ')) ? kept.replace(cleaningPattern, ' ') : kept;
 }
 
 /** True when the text names a target industry, singular or plural. */
 export function namesTargetIndustry(text = '') {
-  // "Health Care & Fitness" is a marketplace category that is mostly gyms and salons.
-  return namesTerm(String(text || '').replace(/health\s*care\s*(?:&|and)\s*fitness/gi, ' '), targetIndustryTerms);
+  return targetIndustryPattern.test(withoutLookalikes(text));
 }
 
 /**
@@ -75,7 +106,7 @@ export function businessIdentityText({ name, industry } = {}) {
 
 /** True when the name or industry names a trade specific enough to outweigh description words. */
 export function namesSpecificTrade(deal = {}) {
-  return namesTerm(businessIdentityText(deal), specificTradeTerms);
+  return specificTradePattern.test(withoutLookalikes(businessIdentityText(deal)));
 }
 
 /**
@@ -90,7 +121,8 @@ export function namesCustomerOfTrade(identityText, term) {
     for (let at = 0; at + target.length <= list.length; at += 1) {
       if (!target.every((part, offset) => list[at + offset].startsWith(part))) continue;
       const rest = list.slice(at + target.length, at + target.length + 4).join(' ');
-      if (!namesTerm(rest, specificTradeTerms)) return false;
+      // Here "cleaning" alone is enough: "Restaurant Cleaning" names who the cleaner serves.
+      if (!specificTradePattern.test(rest) && !/\bcleaning\b/i.test(rest)) return false;
       found = true;
     }
   }
