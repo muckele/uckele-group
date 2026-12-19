@@ -264,12 +264,14 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
 }
 
 /** The owner presses Request SIM (`pursue`) or Watch on a deal (POST /api/admin/deal-hunter/triage/:id/action). */
-async function ownerPresses(world, opportunityId, action) {
+/** A click on a deal just opened; `sent` replaces what an older page would send. */
+async function ownerPresses(world, opportunityId, action, sent = {}) {
   const opportunity = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
-  return recordAcquisitionOwnerCommand({ opportunityId, action,
+  const { score_fingerprint: scoreFingerprint } = await world.storage.getDealHunterOpportunityScore(opportunityId);
+  return recordAcquisitionOwnerCommand({ opportunityId, action, scoreFingerprint,
     idempotencyKey: randomUUID(), expectedDiscoveryRevision: Number(opportunity.discovery_revision),
     expectedMaterialRevision: Number(opportunity.material_revision), actor: OWNER,
-    storage: world.storage, getCachedSourceHealth: getSourceHealth });
+    storage: world.storage, getCachedSourceHealth: getSourceHealth, ...sent });
 }
 
 export async function ownerRequestsSim(world, opportunityId) {
@@ -1453,8 +1455,9 @@ export async function nothingGoesOut(world, days = ['2030-01-09', '2030-01-10', 
   assert.equal(world.mailProvider.attempts.length, attempts);
 }
 
-export const rescored = (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
-  SET semantic_digest = 'sd-rescored', score_fingerprint = 'fp-rescored' WHERE opportunity_id = ?`, opportunityId);
+const rescoredAs = (world, opportunityId, version) => world.run(`UPDATE deal_hunter_opportunity_scores
+  SET semantic_digest = ?, score_fingerprint = ? WHERE opportunity_id = ?`, `sd-${version}`, `fp-${version}`, opportunityId);
+export const rescored = (world, opportunityId) => rescoredAs(world, opportunityId, 'rescored');
 
 /** Each hold the owner can clear, and the clicks in Operations that clear it. */
 const RESUMABLE_HOLDS = [
@@ -1566,6 +1569,44 @@ async function requestSimAnswersWhatIsTrue(t, createBackend) {
   world.storage = storage;
   assert.deepEqual(late.notice, { code: 'campaign_on_hold', hold: ['listing-changed'], approved: true });
   assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
+  await nothingGoesOut(world);
+}
+
+/** Request SIM approves the score the owner saw and no later one, whatever is sent again. */
+async function requestSimApprovesOnlyWhatWasSeen(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const score = () => world.storage.getDealHunterOpportunityScore(opportunityId);
+  const refused = async (sent) => {
+    const { ok, status, code, error } = await ownerPresses(world, opportunityId, 'pursue', sent);
+    assert.deepEqual({ ok, status, code, error }, { ok: false, status: 409, code: 'score_changed',
+      error: 'This deal was re-scored since you opened it. Reload and look again.' });
+    assert.deepEqual(await shownHold(world, opportunityId), ['review-out-of-date']);
+  };
+  await rescoredAs(world, opportunityId, 'newer');
+  const before = await score();
+  for (const scoreFingerprint of ['fp-opp-held', undefined, '', null, ['fp-newer']]) await refused({ scoreFingerprint });
+  assert.deepEqual(await score(), before);
+
+  // The same click sent again after one more re-score doesn't approve that one.
+  const click = { idempotencyKey: randomUUID(), scoreFingerprint: 'fp-newer' };
+  assert.equal((await ownerPresses(world, opportunityId, 'pursue', click)).notice?.code, 'campaign_confirmed');
+  await rescoredAs(world, opportunityId, 'newest');
+  await refused(click);
+
+  // Nor does a click that a re-score overtakes between the check and the write.
+  const { storage } = world;
+  world.storage = new Proxy(storage, { get: (target, key) => (key !== 'setDealHunterOpportunityOperatorDecision'
+    ? Reflect.get(target, key) : async (decision) => {
+      await rescoredAs(world, opportunityId, 'overtaking');
+      return target.setDealHunterOpportunityOperatorDecision(decision);
+    }) });
+  const overtaken = ownerPresses(world, opportunityId, 'pursue');
+  await overtaken;
+  world.storage = storage;
+  assert.equal((await overtaken).code, 'score_changed');
+  assert.deepEqual(await shownHold(world, opportunityId), ['review-out-of-date']);
+  assert.notEqual((await score()).reviewed_semantic_digest, 'sd-overtaking');
   await nothingGoesOut(world);
 }
 
@@ -1801,6 +1842,7 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...[false, true].map((firstEmailSent) => [
     `Request SIM again on a re-scored deal sends its campaign's ${firstEmailSent ? 'follow-up' : 'first email'}, once`,
     requestSimAgainResumes({ firstEmailSent })]),
+  ['Request SIM again approves only the score the owner saw', requestSimApprovesOnlyWhatWasSeen],
   ['Request SIM says emails will continue only when they will, and otherwise what still holds them',
     requestSimAnswersWhatIsTrue],
   ['Request SIM again on a re-scored deal is refused once its broker answered, and approves nothing',

@@ -1099,6 +1099,38 @@ describe('Acquisition Inbox queue', () => {
     expect(writes.some(({ url }) => /send|cim|backfill|refresh|import/.test(url))).toBe(false);
   });
 
+  test('Request SIM sends the score the owner was shown, and says when the deal was re-scored since', async () => {
+    const held = { state: 'active-follow-up', reasonCode: '', hold: ['review-out-of-date'] };
+    const writes = [];
+    vi.stubGlobal('fetch', vi.fn(async (input, options = {}) => {
+      const url = String(input);
+      if (url.endsWith('/action')) {
+        writes.push(JSON.parse(options.body));
+        return jsonResponse({ success: false, code: 'score_changed',
+          error: 'This deal was re-scored since you opened it. Reload and look again.' }, { ok: false, status: 409 });
+      }
+      if (url.endsWith('/triage/opp-1')) {
+        return jsonResponse({ success: true, ...detailResponse(queueRow({ campaign: held, scoreFingerprint: 'fingerprint-drawer' })) });
+      }
+      return jsonResponse(queueResponse({ rows: [queueRow({ campaign: held, scoreFingerprint: 'fingerprint-row' })], total: 1 }));
+    }));
+
+    renderInbox();
+    const press = (scope) => fireEvent.click(scope.getByRole('button', { name: 'Request SIM Evergreen Fire Protection' }));
+    await screen.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
+    press(screen);
+    expect(await screen.findByText('This deal was re-scored since you opened it. Reload and look again.')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Watch Evergreen Fire Protection' }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: /Open Evergreen Fire Protection/ }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Evergreen Fire Protection' }));
+    await drawer.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
+    press(drawer);
+    expect(await drawer.findByText('This deal was re-scored since you opened it. Reload and look again.')).toBeVisible();
+    expect(writes.map(({ action, scoreFingerprint }) => [action, scoreFingerprint]))
+      .toEqual([['pursue', 'fingerprint-row'], ['watch', undefined], ['pursue', 'fingerprint-drawer']]);
+  });
+
   test('a row whose listing has a campaign shows it and offers no Request SIM', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ rows: [
       queueRow({ campaign: { state: 'stopped', reasonCode: 'campaign_stopped' } }),
@@ -3069,7 +3101,7 @@ describe('Criteria-grouped Acquisition Inbox', () => {
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Request SIM' }));
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0].url).toContain('/triage/near-1/action');
-    expect(writes[0].body).toEqual(expect.objectContaining({ action: 'pursue' }));
+    expect(writes[0].body).toEqual(expect.objectContaining({ action: 'pursue', scoreFingerprint: 'fingerprint-1' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 

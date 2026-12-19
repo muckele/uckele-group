@@ -2203,6 +2203,7 @@ export function createApp({
         idempotencyKey: request.body?.idempotencyKey,
         submissionId: request.body?.submissionId,
         recipientContactRef: request.body?.recipientContactRef,
+        scoreFingerprint: request.body?.scoreFingerprint,
         reason: request.body?.reason,
         note: request.body?.note,
         expectedDiscoveryRevision: request.body?.expectedDiscoveryRevision,

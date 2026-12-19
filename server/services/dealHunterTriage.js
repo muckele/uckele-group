@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../utils/security.js';
 import { campaignFinished, campaignRunning, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
+import { scoreChangedError } from './dealHunterReviewState.js';
 import { freshInboxAreaIds } from './dealHunterFreshInboxPolicy.js';
 import { DEAL_CRITERIA_PROFILE_VERSION } from './dealCriteriaProfile.js';
 import { recordCrmActivity } from './activity.js';
@@ -1067,18 +1068,22 @@ export async function getTriageOpportunityDetail({
   };
 }
 
+const scoreChanged = () => ({ ok: false, status: 409, code: 'score_changed', error: scoreChangedError().message });
+
 /**
  * Record an operator decision.
  *
  * Only priority, note, and review acknowledgement are writable. There is no
  * numeric score override: the machine's judgment and the human's judgment stay
- * separately legible.
+ * separately legible. With `expectedScoreFingerprint` (the score the owner was shown), nothing is
+ * recorded once the deal has been re-scored.
  */
 export async function setTriageOperatorDecision({
   opportunityId = '',
   priority,
   note,
   markReviewed = false,
+  expectedScoreFingerprint,
   expectedDiscoveryRevision,
   expectedMaterialRevision,
   actor = 'admin',
@@ -1104,6 +1109,10 @@ export async function setTriageOperatorDecision({
   if (!current) return { ok: false, status: 404, error: 'No score has been recorded for this opportunity.' };
 
   const decision = { opportunityId: id };
+  if (expectedScoreFingerprint !== undefined) {
+    if (!expectedScoreFingerprint || expectedScoreFingerprint !== current.score_fingerprint) return scoreChanged();
+    decision.expectedScoreFingerprint = expectedScoreFingerprint;
+  }
   if (expectedDiscoveryRevision !== undefined) {
     decision.expectedDiscoveryRevision = expectedDiscoveryRevision;
     decision.expectedMaterialRevision = expectedMaterialRevision;
@@ -1139,6 +1148,7 @@ export async function setTriageOperatorDecision({
     if (error?.code === 'DEAL_HUNTER_FRESHNESS_STALE') {
       return { ok: false, status: 409, code: 'stale_freshness_review', error: error.message };
     }
+    if (error?.code === 'DEAL_HUNTER_SCORE_CHANGED') return scoreChanged();
     throw error;
   }
   if (!updated) return { ok: false, status: 404, error: 'No current score has been recorded for this opportunity.' };
@@ -1235,7 +1245,7 @@ async function recordOwnerDecisionEvidence({
 /** Immutable acquisition intent; the score row returned below is only a compatibility projection. */
 export async function recordAcquisitionOwnerCommand({
   opportunityId, action, idempotencyKey, expectedDiscoveryRevision,
-  expectedMaterialRevision, reason, note, submissionId, recipientContactRef, actor,
+  expectedMaterialRevision, reason, note, submissionId, recipientContactRef, scoreFingerprint, actor,
   decisionPolicyVersion = OWNER_DECISION_POLICY_VERSION, autoPursueGuard,
   storage = getStorage(),
   getCachedSourceHealth = storage === getStorage() ? getSourceHealth : null,
@@ -1341,7 +1351,8 @@ export async function recordAcquisitionOwnerCommand({
           : 'Owner command conflicts with current or previously recorded authority.' };
   }
   // A repeat Pursue starts no second campaign. On one held only because its deal changed since the
-  // owner's review, it is the owner's approval of the deal as it reads now, and the campaign goes on.
+  // owner's review, it is the owner's approval of the score they were shown (`scoreFingerprint`), and
+  // the campaign goes on.
   let confirmed = false;
   let brokerReplied = false;
   if (action === 'pursue' && !automatic && !result.applied && !result.replay
@@ -1353,7 +1364,7 @@ export async function recordAcquisitionOwnerCommand({
     brokerReplied = ended.brokerReplied;
     if (!brokerReplied) {
       const approval = await setTriageOperatorDecision({ opportunityId, markReviewed: true,
-        expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
+        expectedScoreFingerprint: scoreFingerprint ?? '', expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
       if (!approval.ok) return approval;
       confirmed = true;
     }

@@ -1,3 +1,4 @@
+import { scoreChangedError } from '../services/dealHunterReviewState.js';
 import { normalizeCurrentUnlinkedRestore } from '../services/currentUnlinkedRestore.js';
 import {
   normalizeGmailConnectionRow, normalizeOpenGmailConversationRow, normalizeSendControlRow,
@@ -4129,6 +4130,10 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         }
         throw error;
       }
+      // The RPC locks the row but can't compare, so this comes after the write. What it stored is the
+      // version the owner saw: a newer one still reads as changed since the review.
+      if (data && decision.expectedScoreFingerprint !== undefined
+        && decision.expectedScoreFingerprint !== data.score_fingerprint) throw scoreChangedError();
       return normalizeDealHunterOpportunityScoreRow(data);
     },
 

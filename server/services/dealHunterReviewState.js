@@ -11,3 +11,9 @@ export function scoreChangedSinceReview(score) {
     ? score.reviewed_semantic_digest !== score.semantic_digest
     : Boolean(score.reviewed_fingerprint) && score.reviewed_fingerprint !== score.score_fingerprint;
 }
+
+/** Both stores throw this for a review of a score that is no longer the stored one. */
+export function scoreChangedError() {
+  return Object.assign(new Error('This deal was re-scored since you opened it. Reload and look again.'),
+    { code: 'DEAL_HUNTER_SCORE_CHANGED', status: 409 });
+}

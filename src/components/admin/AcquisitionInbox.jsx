@@ -680,17 +680,20 @@ export default function AcquisitionInbox({ readOnly = false, initialView = 'inbo
         ? { action, reason: pass.reason.trim(), note: (pass.note || '').trim() }
         : { action, ...(action === 'pursue' && pass?.recipientContactRef
           ? { recipientContactRef: pass.recipientContactRef } : {}) };
-      const shownFreshness = selectionRef.current === opportunityId
-        ? detail.data?.opportunity?.freshness
-        : queue.rows.find((row) => row.opportunityId === opportunityId)?.freshness
-          || (passTarget?.opportunityId === opportunityId ? passTarget.freshness : null)
-          || (nearMissTarget?.row.opportunityId === opportunityId ? nearMissTarget.row.freshness : null);
+      const inDrawer = selectionRef.current === opportunityId;
+      const shown = inDrawer ? detail.data?.opportunity : queue.rows.find((row) => row.opportunityId === opportunityId);
+      const confirmed = !inDrawer && nearMissTarget?.row.opportunityId === opportunityId ? nearMissTarget.row : null;
+      const shownFreshness = shown?.freshness
+        || (!inDrawer && passTarget?.opportunityId === opportunityId ? passTarget.freshness : null)
+        || confirmed?.freshness;
       if (!shownFreshness || !Number.isSafeInteger(shownFreshness.discoveryRevision)
         || !Number.isSafeInteger(shownFreshness.materialRevision)) {
         throw new Error('Current opportunity revisions are unavailable. Reload before recording a decision.');
       }
       body.expectedDiscoveryRevision = shownFreshness.discoveryRevision;
       body.expectedMaterialRevision = shownFreshness.materialRevision;
+      // The score on screen: Request SIM on a held campaign approves that one and no later one.
+      if (action === 'pursue') body.scoreFingerprint = (confirmed || shown)?.scoreFingerprint;
       const signature = JSON.stringify([opportunityId, body]);
       if (pendingOwnerCommandRef.current?.signature !== signature) {
         pendingOwnerCommandRef.current = { signature, key: globalThis.crypto.randomUUID() };

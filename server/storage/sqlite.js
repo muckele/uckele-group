@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
+import { scoreChangedError } from '../services/dealHunterReviewState.js';
 import {
   normalizeDealHunterSourceSnapshot,
   normalizeOpportunityFactAuthorityValue,
@@ -11501,7 +11502,7 @@ ${cimCapacityConsumeTriggerSql}
           }
           assertFreshnessReviewCurrent(opportunity, expectedFreshness);
           const existing = database
-            .prepare('SELECT opportunity_id, deal_key FROM deal_hunter_opportunity_scores WHERE opportunity_id = ?')
+            .prepare('SELECT opportunity_id, deal_key, score_fingerprint FROM deal_hunter_opportunity_scores WHERE opportunity_id = ?')
             .get(opportunityId);
           if (!existing) return false;
           const disposition = database.prepare(`
@@ -11513,6 +11514,8 @@ ${cimCapacityConsumeTriggerSql}
             error.status = 409;
             throw error;
           }
+          if (decision.expectedScoreFingerprint !== undefined
+            && decision.expectedScoreFingerprint !== existing.score_fingerprint) throw scoreChangedError();
           database.prepare(`
             UPDATE deal_hunter_opportunity_scores
             SET ${assignments.join(', ')}, operator_updated_at = @operator_updated_at

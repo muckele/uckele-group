@@ -746,6 +746,27 @@ test('Supabase: an operator review decision persists the semantic digest alongsi
   assert.equal(updated.changed_since_review, false);
 });
 
+// Postgres compares after the write: the RPC can't. What it stored is the version the owner saw, so
+// the newer one still reads as changed since the review.
+test('both stores refuse a review of a score that is no longer the stored one', async (t) => {
+  const review = { opportunityId: 'opp-score-1', reviewed: true, reviewedBy: 'owner@example.invalid',
+    reviewedFingerprint: 'fingerprint-seen', reviewedSemanticDigest: 'digest-seen',
+    expectedScoreFingerprint: 'fingerprint-seen' };
+  const changed = { code: 'DEAL_HUNTER_SCORE_CHANGED', status: 409 };
+  const postgres = supabaseStorageOver(storedScoreRow());
+  await assert.rejects(postgres.setDealHunterOpportunityOperatorDecision(review), changed);
+  assert.equal((await postgres.getDealHunterOpportunityScore('opp-score-1')).changed_since_review, true);
+
+  const sqlite = withStorage(t);
+  await seedOpportunity(sqlite);
+  await sqlite.writeDealHunterOpportunityScore(scorePayload(), evidencePayload());
+  const before = await sqlite.getDealHunterOpportunityScore('opp-score-1');
+  await assert.rejects(sqlite.setDealHunterOpportunityOperatorDecision(review), changed);
+  assert.deepEqual(await sqlite.getDealHunterOpportunityScore('opp-score-1'), before);
+  const seen = { ...review, expectedScoreFingerprint: before.score_fingerprint };
+  assert.equal((await sqlite.setDealHunterOpportunityOperatorDecision(seen)).reviewed, true);
+});
+
 test('Supabase: omitting reviewedSemanticDigest persists null, never an empty string', async () => {
   const storage = supabaseStorageOver(storedScoreRow());
   const updated = await storage.setDealHunterOpportunityOperatorDecision({
