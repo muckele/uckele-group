@@ -433,7 +433,8 @@ export function trackerSaysBrokerReplied(event) {
 }
 
 /**
- * What brokers wrote outside the owner's Gmail, as `{ id, address, at }`:
+ * What brokers wrote outside the owner's Gmail, as `{ id, address, at }`, with `said` when the owner
+ * told the app so:
  * - every inbound CRM email, whoever recorded it (the Resend webhook, which can't tell an
  *   out-of-office from an answer, or the owner by hand). It counts for every address in its
  *   sender, the saved one and what the owner typed (`typed_sender`). With no address there at all,
@@ -441,13 +442,15 @@ export function trackerSaysBrokerReplied(event) {
  *   is not an email;
  * - every CIM request marked responded, unless by the owner's own message;
  * - the owner saying in the tracker that the broker replied (trackerSaysBrokerReplied), for the
- *   deal's broker (`broker_address`), also once the deal is moved to another stage;
+ *   deal's broker, also once the deal is moved to another stage. `broker_address` holds the
+ *   address the deal's campaign writes to or, without a campaign, every one its CRM record and its
+ *   listing name;
  * - a CRM record whose pipeline stage says so now (`crmRecords`), for its deal's broker.
  */
 export function brokerOtherAnswers({ communications = [], cimRequests = [], stageEvents = [], crmRecords = [] } = {}) {
   // (CRM metadata is free-form: an instant there may not be one.)
   const saidOf = (row, id, instant) => emailAddressesIn(row.broker_address)
-    .map((address) => ({ id, address, at: earliestInstant([instant]) }));
+    .map((address) => ({ id, address, at: earliestInstant([instant]), said: true }));
   return [
     ...stageEvents.filter(trackerSaysBrokerReplied)
       .flatMap((row) => saidOf(row, `tracker-event:${row.id}`, row.created_at)),
@@ -566,8 +569,9 @@ function byInstant(left, right, instantKey, idKey) {
  *   it, and the first email the app sent it any other way (`priorEmails`, brokerPriorEmails): a
  *   CIM request to any form of the address, a CRM email to a form a listing or CIM request used.
  *   Null when there is none of these.
- * `replies` may hold rows of any classification. With `address` set, an address without any
- * conversation still gets a contact when a recorded answer came from it.
+ * `replies` may hold rows of any classification. An address without any conversation still gets a
+ * contact when the owner said its broker replied, and with `address` set when a recorded answer came
+ * from it.
  */
 export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
   replies = [], otherAnswers = [], pursuits = [], priorEmails = [], address: askedAddress = null }) {
@@ -640,8 +644,10 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
       if (contact) contact.answers.push(answer);
     }
   }
-  for (const { address, ...answer } of otherAnswers) {
-    contacts.get(normalizeBrokerAddress(address))?.otherAnswers.push(answer);
+  for (const { address, said, ...answer } of otherAnswers) {
+    const key = normalizeBrokerAddress(address);
+    const contact = said && askedAddress === null ? contactFor(key) : contacts.get(key);
+    contact?.otherAnswers.push(answer);
   }
   const known = [...contacts.values()].filter((contact) => contact.conversations.length > 0
     || contact.answers.length > 0 || contact.otherAnswers.length > 0);

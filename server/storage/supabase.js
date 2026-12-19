@@ -4427,11 +4427,11 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       };
       const conversations = await ofAddress('deal_hunter_broker_conversations', 'recipient_address',
         'id, recipient_address, gmail_thread_id, state');
-      const inChunks = async (table, column, values, columns, orderBy = 'id') => {
+      const inChunks = async (table, column, values, columns, orderBy = 'id', narrow = (query) => query) => {
         const rows = [];
         for (let index = 0; index < values.length; index += 100) {
-          rows.push(...await collectPagedRows(() => client.from(table).select(columns)
-            .in(column, values.slice(index, index + 100)).order(orderBy, { ascending: true }),
+          rows.push(...await collectPagedRows(() => narrow(client.from(table).select(columns)
+            .in(column, values.slice(index, index + 100))).order(orderBy, { ascending: true }),
           BROKER_CONTACT_ROWS));
         }
         return rows;
@@ -4494,21 +4494,36 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
           .map((row) => [row.id, row.recipient_address]));
         return new Map(found.map((row) => [row[column], addressOf.get(row.conversation_id)]));
       };
+      // Every broker address the listing of each of `deals` names: its sources', and the owner's
+      // latest note when verified.
+      const listingBrokersOf = async (deals) => {
+        const rows = (table, columns) => inChunks(table, 'opportunity_id', deals, `id, opportunity_id, value${columns}`,
+          'id', (query) => query.eq('field', 'broker_email'));
+        const notes = new Map((await rows('deal_hunter_opportunity_facts', ', verified, updated_at'))
+          .sort((left, right) => Date.parse(left.updated_at) - Date.parse(right.updated_at)
+            || (left.id < right.id ? -1 : 1)).map((row) => [row.opportunity_id, row]));
+        const found = new Map(deals.map((deal) => [deal, []]));
+        for (const row of [...await rows('deal_hunter_opportunity_source_observations', ''),
+          ...[...notes.values()].filter((note) => note.verified)]) found.get(row.opportunity_id).push(row.value);
+        return found;
+      };
       // What the owner said in the tracker, with the deal's broker: the address its campaign writes
-      // to, else the one on its CRM record.
+      // to, else every one its CRM record and its listing name.
       const trackerEvents = async () => {
         const events = await collectPagedRows(() => client.from('deal_hunter_pursuit_stage_events')
           .select('id, opportunity_id, kind, stage, created_at')
           .in('kind', ['stage-move', 'reply-type']).order('id', { ascending: true }), BROKER_CONTACT_ROWS);
         const deals = [...new Set(events.filter(trackerSaysBrokerReplied).map((row) => row.opportunity_id))];
         const recipientOf = await recipientsOf('opportunity_id', deals);
-        const recordOf = new Map((await inChunks('deal_hunter_opportunities', 'opportunity_id',
-          deals.filter((deal) => !recipientOf.has(deal)), 'opportunity_id, primary_submission_id', 'opportunity_id'))
+        const unwritten = deals.filter((deal) => !recipientOf.has(deal));
+        const listingOf = await listingBrokersOf(unwritten);
+        const recordOf = new Map((await inChunks('deal_hunter_opportunities', 'opportunity_id', unwritten,
+          'opportunity_id, primary_submission_id', 'opportunity_id'))
           .filter((row) => row.primary_submission_id).map((row) => [row.opportunity_id, row.primary_submission_id]));
         const brokerOf = new Map((await inChunks('contact_submissions', 'id', [...new Set(recordOf.values())],
           'id, broker_email')).map((row) => [row.id, row.broker_email]));
         return events.map((row) => ({ ...row, broker_address: recipientOf.get(row.opportunity_id)
-          ?? brokerOf.get(recordOf.get(row.opportunity_id)) ?? null }));
+          ?? [brokerOf.get(recordOf.get(row.opportunity_id)), ...listingOf.get(row.opportunity_id) ?? []].join(' ') }));
       };
       // The CRM records the owner set to a stage that says the broker replied, with that broker.
       const repliedRecords = async () => {
@@ -4517,7 +4532,13 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
           .in('metadata->acquisitionCommand->>pipelineStage', BROKER_REPLIED_PIPELINE_STAGES)
           .order('id', { ascending: true }), BROKER_CONTACT_ROWS);
         const recipientOf = await recipientsOf('crm_submission_id', records.map((row) => row.id));
-        return records.map((row) => ({ ...row, broker_address: recipientOf.get(row.id) ?? row.broker_email }));
+        const linked = await inChunks('deal_hunter_opportunities', 'primary_submission_id',
+          records.map((row) => row.id).filter((id) => !recipientOf.has(id)), 'opportunity_id, primary_submission_id',
+          'opportunity_id');
+        const listingOf = await listingBrokersOf(linked.map((row) => row.opportunity_id));
+        return records.map((row) => ({ ...row, broker_address: recipientOf.get(row.id) ?? [row.broker_email,
+          ...linked.filter((deal) => deal.primary_submission_id === row.id)
+            .flatMap((deal) => listingOf.get(deal.opportunity_id))].join(' ') }));
       };
       const pursuits = [];
       const running = dealsWithOpenCampaign(campaigns);

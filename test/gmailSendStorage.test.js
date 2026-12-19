@@ -901,7 +901,8 @@ test('what the owner says in the tracker counts, the same from both adapters', a
     supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
   database.exec('PRAGMA foreign_keys = OFF');
   for (const suffix of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) seedConversation(database, suffix);
-  // Two pursued deals without a campaign: one whose CRM record names broker f, one without a record.
+  // Pursued deals without a campaign: one whose CRM record names broker f, one without a record, and
+  // below one whose listing names its brokers too.
   const opportunity = database.prepare(`INSERT INTO deal_hunter_opportunities (opportunity_id, created_at, updated_at,
     canonical_name, identity_version, primary_submission_id) VALUES (?, ?, ?, 'No campaign', 'cim-identity-v1', ?)`);
   opportunity.run('opportunity-recorded', at, at, 'submission-f');
@@ -911,6 +912,22 @@ test('what the owner says in the tracker counts, the same from both adapters', a
     ?, ?, 'new', 'none', 'none', 'none', 'test', 'x', 'Listing', 'x@firm.test', '', 'Broker F <broker-f@example.test>')`)
     .run(at, at);
   const minutes = (count) => new Date(Date.parse(at) + count * 60_000).toISOString();
+  // What the listing says of its broker: its sources, and the owner's latest note when verified.
+  const observed = database.prepare(`INSERT INTO deal_hunter_opportunity_source_observations (id, opportunity_id,
+    source_id, source_name, source_record_id, field, value, observed_at, created_at, updated_at)
+    VALUES (?, ?, ?, 'Sheet', 'row', ?, ?, ?, ?, ?)`);
+  const noted = database.prepare(`INSERT INTO deal_hunter_opportunity_facts (id, opportunity_id, field, value, verified,
+    actor, created_at, updated_at) VALUES (?, ?, 'broker_email', ?, ?, 'owner', ?, ?)`);
+  opportunity.run('opportunity-listed', at, at, 'submission-f');
+  observed.run('listed-1', 'opportunity-listed', 'sheet', 'broker_email', 'broker-g@example.test', at, at, at);
+  observed.run('listed-2', 'opportunity-listed', 'site', 'broker_email', 'Listed@Firm.test', at, at, at);
+  observed.run('listed-3', 'opportunity-listed', 'sheet', 'seller_email', 'seller@firm.test', at, at, at);
+  noted.run('note-1', 'opportunity-listed', 'older@firm.test', 1, at, at);
+  noted.run('note-2', 'opportunity-listed', 'noted@firm.test', 1, at, minutes(1));
+  noted.run('note-3', 'opportunity-a', 'noted-a@firm.test', 1, at, at);
+  opportunity.run('opportunity-unsure', at, at, null);
+  noted.run('note-4', 'opportunity-unsure', 'sure@firm.test', 1, at, at);
+  noted.run('note-5', 'opportunity-unsure', 'unsure@firm.test', 0, at, minutes(1));
   const insert = database.prepare(`INSERT INTO deal_hunter_pursuit_stage_events (id, idempotency_key, request_digest,
     opportunity_id, previous_event_id, kind, reply_type, from_stage, stage, acknowledged_reply_id,
     acknowledged_processed_at, actor, policy_version, created_at)
@@ -937,15 +954,23 @@ test('what the owner says in the tracker counts, the same from both adapters', a
   says('e-1', 'e', 'stage-move', 'passed', -1);
   says('recorded-1', 'recorded', 'reply-type', 'question', 1);
   says('unknown-1', 'unknown', 'stage-move', 'broker-replied', 1);
+  says('unsure-1', 'unsure', 'stage-move', 'broker-replied', 1);
+  says('listed-1', 'listed', 'stage-move', 'broker-replied', 2);
 
   const all = await storage.listPursueBrokerContacts();
-  assert.deepEqual(all.map((contact) => [contact.address.slice(7, 8), contact.otherAnswers,
+  const listed = { id: 'tracker-event:listed-1', at: minutes(2) };
+  const written = all.filter((contact) => contact.conversations.length > 0);
+  assert.deepEqual(written.map((contact) => [contact.address.slice(7, 8), contact.otherAnswers,
     contact.openCampaigns[0].closedBy]), [
     ['a', [{ id: 'tracker-event:a-1', at: minutes(1) }], null],
     ['b', [{ id: 'tracker-event:b-1', at: minutes(1) }], { id: 'tracker-event:b-1', at: minutes(1) }],
     ['c', [], { id: 'tracker-event:c-1', at: minutes(1) }],
     ['d', [], null], ['e', [], null],
-    ['f', [{ id: 'tracker-event:recorded-1', at: minutes(1) }], null], ['g', [], null]]);
+    ['f', [{ id: 'tracker-event:recorded-1', at: minutes(1) }, listed], null], ['g', [listed], null]]);
+  // A broker the app never wrote to is known all the same once the owner says they replied.
+  assert.deepEqual(all.filter((contact) => !written.includes(contact)).map((contact) => [contact.address,
+    contact.otherAnswers, contact.openCampaigns]),
+  [['listed@firm.test', [listed], []], ['noted@firm.test', [listed], []]]);
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
   for (const contact of all) {
     assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
@@ -985,8 +1010,14 @@ test('the stage on the CRM record counts like a tracker move, the same from both
     database.prepare('UPDATE deal_hunter_cim_campaigns SET crm_submission_id = ? WHERE id = ?')
       .run(`submission-${suffix}`, `campaign-${suffix}`);
   }
-  // A record of broker j that no campaign uses.
+  // A record of broker j that no campaign uses, and whose listing names broker f.
   recorded('loose', pipeline('broker-replied', 2), 'Broker J <broker-j@example.test>');
+  database.prepare(`INSERT INTO deal_hunter_opportunities (opportunity_id, created_at, updated_at, canonical_name,
+    identity_version, primary_submission_id) VALUES ('opportunity-loose', ?, ?, 'Loose', 'cim-identity-v1',
+    'submission-loose')`).run(at, at);
+  database.prepare(`INSERT INTO deal_hunter_opportunity_source_observations (id, opportunity_id, source_id, source_name,
+    source_record_id, field, value, observed_at, created_at, updated_at) VALUES ('loose-1', 'opportunity-loose',
+    'sheet', 'Sheet', 'row', 'broker_email', 'broker-f@example.test', ?, ?, ?)`).run(at, at, at);
   database.prepare(`INSERT INTO deal_hunter_pursuit_stage_events (id, idempotency_key, request_digest, opportunity_id,
     previous_event_id, kind, from_stage, stage, actor, policy_version, created_at) VALUES ('g-back', 'key-g', ?,
     'opportunity-g', 'genesis', 'stage-move', 'passed', 'cim-requested', 'owner', 'pursuit-tracker-v1', ?)`)
@@ -997,7 +1028,7 @@ test('the stage on the CRM record counts like a tracker move, the same from both
     deals.map(([suffix, , closedBy]) => [suffix, closedBy]));
   const answered = (suffix, after) => [{ id: `crm-stage:submission-${suffix}`, at: minutes(after) }];
   assert.deepEqual(all.filter(brokerAnswered).map((contact) => [contact.address.slice(7, 8), contact.otherAnswers]),
-    [['h', answered('h', -1)], ['i', answered('i', 1)], ['j', answered('loose', 2)]]);
+    [['f', answered('loose', 2)], ['h', answered('h', -1)], ['i', answered('i', 1)], ['j', answered('loose', 2)]]);
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
   for (const contact of all) {
     assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);

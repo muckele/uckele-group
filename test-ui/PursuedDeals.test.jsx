@@ -243,7 +243,7 @@ describe('Pursued deals tab', () => {
 
   test.each([
     ['broker', "Saved. The app won't email this broker again, about this deal or any other.", 'status'],
-    ['unmatched', 'Saved. This deal had no emails running. If its broker has other deals here, press Stop SIM requests on those.', 'status'],
+    ['unmatched', "Saved. The app doesn't know this deal's broker, so it can't stop emails about their other deals. Press Stop SIM requests on those.", 'status'],
     ['deal', "Saved. Emails about this deal have stopped. The broker's other deals aren't affected.", 'status'],
     ['failed', "Saved, but the emails haven't stopped yet. Press Stop SIM requests.", 'alert'],
     [null, '', 'status'],
@@ -287,6 +287,14 @@ describe('Pursued deals tab', () => {
     await waitFor(() => expect(postsTo(fetchMock, '/stage')).toHaveLength(1));
     expect(JSON.parse(postsTo(fetchMock, '/stage')[0][1].body)).toMatchObject({ stage: 'broker-replied' });
     expect(await screen.findByRole('status')).toHaveTextContent('The app won\'t email this broker again');
+  });
+
+  test('the question about a deal without a campaign promises only what the app can keep', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    stubFetch({ [`GET ${LIST}`]: () => jsonResponse(page([dealRow({ crmSubmissionId: null })])) });
+    renderTab();
+    fireEvent.change(await screen.findByRole('combobox', { name: /^Move to…/ }), { target: { value: 'broker-replied' } });
+    expect(confirm).toHaveBeenCalledWith('Move Acme Plumbing to Broker replied? If the app knows this deal\'s broker, it will never email them again, about any deal. Moving the deal back doesn\'t undo that.');
   });
 
   test.each(['nda-sent', 'cim-received', 'financial-review', 'loi-candidate', 'passed'])(

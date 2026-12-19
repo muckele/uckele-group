@@ -11899,20 +11899,30 @@ ${cimCapacityConsumeTriggerSql}
           const parameters = recipientAddress === null ? {} : { address: recipientAddress,
             domain: domains[0], otherDomain: domains.at(-1) };
           const read = (sql) => database.prepare(sql).all(parameters);
-          // A deal's broker: the address its campaign writes to, else the one on its CRM record.
-          const brokerOf = (campaigns) => `COALESCE((SELECT v.recipient_address FROM deal_hunter_cim_campaigns c
-            JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
-            WHERE ${campaigns} ORDER BY c.generation DESC LIMIT 1), s.broker_email)`;
+          // A deal's broker: the address its campaign writes to, else every one its CRM record and
+          // its listing name (its sources, and the owner's latest note when verified).
+          const brokerOf = (campaigns, deals) => `COALESCE((SELECT v.recipient_address
+            FROM deal_hunter_cim_campaigns c JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
+            WHERE ${campaigns} ORDER BY c.generation DESC LIMIT 1),
+            COALESCE(s.broker_email, '') || ' ' || COALESCE((SELECT group_concat(value, ' ')
+              FROM deal_hunter_opportunity_source_observations
+              WHERE opportunity_id IN (${deals}) AND field = 'broker_email'), '')
+            || ' ' || COALESCE((SELECT group_concat(value, ' ') FROM deal_hunter_opportunity_facts f
+              WHERE opportunity_id IN (${deals}) AND field = 'broker_email' AND verified = 1
+                AND NOT EXISTS (SELECT 1 FROM deal_hunter_opportunity_facts newer
+                  WHERE newer.opportunity_id = f.opportunity_id AND newer.field = f.field
+                    AND (julianday(newer.updated_at), newer.id) > (julianday(f.updated_at), f.id))), ''))`;
           // What the owner said in the tracker, and on a CRM record.
           const stageEvents = database.prepare(`SELECT e.id, e.opportunity_id, e.kind, e.stage,
-              e.created_at, ${brokerOf('c.opportunity_id = e.opportunity_id')} AS broker_address
+              e.created_at, ${brokerOf('c.opportunity_id = e.opportunity_id', 'e.opportunity_id')} AS broker_address
             FROM deal_hunter_pursuit_stage_events e
             LEFT JOIN deal_hunter_opportunities o ON o.opportunity_id = e.opportunity_id
             LEFT JOIN contact_submissions s ON s.id = o.primary_submission_id
             WHERE e.kind IN ('stage-move', 'reply-type')`).all();
           const crmRecords = database.prepare(`SELECT s.id,
               json_extract(s.metadata, '$.acquisitionCommand.updatedAt') AS updated_at,
-              ${brokerOf('c.crm_submission_id = s.id')} AS broker_address
+              ${brokerOf('c.crm_submission_id = s.id', `SELECT opportunity_id FROM deal_hunter_opportunities
+                WHERE primary_submission_id = s.id`)} AS broker_address
             FROM contact_submissions s
             WHERE CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata,
               '$.acquisitionCommand.pipelineStage') END IN (${BROKER_REPLIED_PIPELINE_STAGES

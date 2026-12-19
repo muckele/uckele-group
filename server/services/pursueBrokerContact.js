@@ -150,7 +150,7 @@ export async function stopAnsweredBrokerCampaigns({ storage, now, actor } = {}) 
 /**
  * Acts at once on what the owner just said about a deal in the tracker (`event`), and returns what
  * became of the emails: 'broker' (every one to this broker stopped, for good), 'unmatched' (the
- * broker replied, but the app has emailed no one about this deal), 'deal' (this deal's stopped),
+ * broker replied, but the app knows no address of theirs), 'deal' (this deal's stopped),
  * 'failed' (still running; the next reply check tries again), or null when nothing was running.
  */
 export async function stopEmailsAfterTrackerEvent({ storage, event, now, actor } = {}) {
@@ -161,10 +161,10 @@ export async function stopEmailsAfterTrackerEvent({ storage, event, now, actor }
     await stopAnsweredBrokerCampaigns({ storage, now, actor });
     const contacts = await storage.listPursueBrokerContacts();
     if (trackerSaysBrokerReplied(event)) {
-      const broker = contacts.find((contact) => contact.otherAnswers
+      const brokers = contacts.filter((contact) => contact.otherAnswers
         .some((answer) => answer.id === `tracker-event:${event.id}`));
-      if (!broker) return 'unmatched';
-      return broker.openCampaigns.length > 0 ? 'failed' : 'broker';
+      if (brokers.length === 0) return 'unmatched';
+      return brokers.some((broker) => broker.openCampaigns.length > 0) ? 'failed' : 'broker';
     }
     const after = campaignsOfDeal(contacts);
     if (after.some((campaign) => campaign.closedBy)) return 'failed';

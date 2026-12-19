@@ -30,7 +30,7 @@ import { getSourceHealth, updateAcquisitionCommandCenterRecord } from '../../ser
 import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../../server/services/autoPursue.js';
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
 import { passTriageOpportunity, recordAcquisitionOwnerCommand, setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
-import { updateSubmissionWorkflow } from '../../server/services/submissions.js';
+import { deleteDashboardSubmission, updateSubmissionWorkflow } from '../../server/services/submissions.js';
 import { createManualCommunication, ingestResendReceivedEmail } from '../../server/services/communications.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
 import { buildGmailConnectUrl, completeGmailConnect, disconnectGmail } from '../../server/services/gmailConnection.js';
@@ -245,7 +245,7 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
   world.seeded.push(opportunityId);
   await storage.reconcileDealHunterCurrentScoreEligibility(world.seeded);
   for (const [field, value] of [['name', name], ['listing_url', `https://broker.example/${opportunityId}`],
-    ['broker_name', 'Jordan Lee'], ['broker_email', brokerEmail]]) {
+    ['broker_name', 'Jordan Lee'], ...(brokerEmail ? [['broker_email', brokerEmail]] : [])]) {
     await storage.upsertDealHunterOpportunitySourceObservation({
       id: `${opportunityId}-${field}`, opportunity_id: opportunityId, source_id: 'sheet-0',
       source_name: 'SMB Deal Hunter Google Sheet', source_record_id: `row-${opportunityId}`, field, value,
@@ -629,8 +629,7 @@ async function ownerEditsBroker(world, opportunityId, brokerEmail) {
 
 /** The owner sets the diligence stage on a deal's CRM record (PATCH /api/admin/submissions/:id). */
 async function ownerSetsCrmStage(world, opportunityId, stage) {
-  const { primary_submission_id: id } = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
-  const { updated_at: expected } = await world.storage.getSubmission(id);
+  const { id, updated_at: expected } = await linkedRecord(world, opportunityId);
   const saved = await updateSubmissionWorkflow(id, { diligence: { stage }, expected_updated_at: expected },
     { storage: world.storage, actor: OWNER });
   assert.equal(saved?.metadata?.diligence?.stage, stage, JSON.stringify(saved));
@@ -766,10 +765,7 @@ async function loggedSenderOutlivesBrokerEdit(t, createBackend) {
   const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
   world.clock.set(pacific('2030-01-07', '12:00'));
   // Nothing of theirs is running when the email is logged, so no stop remembers it.
-  const { id, row_version: rowVersion, terminal_revision: terminalRevision } = await world.campaignFor(opportunityId);
-  assert.equal((await stopPursueCimCampaign({ storage: world.storage, opportunityId, campaignId: id,
-    expectedRowVersion: Number(rowVersion), expectedTerminalRevision: Number(terminalRevision),
-    idempotencyKey: randomUUID(), actor: OWNER, now: world.clock.peek().toISOString() })).ok, true);
+  await ownerStops(world, opportunityId);
   await ownerLogs(world, opportunityId, { fromAddress: '' });
   await ownerEditsBroker(world, opportunityId, 'kim@otherfirm.test');
   await answeredBrokerStaysStopped(world, ['2030-01-08']);
@@ -843,16 +839,100 @@ async function crmStageMovedBackGoesOn(t, createBackend) {
   await nothingGoesOut(world, ['2030-01-11', '2030-01-14']);
 }
 
+/**
+ * A pursued deal whose CRM record exists but whose campaign doesn't yet: the records couldn't be read
+ * in full when the owner pressed Request SIM, so the request waits.
+ */
+async function waitingDeal(world, deal) {
+  const opportunityId = await seedDeal(world, { name: 'Harbor Electric', fitScore: 85, criteriaGroup: 'review', ...deal });
+  const read = world.storage.readPursuitCrmMatchAuthorityFingerprint;
+  world.storage.readPursuitCrmMatchAuthorityFingerprint = async () => null;
+  assert.equal((await ownerRequestsSim(world, opportunityId)).enrollment.state, 'waiting-on-eligibility');
+  world.storage.readPursuitCrmMatchAuthorityFingerprint = read;
+  assert.equal(await world.campaignFor(opportunityId), undefined);
+  return opportunityId;
+}
+
+/** The CRM record a listing is linked to. */
+async function linkedRecord(world, opportunityId) {
+  const { primary_submission_id: id } = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
+  return world.storage.getSubmission(id);
+}
+
+/** The owner stops a deal's campaign by hand (Stop SIM requests). */
+async function ownerStops(world, opportunityId) {
+  const { id, row_version: rowVersion, terminal_revision: terminalRevision } = await world.campaignFor(opportunityId);
+  assert.equal((await stopPursueCimCampaign({ storage: world.storage, opportunityId, campaignId: id,
+    expectedRowVersion: Number(rowVersion), expectedTerminalRevision: Number(terminalRevision),
+    idempotencyKey: randomUUID(), actor: OWNER, now: world.clock.peek().toISOString() })).ok, true);
+}
+
+/** "Broker replied" on a deal that has neither a campaign nor a CRM record counts for the listing's broker. */
+async function brokerRepliedOnADealNeverStarted(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const deal = await seedDeal(world, { opportunityId: 'opp-no-campaign', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review' });
+  // Nothing says where the listing is, so its time zone is unknown and nothing starts.
+  await world.run("UPDATE deal_hunter_opportunity_scores SET state = '' WHERE opportunity_id = ?", deal);
+  await world.run("UPDATE deal_hunter_opportunities SET canonical_location = '' WHERE opportunity_id = ?", deal);
+  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'action-required');
+  assert.equal(await world.campaignFor(deal), undefined);
+  assert.equal((await world.storage.getCurrentDealHunterOpportunity(deal)).primary_submission_id, null);
+
+  assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'broker');
+  const campaign = await world.campaignFor(opportunityId);
+  assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+  await answeredBrokerStaysStopped(world, ['2030-01-09', '2030-01-10']);
+}
+
+/** Without a campaign the listing still names its broker, whatever becomes of the CRM record. */
+function brokerRepliedOutlivesTheRecord(change) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const deal = await waitingDeal(world, { opportunityId: 'opp-no-campaign' });
+    // Nothing of theirs is running, so no stopped campaign remembers the answer.
+    await ownerStops(world, opportunityId);
+    assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'broker');
+    await change(world, (await linkedRecord(world, deal)).id);
+    await answeredBrokerStaysStopped(world, ['2030-01-08', '2030-01-09']);
+  };
+}
+
+/** With two addresses known and no email sent to either, "Broker replied" counts for both. */
+async function brokerRepliedCountsForBothAddresses(t, createBackend) {
+  const { world } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const deal = await waitingDeal(world, { opportunityId: 'opp-no-campaign', brokerEmail: 'kim@otherfirm.test' });
+  const { id, updated_at: expected } = await linkedRecord(world, deal);
+  assert.ok(await updateSubmissionWorkflow(id, { broker_email: 'pat@thirdfirm.test', expected_updated_at: expected },
+    { storage: world.storage, actor: OWNER }));
+  assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'broker');
+  for (const [opportunityId, brokerEmail] of [['opp-kim', 'kim@otherfirm.test'], ['opp-pat', 'pat@thirdfirm.test']]) {
+    await seedDeal(world, { opportunityId, name: `Next ${opportunityId}`, fitScore: 84, criteriaGroup: 'review', brokerEmail });
+    assert.equal((await ownerRequestsSim(world, opportunityId)).notice?.code, 'broker_already_replied');
+  }
+  // No one else: the first broker's follow-up goes out.
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentFollowUps, 1);
+}
+
+/** A deal whose broker no one knows stops nothing, and the tracker is told so. */
+async function brokerRepliedWithNoAddress(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const deal = await seedDeal(world, { opportunityId: 'opp-nobody', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review', brokerEmail: null });
+  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'action-required');
+  assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'unmatched');
+  assert.equal((await world.campaignFor(opportunityId)).state, 'active-follow-up');
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentFollowUps, 1);
+}
+
 /** Request SIM is newer than a stage already on the CRM record, so the deal's emails go out. */
 async function requestSimOutranksAnOlderCrmStage(t, createBackend) {
   const { world, opportunityId: first } = await runningCampaign(t, createBackend, { firstEmailSent: true });
-  const deal = await seedDeal(world, { opportunityId: 'opp-earlier', name: 'Harbor Electric', fitScore: 85,
-    criteriaGroup: 'review', brokerEmail: 'kim@otherfirm.test' });
-  // The records can't be read in full, so the deal gets its CRM record but no campaign yet.
-  const read = world.storage.readPursuitCrmMatchAuthorityFingerprint;
-  world.storage.readPursuitCrmMatchAuthorityFingerprint = async () => null;
-  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'waiting-on-eligibility');
-  world.storage.readPursuitCrmMatchAuthorityFingerprint = read;
+  const deal = await waitingDeal(world, { opportunityId: 'opp-earlier', brokerEmail: 'kim@otherfirm.test' });
   await ownerSetsCrmStage(world, deal, 'passed');
   world.clock.set(pacific('2030-01-07', '12:00'));
   assert.equal((await ownerPresses(world, deal, 'watch')).ok, true);
@@ -1502,6 +1582,23 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     crmStageEndsItsOwnDeal({ stage, firstEmailSent })])),
   ['a deal passed on its CRM record and moved back in the tracker right after goes on', crmStageMovedBackGoesOn],
   ['a stage already on the CRM record when the owner presses Request SIM stops nothing', requestSimOutranksAnOlderCrmStage],
+  ["\"Broker replied\" on a deal that never started ends every listing of the listing's broker",
+    brokerRepliedOnADealNeverStarted],
+  ["\"Broker replied\" on a deal without a campaign still counts when its CRM record's broker is edited",
+    brokerRepliedOutlivesTheRecord(async (world, id) => {
+      const { updated_at: expected } = await world.storage.getSubmission(id);
+      const edited = await updateSubmissionWorkflow(id, { broker_email: 'jordan@newfirm.test',
+        expected_updated_at: expected }, { storage: world.storage, actor: OWNER });
+      assert.equal(edited?.broker_email, 'jordan@newfirm.test', JSON.stringify(edited));
+    })],
+  ['"Broker replied" on a deal without a campaign still counts when its CRM record is deleted',
+    brokerRepliedOutlivesTheRecord(async (world, id) => {
+      assert.equal((await deleteDashboardSubmission(id, { storage: world.storage, actor: OWNER }))?.ok, true);
+      assert.equal(await world.storage.getSubmission(id), null);
+    })],
+  ['"Broker replied" on a deal without a campaign counts for the broker on its CRM record and the one on the listing',
+    brokerRepliedCountsForBothAddresses],
+  ["\"Broker replied\" on a deal whose broker isn't known stops nothing and says so", brokerRepliedWithNoAddress],
   ["the owner's own message to an older CIM request's reply address is not the broker's answer", ownMessageIsNoAnswer],
   ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],

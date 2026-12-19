@@ -423,6 +423,10 @@ and contact your engineer. Don't go on to step 6.
     that deal's emails only. Moving the deal back restarts nothing: a stopped campaign stays stopped,
     and a broker you said replied stays stopped. That's why the tracker asks before it moves a deal
     to **Broker replied**.
+  - The deal's broker is the address its campaign writes to. A deal without a campaign counts for the
+    broker on its CRM record and the one its listing names, so editing or deleting the record doesn't
+    free a broker the listing still names. If neither names one, the tracker says the app doesn't know
+    this deal's broker: press **Stop SIM requests** on their other deals yourself.
   - The stage on the deal's CRM record counts the same way, at the next reply check (within 5 minutes,
     and always before the next email). Set it to NDA sent or any later stage, Passed included, and that
     deal's emails stop. Your latest word wins: move the deal back to **SIM requested** in the tracker
