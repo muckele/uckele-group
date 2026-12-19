@@ -3002,6 +3002,7 @@ describe('Criteria-grouped Acquisition Inbox', () => {
     ['criteria_out_of_date', 'criteria out of date'],
     ['criteria_stale', 'facts changed since scoring'],
     ['owner_decision_exists', 'you already decided on this deal'],
+    ['crm_stage_advanced', 'its CRM record is already past SIM requested'],
     ['authority_unavailable', 'broker details could not be checked'],
     ['some_future_code', 'not eligible right now'],
   ])('maps blocker %s without leaking the raw code', async (code, reason) => {

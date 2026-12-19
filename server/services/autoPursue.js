@@ -15,6 +15,7 @@ import { DEAL_CRITERIA_PROFILE_VERSION, evaluateDealCriteria, targetStatesIn } f
 import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { ownerBusinessDate } from './dealHunterFreshInboxPolicy.js';
 import { recordAcquisitionOwnerCommand } from './dealHunterTriage.js';
+import { crmStagePastRequest } from './pursuitTracker.js';
 import { createEventLoopSlicer, yieldToEventLoop } from '../utils/eventLoopSlices.js';
 
 export const AUTO_PURSUE_ACTOR = 'automation-auto-pursue';
@@ -406,6 +407,8 @@ async function evaluateBlocker({
       || authority.eventAuthorityAvailable === false || authority.suppressionAuthorityAvailable === false) {
       return { blocker: 'authority_unavailable' };
     }
+    // The app decides here, not the owner: a stage already on the CRM record is the owner's newest word.
+    if (crmStagePastRequest(authority.submission?.metadata ?? {})) return { blocker: 'crm_stage_advanced' };
     const options = Array.isArray(authority.recipientOptions) ? authority.recipientOptions : [];
     if (options.length !== 1 || !options[0]?.recipientContactRef || !options[0]?.email) {
       return { blocker: 'recipient_not_single' };

@@ -31,6 +31,7 @@ import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
 import { getTriageOpportunityDetail, listTriageQueue, passTriageOpportunity, recordAcquisitionOwnerCommand,
   setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
+import { ensureDealHunterSubmissionForCim } from '../../server/services/dealHunter.js';
 import { deleteDashboardSubmission, updateSubmissionWorkflow } from '../../server/services/submissions.js';
 import { createManualCommunication, ingestResendReceivedEmail } from '../../server/services/communications.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
@@ -986,6 +987,45 @@ async function requestSimOutranksAnOlderCrmStage(t, createBackend) {
 }
 
 /**
+ * Automatic Pursue never starts a deal whose CRM record is already past "SIM requested", however old
+ * that stage is. The owner's own press is newer, so it does.
+ */
+async function autoPursueLeavesAnAdvancedDealAlone(t, createBackend) {
+  const world = await createWorld(t, createBackend, { start: START });
+  await ownerTurnsSendingOn(world);
+  await ownerActivatesAutoPursue(world);
+  const pipeline = (pipelineStage) => async (deal) => {
+    const { id: submissionId } = await linkedRecord(world, deal);
+    const saved = await updateAcquisitionCommandCenterRecord({ submissionId, pipelineStage, updatedBy: OWNER,
+      storage: world.storage });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+  };
+  const past = [(deal) => ownerSetsCrmStage(world, deal, 'passed'), (deal) => ownerSetsCrmStage(world, deal, 'nda-sent'),
+    pipeline('broker-replied'), pipeline('diligence')];
+  const deals = [];
+  for (const [index, setStage] of [...past, pipeline('cim-requested')].entries()) {
+    const deal = await seedDeal(world, { opportunityId: `opp-crm-${index}`, name: `Acme Plumbing ${index}`, fitScore: 93,
+      criteriaGroup: 'auto', brokerEmail: `pat@firm${index}.test` });
+    await ensureDealHunterSubmissionForCim(world.storage, { opportunityId: deal, dealKey: `deal-${deal}`,
+      name: `Acme Plumbing ${index}`, listingUrl: `https://broker.example/${deal}`, location: 'Sacramento, CA',
+      sourceId: 'sheet-0', sourceName: 'Synthetic Sheet', sourceMode: 'canonical', id: `row-${deal}`, score: 93,
+      brokerName: 'Pat', brokerEmail: `pat@firm${index}.test`, listingAliases: [], dealKeyAliases: [] }, OWNER);
+    await setStage(deal);
+    deals.push(deal);
+  }
+
+  world.clock.set(pacific('2030-01-07', '06:45'));
+  const run = await autoPursueRuns(world);
+  assert.deepEqual(run.skipped.filter((item) => deals.includes(item.opportunityId)),
+    deals.slice(0, past.length).map((opportunityId) => ({ opportunityId, reason: 'crm_stage_advanced' })));
+  assert.equal(run.commands, 1, JSON.stringify(run));
+  for (const deal of deals.slice(0, past.length)) assert.equal(await world.decisionFor(deal), undefined);
+  assert.equal((await world.decisionFor(deals.at(-1))).actor, 'automation-auto-pursue');
+
+  assert.equal((await ownerRequestsSim(world, deals[0])).enrollment.state, 'campaign-created');
+}
+
+/**
  * The owner's own message to an older CIM request's reply address is not the broker's answer. The
  * next one there is, whatever address it comes from.
  */
@@ -1658,6 +1698,8 @@ export const END_TO_END_SCENARIOS = Object.freeze([
       reopen: (world, deal) => ownerSetsCrmStage(world, deal, 'not-started'),
       says: "This deal's CRM record says Passed, so Request SIM didn't start anything. Change the stage on the CRM record first.",
     })],
+  ["automatic Pursue skips a deal whose CRM record is past SIM requested, and the owner's own press doesn't",
+    autoPursueLeavesAnAdvancedDealAlone],
   ['Request SIM on a waiting deal moved to Broker replied says the broker replied',
     requestSimNamesTheBrokersAnswer({ stage: 'broker-replied' })],
   ['Request SIM on a waiting deal marked Not available says the broker replied',

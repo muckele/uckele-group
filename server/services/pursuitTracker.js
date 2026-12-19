@@ -139,6 +139,16 @@ function crmStageItems({ crm, campaign }, startAt) {
   });
 }
 
+/**
+ * The stage past "SIM requested" a CRM record's metadata gives its deal, by the same mapping and
+ * whatever its date, or null. ownerClosedDeal is the question once the deal has been pursued.
+ */
+export function crmStagePastRequest({ diligence, acquisitionCommand } = {}) {
+  const stage = [DILIGENCE_STAGE[diligence?.stage], PIPELINE_STAGE[acquisitionCommand?.pipelineStage]]
+    .filter(Boolean).reduce(maxStage, 'cim-requested');
+  return stage === 'cim-requested' ? null : stage;
+}
+
 // Owner events fold on their effective instants; among themselves, in chain order.
 function ownerEventItems(events, startAt) {
   return ownerEventsInChainOrder(events).filter((entry) => entry.at >= startAt)
