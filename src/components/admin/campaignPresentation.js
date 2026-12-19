@@ -53,8 +53,8 @@ const CANNOT_RESTART = "This campaign can't start again. Press Stop CIM campaign
 // Title and advice for each hold nothing on the card clears (FOR_GOOD in pursueCimHold.js). None
 // of them may say that emails go out again.
 const HELD_FOR_GOOD = {
-  'contact-logged': ['A call or message from the broker is logged for this deal',
-    "The app doesn't email a broker about a deal they've been in touch about. Press Stop CIM campaign, then answer them yourself."],
+  'contact-logged': ['A call or message is logged for this deal',
+    "The app doesn't email a broker about a deal once someone has been in touch about it. Press Stop CIM campaign, then write to the broker yourself if you're still interested."],
   passed: ['You passed on this deal', 'Press Stop CIM campaign to end the campaign.'],
   'materials-in': ['This deal already has materials, or is past asking for them',
     'Press Stop CIM campaign to end the campaign.'],

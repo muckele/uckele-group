@@ -458,7 +458,7 @@ and contact your engineer. Don't go on to step 6.
     **Email sending**. A follow-up that came due meanwhile goes out the next weekday morning.
   - For every other reason the listing doesn't offer to send again: press **Stop CIM campaign** and
     write to the broker yourself if you're still interested. Those are: the listing's own facts or
-    time zone changed after the campaign started, you logged a call or message from the broker, you
+    time zone changed after the campaign started, a call or message is logged for the deal, you
     passed on the deal, it scores under 45 or is marked for removal (**Mark reviewed** doesn't
     change that), the broker's contact details changed, the deal has an older CIM request, its
     materials arrived, the address bounced or opted out, or the app can't tell which deal the
