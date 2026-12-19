@@ -147,7 +147,7 @@ function confirmation(action, data) {
     case 'contact_rule':
       return action.enabled
         ? { title: 'Turn on the contact rule?', confirmLabel: 'Turn on contact rule',
-          body: "The app may email a listing's broker once about that listing without asking you about each broker first. Generic mailboxes, suppressed addresses and brokers already contacted about the listing are skipped." }
+          body: "The app may email the brokers of listings you pursue, a first email and follow-ups, without asking you about each broker first. Each broker gets at most one email a day, across all their listings. Any reply stops all emails to that broker for good (an out-of-office doesn't count). Generic mailboxes, suppressed addresses and brokers already contacted about the listing are skipped." }
         : { title: 'Turn off the contact rule?', confirmLabel: 'Turn off contact rule',
           body: 'Brokers need your approval one at a time again. Campaigns started under the rule pause until you turn it back on.' };
     case 'live_sending':

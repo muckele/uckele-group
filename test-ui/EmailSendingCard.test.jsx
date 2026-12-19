@@ -243,6 +243,16 @@ describe('Email sending card', () => {
     expect(fetchMock.mock.calls.filter(([url]) => url === statusUrl).length).toBeGreaterThanOrEqual(2);
   });
 
+  test('the contact rule dialog says one email a day per broker, and that any reply ends it', async () => {
+    stubFetch(status({ contactRule: control({ revision: 4 }) }));
+    render(<EmailSendingCard />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn on contact rule' }));
+    const dialog = screen.getByRole('dialog', { name: 'Turn on the contact rule?' });
+    expect(dialog).toHaveTextContent('Each broker gets at most one email a day, across all their listings.');
+    expect(dialog).toHaveTextContent('Any reply stops all emails to that broker for good (an out-of-office doesn\'t count).');
+    expect(dialog).not.toHaveTextContent('once about that listing');
+  });
+
   test('a failed Live sending sync shows the server message and a Try again derived from the reloaded status', async () => {
     let attempts = 0;
     const outOfSync = status({ liveSending: control({ enabled: true, revision: 2, capabilitiesInSync: false }),

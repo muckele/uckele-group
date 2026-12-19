@@ -211,10 +211,11 @@ Follow Part A and Part B above. Restart or redeploy so the app picks up the new 
    - If Gmail can't be reached, the signature loaded earlier keeps being used and the card says
      the last refresh didn't work.
 4. Click **Turn on contact rule** and confirm.
-   - While it is on, the app may email a listing's broker once about that listing without
-     asking you about each broker. Generic mailboxes (like `info@`), suppressed addresses,
-     brokers already contacted about the listing and brokers who have already emailed you are
-     skipped.
+   - While it is on, the app may email the brokers of listings you pursue, a first email and
+     follow-ups, without asking you about each broker. Each broker gets at most one email a day,
+     across all their listings, and any reply stops all emails to that broker for good. Generic
+     mailboxes (like `info@`), suppressed addresses, brokers already contacted about the listing
+     and brokers who have already emailed you are skipped.
 
 ### 5. Send one controlled test to yourself
 
