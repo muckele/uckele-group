@@ -224,6 +224,22 @@ async function ownerActivatesAutoPursue(world) {
  * criteria group, its Sheet facts (one named listing broker), accepted with the Sheet's
  * accepted generation. Ingestion is upstream of this feature, so the acceptance is seeded.
  */
+/** One scoring run's result for a deal; `version` is what changed since the first one. */
+function scoreDeal(world, { opportunityId, name, fitScore, criteriaGroup, version = opportunityId, conclusions = version }) {
+  return world.storage.writeDealHunterOpportunityScore({
+    opportunity_id: opportunityId, scored_at: new Date(Date.now() - 2 * HOUR).toISOString(), deal_key: `deal-${opportunityId}`,
+    name, state: 'CA', listing_url: `https://broker.example/${opportunityId}`,
+    fit_score: fitScore, score_status: fitScore >= 90 ? 'high-fit' : 'watchlist', confidence: 'high',
+    completeness_score: 90, contradiction_count: 0, missing_evidence_count: 0, should_remove: false,
+    high_fit: fitScore >= 90, gate_count: 0, score_fingerprint: `fp-${version}`,
+    semantic_digest: `sd-${conclusions}`, engine_version: 'test', rules_version: 'test',
+    profile_version: 'test', completeness_policy_version: 'test', dimensions: [], gates: [],
+    applied_caps: [], missing_evidence: [], confidence_reasons: [], summary: {},
+    criteria_profile_version: 'uckele-criteria-v2', criteria_group: criteriaGroup,
+    criteria_result: { mustHaves: [], failed: [], unknown: [] },
+  });
+}
+
 export async function seedDeal(world, { opportunityId, name, fitScore, criteriaGroup, brokerEmail = BROKER_EMAIL }) {
   const { storage } = world;
   const at = new Date(Date.now() - 2 * HOUR).toISOString();
@@ -232,18 +248,7 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
     canonical_recipient: null, canonical_location: 'Sacramento, CA', primary_submission_id: null,
     identity_version: 'pursue-e2e', status: 'active', metadata: {},
   });
-  await storage.writeDealHunterOpportunityScore({
-    opportunity_id: opportunityId, scored_at: at, deal_key: `deal-${opportunityId}`,
-    name, state: 'CA', listing_url: `https://broker.example/${opportunityId}`,
-    fit_score: fitScore, score_status: fitScore >= 90 ? 'high-fit' : 'watchlist', confidence: 'high',
-    completeness_score: 90, contradiction_count: 0, missing_evidence_count: 0, should_remove: false,
-    high_fit: fitScore >= 90, gate_count: 0, score_fingerprint: `fp-${opportunityId}`,
-    semantic_digest: `sd-${opportunityId}`, engine_version: 'test', rules_version: 'test',
-    profile_version: 'test', completeness_policy_version: 'test', dimensions: [], gates: [],
-    applied_caps: [], missing_evidence: [], confidence_reasons: [], summary: {},
-    criteria_profile_version: 'uckele-criteria-v2', criteria_group: criteriaGroup,
-    criteria_result: { mustHaves: [], failed: [], unknown: [] },
-  });
+  await scoreDeal(world, { opportunityId, name, fitScore, criteriaGroup });
   world.seeded.push(opportunityId);
   await storage.reconcileDealHunterCurrentScoreEligibility(world.seeded);
   for (const [field, value] of [['name', name], ['listing_url', `https://broker.example/${opportunityId}`],
@@ -263,8 +268,10 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
   return opportunityId;
 }
 
-/** The owner presses Request SIM (`pursue`) or Watch on a deal (POST /api/admin/deal-hunter/triage/:id/action). */
-/** A click on a deal just opened; `sent` replaces what an older page would send. */
+/**
+ * The owner presses Request SIM (`pursue`), Watch or Pass on a deal just opened (POST
+ * /api/admin/deal-hunter/triage/:id/action); `sent` replaces what an older page would send.
+ */
 async function ownerPresses(world, opportunityId, action, sent = {}) {
   const opportunity = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
   const { score_fingerprint: scoreFingerprint } = await world.storage.getDealHunterOpportunityScore(opportunityId);
@@ -281,8 +288,9 @@ export async function ownerRequestsSim(world, opportunityId) {
 }
 
 /** The daily automatic Pursue run, after a Sheet refresh that found every score current. */
-function autoPursueRuns(world) {
-  const fingerprints = Object.fromEntries(world.seeded.map((id) => [id, `fp-${id}`]));
+async function autoPursueRuns(world) {
+  const fingerprints = Object.fromEntries(await Promise.all(world.seeded.map(async (id) =>
+    [id, (await world.storage.getDealHunterOpportunityScore(id)).score_fingerprint])));
   return runAutoPursue({ storage: world.storage, now: world.clock.peek(), clock: () => world.clock.peek(),
     triggeredBy: 'sheet-sync', currentFingerprints: fingerprints });
 }
@@ -1499,13 +1507,20 @@ function heldUntilTheOwnerActs({ change, hold, clicks, firstEmailSent }) {
   };
 }
 
+// What an upgrade of the scoring rules does to runningCampaign's deal. Only new conclusions hold its campaign.
+const upgradeRescores = (world, opportunityId, conclusions = 'upgraded') => scoreDeal(world, { opportunityId,
+  name: 'Acme Plumbing', fitScore: 93, criteriaGroup: 'auto', version: 'upgraded', conclusions });
+
 /** Request SIM again on a re-scored deal is the owner's approval of it: its one campaign goes on. */
 function requestSimAgainResumes({ firstEmailSent }) {
   return async (t, createBackend) => {
     const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
     const { id } = await world.campaignFor(opportunityId);
     world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
-    await rescored(world, opportunityId);
+    await upgradeRescores(world, opportunityId, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), [], 'the same conclusions hold nothing');
+    await upgradeRescores(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), ['review-out-of-date']);
     await nothingGoesOut(world);
     const again = await ownerRequestsSim(world, opportunityId);
     assert.equal(again.notice?.code, 'campaign_confirmed');
@@ -1517,6 +1532,49 @@ function requestSimAgainResumes({ firstEmailSent }) {
     await nothingGoesOut(world, ['2030-01-15']);
     assert.equal((await world.campaignFor(opportunityId)).id, id);
   };
+}
+
+/** A re-scored deal whose campaign is over stays that way: Request SIM approves and sends nothing. */
+function requestSimAgainRevivesNothing({ end, state, answer }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    await upgradeRescores(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), ['review-out-of-date']);
+    await end(world, opportunityId);
+    const { id, state: ended } = await world.campaignFor(opportunityId);
+    assert.equal(ended, state);
+    const before = await world.storage.getDealHunterOpportunityScore(opportunityId);
+    const result = await ownerPresses(world, opportunityId, 'pursue');
+    assert.deepEqual([result.status, result.code ?? result.notice?.code], answer);
+    assert.deepEqual(await world.storage.getDealHunterOpportunityScore(opportunityId), before);
+    await nothingGoesOut(world, ['2030-02-11', '2030-02-12', '2030-02-13']);
+    const after = await world.campaignFor(opportunityId);
+    assert.deepEqual([after.id, after.state], [id, state]);
+  };
+}
+
+/**
+ * The automatic run never approves a re-scored deal, however well it scores now. Its writer refuses a
+ * deal that already has a decision; should it ever answer like a repeat click, approving must still be
+ * the owner's act alone.
+ */
+async function automationApprovesNothing(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await upgradeRescores(world, opportunityId);
+  await ownerActivatesAutoPursue(world);
+  assert.equal((await autoPursueRuns(world)).commands, 0);
+  const automatic = (recordAutoPursueDecision) => recordAcquisitionOwnerCommand({ opportunityId, action: 'pursue',
+    idempotencyKey: randomUUID(), expectedDiscoveryRevision: 0, expectedMaterialRevision: 0, scoreFingerprint: 'fp-upgraded',
+    actor: 'automation-auto-pursue', decisionPolicyVersion: 'auto-pursue-v1', getCachedSourceHealth: getSourceHealth,
+    autoPursueGuard: { since: pacific('2030-01-07', '00:00'), until: pacific('2030-01-08', '00:00'), dailyCap: 1 },
+    storage: recordAutoPursueDecision ? new Proxy(world.storage, { get: (target, key) => (
+      key === 'recordAutoPursueDecision' ? recordAutoPursueDecision : Reflect.get(target, key)) }) : world.storage });
+  assert.equal((await automatic()).status, 409);
+  assert.equal((await automatic(async () => ({ applied: false, replay: false, decision: null, enrollment: null }))).ok, true);
+  assert.deepEqual(await shownHold(world, opportunityId), ['review-out-of-date']);
+  await nothingGoesOut(world);
 }
 
 /**
@@ -1842,6 +1900,20 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...[false, true].map((firstEmailSent) => [
     `Request SIM again on a re-scored deal sends its campaign's ${firstEmailSent ? 'follow-up' : 'first email'}, once`,
     requestSimAgainResumes({ firstEmailSent })]),
+  ...[
+    ['stopped', { end: ownerStops, state: 'stopped', answer: [200, 'campaign_finished'] }],
+    ['passed', { state: 'stopped', answer: [409, 'owner_command_conflict'], end: async (world, opportunityId) => {
+      assert.equal((await ownerPresses(world, opportunityId, 'pass', { reason: 'not-a-fit' })).ok, true);
+    } }],
+    ['finished', { state: 'expired', answer: [200, 'campaign_finished'],
+      end: (world) => nothingGoesOut(world, ['2030-01-09', '2030-02-08']) }],
+    ['answered', { state: 'responded', answer: [200, 'campaign_finished'], end: async (world, opportunityId) => {
+      await brokerReplies(world, await world.campaignFor(opportunityId), { body: "It's under LOI" });
+      await pollAt(world, pacific('2030-01-07', '12:05'));
+    } }],
+  ].map(([name, scenario]) => [`Request SIM again on a re-scored deal whose campaign is ${name} revives nothing`,
+    requestSimAgainRevivesNothing(scenario)]),
+  ['automatic Pursue never approves a re-scored deal', automationApprovesNothing],
   ['Request SIM again approves only the score the owner saw', requestSimApprovesOnlyWhatWasSeen],
   ['Request SIM says emails will continue only when they will, and otherwise what still holds them',
     requestSimAnswersWhatIsTrue],

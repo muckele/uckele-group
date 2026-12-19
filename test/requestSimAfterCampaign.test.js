@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { getTriageOpportunityDetail, publicTriageRow,
   recordAcquisitionOwnerCommand, requestSimNotice } from '../server/services/dealHunterTriage.js';
-import { loadBrokerMaterialsAuthority } from '../server/services/dealHunterBrokerMaterials.js';
 import { orchestratePursuitEnrollment } from '../server/services/pursueCimEnrollment.js';
 import { publicCampaignSummary } from '../server/services/pursueCimCampaignSummary.js';
 import { stopPursueCimCampaign } from '../server/services/pursueCimRelease.js';
@@ -59,28 +58,6 @@ test('Request SIM approves nothing on a changed listing whose campaign something
   assert.equal(result.opportunity.changedSinceReview, true);
   assert.deepEqual(await storage.getDealHunterOpportunityScore(opportunityId), before);
   assert.equal(campaignCount(db), 1);
-});
-
-// The automatic writer refuses a listing that already has a decision. Should it ever answer like a
-// repeat click instead, approving the changed listing must still be the owner's act alone.
-test('automatic Pursue can never approve a listing whose conclusions changed', async (t) => {
-  const { storage, db, opportunityId } = await campaignFixture(t);
-  db.prepare(`UPDATE deal_hunter_opportunity_scores SET score_fingerprint = 'score-new-rules',
-    semantic_digest = 'conclusions-new-rules' WHERE opportunity_id = ?`).run(opportunityId);
-  const before = await storage.getDealHunterOpportunityScore(opportunityId);
-  const automatic = (writer) => recordAcquisitionOwnerCommand({ storage: writer, opportunityId, action: 'pursue',
-    idempotencyKey: randomUUID(), expectedDiscoveryRevision: 0, expectedMaterialRevision: 0,
-    actor: 'automation-auto-pursue', decisionPolicyVersion: 'auto-pursue-v1',
-    autoPursueGuard: { since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', dailyCap: 1 } });
-
-  assert.equal((await automatic(storage)).status, 409);
-  const repeat = Object.assign(Object.create(storage), {
-    recordAutoPursueDecision: async () => ({ applied: false, replay: false, decision: null, enrollment: null }) });
-  assert.equal((await automatic(repeat)).ok, true);
-
-  const score = await storage.getDealHunterOpportunityScore(opportunityId);
-  assert.deepEqual([score.reviewed_semantic_digest, score.reviewed_by], [before.reviewed_semantic_digest, before.reviewed_by]);
-  assert.equal((await loadBrokerMaterialsAuthority({ storage, opportunityId })).pursued, false);
 });
 
 test('Request SIM after Stop starts nothing, says the campaign ended, and keeps the stopped state', async (t) => {
