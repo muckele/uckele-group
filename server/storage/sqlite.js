@@ -31,6 +31,7 @@ import {
 import { consumeCompleteGoogleSheetSourceSnapshotAdmissionInSlices } from '../services/dealHunterSourceSnapshotAdmission.js';
 import { normalizeDealHunterListingIdentity } from '../services/dealHunterListingIdentity.js';
 import { CrmSubmissionSupersededError } from '../services/crmSubmissionSupersession.js';
+import { DEAL_CRITERIA_PROFILE_VERSION } from '../services/dealCriteriaProfile.js';
 import { buildFreshInboxAreas, classifyFreshInboxCandidate } from '../services/dealHunterFreshInboxPolicy.js';
 import { createPursueCimSqliteTransitions } from './pursueCimSqliteTransitions.js';
 import { installSqliteExclusiveGate } from './sqliteExclusiveGate.js';
@@ -12353,7 +12354,7 @@ ${cimCapacityConsumeTriggerSql}
 
       async listDealHunterFreshInbox({ area = 'inbox', cursor = null, limit = null,
         search = '', confidence = '', priority = '', state = '', sort = 'acquisition-priority',
-        asOf = new Date().toISOString() } = {}) {
+        asOf = new Date().toISOString(), autoPursueOnly = false } = {}) {
         const filters = { search: String(search || '').trim().toLowerCase().slice(0, 160),
           confidence: String(confidence || ''), priority: String(priority || ''),
           state: String(state || '').toUpperCase() };
@@ -12367,6 +12368,13 @@ ${cimCapacityConsumeTriggerSql}
         if (filters.confidence) { clauses.push('scores.confidence = ?'); params.push(filters.confidence); }
         if (filters.priority) { clauses.push('scores.operator_priority = ?'); params.push(filters.priority); }
         if (filters.state) { clauses.push("UPPER(COALESCE(scores.state, '')) = ?"); params.push(filters.state); }
+        // Every page reads and sorts the whole list again. The automatic Pursue runner walks all
+        // pages on each sync, so it asks only for the rows it acts on (see listCandidateRows).
+        if (autoPursueOnly) {
+          clauses.push(`(scores.criteria_group = 'auto' OR scores.criteria_profile_version IS NOT ?
+            OR COALESCE(scores.auto_pursue_blocker, '') <> '')`);
+          params.push(DEAL_CRITERIA_PROFILE_VERSION);
+        }
         const publicationJoin = `FROM deal_hunter_opportunity_source_observations AS date_observation
           JOIN deal_hunter_freshness_evidence AS core ON core.id = date_observation.accepted_evidence_id
           JOIN deal_hunter_freshness_evidence AS publication

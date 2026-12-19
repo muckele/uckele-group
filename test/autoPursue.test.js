@@ -24,6 +24,7 @@ const {
   AUTO_PURSUE_CONFIRMATIONS, autoPursueCriteriaStale, autoPursueIdempotencyKey, getAutoPursueStatus, getAutoPursueWarmup,
   ownerBusinessDateBounds, runAutoPursue: runAutoPursueRaw, setAutoPursueMode, summarizeAutoPursueWarmup,
 } = await import('../server/services/autoPursue.js');
+const { setEventLoopSliceMs } = await import('../server/utils/eventLoopSlices.js');
 
 const owner = 'owner@uckele.test';
 const RawDatabase = (await import('better-sqlite3')).default;
@@ -217,6 +218,44 @@ test('a cleared cause clears the blocker even though the row had left the auto-p
   assert.ok(inbox.areas[0].rows.some((row) => row.opportunity_id === 'opp-clears'));
   await runAutoPursue({ storage });
   assert.equal((await scoreRow(storage, 'opp-clears')).auto_pursue_blocker ?? null, null);
+});
+
+test('the candidate read skips listings it cannot act on and lets other work run between pages', async () => {
+  const storage = freshStorage();
+  for (let index = 0; index < 130; index += 1) await seedAuto(storage, `review-${index}`, { criteriaGroup: 'review' });
+  for (let index = 0; index < 101; index += 1) await seedAuto(storage, `old-${index}`, { criteriaProfileVersion: 'uckele-criteria-v1' });
+  await seedAuto(storage, 'auto-1');
+  await seedAuto(storage, 'left-auto');
+  await storage.setDealHunterAutoPursueBlockers([{ opportunityId: 'left-auto', blocker: 'suppressed', checkedAt: '2026-10-30T09:00:00.000Z' }]);
+  await seedAuto(storage, 'left-auto', { criteriaGroup: 'review' });
+
+  let turns = 0;
+  let running = true;
+  const tick = () => { turns += 1; if (running) setImmediate(tick); };
+  const turnAtPage = [];
+  let rowsRead = 0;
+  const counting = new Proxy(storage, { get(target, key) {
+    const value = target[key];
+    if (key !== 'listDealHunterFreshInbox') return typeof value === 'function' ? value.bind(target) : value;
+    return async (input) => {
+      turnAtPage.push(turns);
+      const result = await target.listDealHunterFreshInbox(input);
+      rowsRead += result.areas[0].rows.length;
+      return result;
+    };
+  } });
+  const restoreSlice = setEventLoopSliceMs(0);
+  try {
+    setImmediate(tick);
+    const result = await runAutoPursueRaw({ storage: counting });
+    assert.equal(result.mode, 'off');
+    assert.deepEqual(result.wouldPursue, ['auto-1']);
+    assert.equal(result.skipped.filter((item) => item.reason === 'criteria_out_of_date').length, 101);
+  } finally { running = false; restoreSlice(); }
+  assert.equal((await scoreRow(storage, 'left-auto')).auto_pursue_blocker, null);
+  assert.equal(rowsRead, 103, 'the 130 ordinary review listings are not read');
+  assert.equal(new Set(turnAtPage).size, turnAtPage.length, `pages shared an event-loop turn: ${turnAtPage}`);
+  storage.close();
 });
 
 test('blockers are written only when they change', async () => {

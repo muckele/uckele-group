@@ -15,6 +15,7 @@ import { DEAL_CRITERIA_PROFILE_VERSION, evaluateDealCriteria, targetStatesIn } f
 import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { ownerBusinessDate } from './dealHunterFreshInboxPolicy.js';
 import { recordAcquisitionOwnerCommand } from './dealHunterTriage.js';
+import { createEventLoopSlicer, yieldToEventLoop } from '../utils/eventLoopSlices.js';
 
 export const AUTO_PURSUE_ACTOR = 'automation-auto-pursue';
 export const AUTO_PURSUE_POLICY_VERSION = 'auto-pursue-v1';
@@ -262,7 +263,10 @@ async function listCandidateRows(storage, asOf) {
         let cursor = null;
         for (let page = 0; ; page += 1) {
           if (page >= inboxMaximumPages) throw new Error('Acquisition inbox paging did not terminate.');
-          const result = await storage.listDealHunterFreshInbox({ area, cursor, limit: inboxPageLimit, asOf });
+          // A page is one block of SQLite work, so other requests get their turn before each.
+          await yieldToEventLoop();
+          const result = await storage.listDealHunterFreshInbox({ area, cursor, limit: inboxPageLimit, asOf,
+            autoPursueOnly: true });
           const section = (result?.areas || []).find((item) => item.id === area);
           if (!section || !Array.isArray(section.rows)) throw new Error('Acquisition inbox area is malformed.');
           rows.push(...section.rows);
@@ -277,7 +281,8 @@ async function listCandidateRows(storage, asOf) {
         seen.add(id);
         // Auto rows are the candidates. Rows scored under another profile version are kept so the
         // runner can mark them criteria_out_of_date, and any row still carrying a blocker is kept
-        // so the runner can clear it once the cause is gone.
+        // so the runner can clear it once the cause is gone. SQLite reads only these rows
+        // (autoPursueOnly); Postgres returns the whole area, so the rule is applied here too.
         return row.criteria_group === 'auto' || row.criteria_profile_version !== DEAL_CRITERIA_PROFILE_VERSION
           || Boolean(row.auto_pursue_blocker);
       });
@@ -527,7 +532,9 @@ export async function runAutoPursue({
     }
 
     const evaluated = [];
+    const slicer = createEventLoopSlicer();
     for (const row of candidates) {
+      await slicer.maybeYield();
       // A current-version row outside the auto group is only here to have a leftover blocker
       // cleared. It is not a candidate and is not reported.
       if (row.criteria_profile_version === DEAL_CRITERIA_PROFILE_VERSION && row.criteria_group !== 'auto') {
