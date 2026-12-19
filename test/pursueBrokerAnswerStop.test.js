@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 
+import { createManualCommunication } from '../server/services/communications.js';
 import { createGmailCimProvider } from '../server/services/gmailCimProvider.js';
 import { encryptRefreshToken } from '../server/services/gmailTokenCrypto.js';
 import { getPursueCimReleaseReport } from '../server/services/pursueCimRelease.js';
@@ -717,6 +718,30 @@ test('an answer recorded after an email was prepared is caught right before auth
   assert.equal((await w.poll()).stoppedElsewhere, 2);
   assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
   assert.equal(w.row('deal_hunter_cim_transmissions', touch.transmission_id).state, 'cancelled-before-provider');
+  await nothingMoreTo(w);
+});
+
+test('an answer recorded in the CRM after an email was prepared is caught right before authorization', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800), listing('b', TUESDAY_0800)]);
+  assert.equal((await w.run()).sentInitial, 1);
+  w.clock.set(TUESDAY_0805);
+  const storage = intercepting(w.storage, 'prepareCimTransmission', async () => {
+    const logged = await createManualCommunication({ submissionId: w.campaign('a').crm_submission_id,
+      storage: w.storage, actor: 'owner', input: { direction: 'inbound', channel: 'email',
+        subject: 'Re: your listing', body: "It's under LOI", fromAddress: BROKER, occurredAt: TUESDAY_0805 } });
+    assert.equal(logged.ok, true, JSON.stringify(logged));
+  });
+  const run = await w.run({ storage });
+  assert.equal(run.sentInitial, 0, JSON.stringify(run));
+  assert.equal(run.skipped.broker_already_replied, 1, JSON.stringify(run));
+  assert.equal(w.mailProvider.attempts.length, 1);
+  assert.equal((await w.poll()).stoppedElsewhere, 2);
+  assert.deepEqual(['a', 'b'].map((suffix) => w.ended(suffix)),
+    [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
+  const [event] = w.database.prepare(`SELECT evidence_type, evidence_id FROM deal_hunter_cim_terminal_events
+    WHERE campaign_id = ?`).all(w.campaigns.b.campaignId);
+  assert.equal(event.evidence_type, 'recorded-broker-answer');
+  assert.match(event.evidence_id, /^crm-communication:[0-9a-f-]{36}$/);
   await nothingMoreTo(w);
 });
 

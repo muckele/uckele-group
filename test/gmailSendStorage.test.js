@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import Database from 'better-sqlite3';
 
+import { brokerAnswered } from '../server/services/pursueBrokerContact.js';
 import { normalizeBrokerAddress } from '../server/storage/gmailSendStorageContract.js';
 import { createSqliteStorage } from '../server/storage/sqlite.js';
 import { createSupabaseStorage } from '../server/storage/supabase.js';
@@ -496,6 +497,11 @@ function postgrestOver(database, reads = []) {
         values.push(value);
         return query;
       },
+      is(column, value) {
+        assert.equal(value, null);
+        where.push(`${column} IS NULL`);
+        return query;
+      },
       order(column) { orders.push(column); return query; },
       async range(from, to) {
         assert.ok(orders.length > 0, 'a paged read is ordered');
@@ -618,13 +624,14 @@ test('broker contacts treat a +tag address as the same broker, the same from bot
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
 });
 
-test('one broker address: case, a +tag, and for Gmail dots and googlemail.com aside', () => {
-  for (const same of ['janedoe@gmail.com', ' Jane.Doe@Gmail.com', 'j.a.n.e.doe+deals@googlemail.com', 'janedoe@googlemail.com']) {
+test('one broker address: case, a name around it, a +tag, and for Gmail dots and googlemail.com aside', () => {
+  for (const same of ['janedoe@gmail.com', ' Jane.Doe@Gmail.com', 'j.a.n.e.doe+deals@googlemail.com', 'janedoe@googlemail.com',
+    'Jane Doe <Jane.Doe@gmail.com>', '"Doe, Jane (jane@firm.com)" <janedoe+x@gmail.com> ', '<janedoe@gmail.com>']) {
     assert.equal(normalizeBrokerAddress(same), 'janedoe@gmail.com', same);
   }
   for (const [address, key] of [['Jane.Doe+x@firm.com', 'jane.doe@firm.com'], ['jane.doe@gmail.com.test', 'jane.doe@gmail.com.test'],
     ['jane.doe@mygmail.com', 'jane.doe@mygmail.com'], ['+x@firm.com', '+x@firm.com'], ['...@gmail.com', '...@gmail.com'],
-    ['no-at-sign', 'no-at-sign'], ['', ''], [null, '']]) {
+    ['no-at-sign', 'no-at-sign'], ['Jane <no address>', 'jane <no address>'], ['', ''], [null, '']]) {
     assert.equal(normalizeBrokerAddress(address), key, String(address));
   }
 });
@@ -674,6 +681,72 @@ test('broker contacts treat every form of a Gmail address as the same broker, th
   assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: 'nobody@gmail.com' }), []);
   assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@gmail.com' }), []);
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+});
+
+test('a broker\'s answer recorded outside Gmail counts, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  database.exec('PRAGMA foreign_keys = OFF');
+  const addresses = { a: 'jane.doe@gmail.com', b: 'jo@firm.test', c: 'sam@firm.test', d: 'lee@firm.test',
+    e: 'kim@firm.test', f: 'quiet@firm.test' };
+  for (const [suffix, address] of Object.entries(addresses)) {
+    seedConversation(database, suffix);
+    database.prepare('UPDATE deal_hunter_broker_conversations SET recipient_address = ? WHERE id = ?')
+      .run(address, `conversation-${suffix}`);
+  }
+  const inbound = database.prepare(`INSERT INTO crm_communications (id, submission_id, direction, channel, source,
+    from_address, occurred_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const logged = (id, from, { submission = null, direction = 'inbound', channel = 'email', source = 'manual',
+    occurredAt = at } = {}) => inbound.run(id, submission, direction, channel, source, from, occurredAt, later, later);
+  // Dots, +tag, case and a name aside; whoever recorded it; with or without a CRM record; years ago.
+  logged('webhook', 'JaneDoe+x@googlemail.com', { source: 'resend-webhook' });
+  logged('old', 'Jane Doe <j.anedoe@gmail.com>', { occurredAt: '2021-03-01T09:00:00.000Z' });
+  logged('by-hand', 'Jo+CRM@Firm.test');
+  // Logged without its sender: from the CRM record's broker.
+  database.prepare(`INSERT INTO contact_submissions (id, created_at, updated_at, status, delivery_provider,
+    delivery_status, crm_status, source, ip_hash, name, email, message, broker_email) VALUES ('submission-sam',
+    ?, ?, 'new', 'none', 'none', 'none', 'test', 'x', 'Listing', 'x@firm.test', '', 'Sam <SAM@firm.test>')`).run(at, at);
+  logged('no-sender', null, { submission: 'submission-sam' });
+  // A CIM request already marked responded, with no communication recorded.
+  const request = database.prepare(`INSERT INTO deal_hunter_cim_requests (id, created_at, updated_at, deal_key,
+    recipient_email, status, request_state, responded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  request.run('request-answered', at, at, 'deal:lee', 'Lee+old@firm.test', 'responded', 'responded', later);
+  request.run('request-by-state', at, at, 'deal:kim', 'kim@firm.test', 'sent', 'responded', null);
+  // None of these is the broker's email.
+  request.run('request-open', at, at, 'deal:quiet', 'quiet@firm.test', 'sent', 'provider_accepted', null);
+  logged('call', 'quiet@firm.test', { channel: 'phone' });
+  logged('ours', 'quiet@firm.test', { direction: 'outbound' });
+  logged('someone-else', 'not.quiet@firm.test');
+  logged('unknown', null);
+  // Someone with no listing yet who wrote to us is known by address.
+  logged('newcomer', 'new@firm.test');
+
+  const all = await storage.listPursueBrokerContacts();
+  const answers = Object.fromEntries(all.map((contact) => [contact.address, contact.otherAnswers]));
+  assert.deepEqual(answers, {
+    'janedoe@gmail.com': [{ id: 'crm-communication:old', at: '2021-03-01T09:00:00.000Z' },
+      { id: 'crm-communication:webhook', at }],
+    'jo@firm.test': [{ id: 'crm-communication:by-hand', at }],
+    'sam@firm.test': [{ id: 'crm-communication:no-sender', at }],
+    'lee@firm.test': [{ id: 'cim-request:request-answered', at: later }],
+    'kim@firm.test': [{ id: 'cim-request:request-by-state', at }],
+    'quiet@firm.test': [],
+  });
+  assert.deepEqual(all.map((contact) => [contact.address, brokerAnswered(contact)]),
+    Object.entries(answers).map(([address, recorded]) => [address, recorded.length > 0]));
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  for (const contact of all) {
+    const asked = { recipientAddress: contact.address.toUpperCase() };
+    assert.deepEqual(await storage.listPursueBrokerContacts(asked), [contact], contact.address);
+    assert.deepEqual(await supabase.listPursueBrokerContacts(asked), [contact], contact.address);
+  }
+  const [newcomer] = await storage.listPursueBrokerContacts({ recipientAddress: 'New@firm.test' });
+  assert.deepEqual([newcomer.conversations, newcomer.otherAnswers, brokerAnswered(newcomer)],
+    [[], [{ id: 'crm-communication:newcomer', at }], true]);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'New@firm.test' }), [newcomer]);
+  assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
 });
 
 test('a broker\'s mail counts from the listing\'s enrollment or the app\'s first email to them, whichever came first', async (t) => {
@@ -735,7 +808,8 @@ test('a broker\'s mail counts from the listing\'s enrollment or the app\'s first
   const scoped = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
     supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database, reads) });
   assert.deepEqual(await contactOf(scoped, 'jo@firm.test'), earlier);
-  const crmReads = reads.filter((read) => read.table === 'crm_communications');
+  const crmReads = reads.filter((read) => read.table === 'crm_communications'
+    && !read.where.some((clause) => clause.startsWith('from_address')));
   assert.ok(crmReads.length > 0);
   assert.ok(crmReads.every((read) => read.where.some((clause) => clause.startsWith('EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(to_addresses)'))),
     JSON.stringify(crmReads));

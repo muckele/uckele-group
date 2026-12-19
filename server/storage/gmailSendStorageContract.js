@@ -403,17 +403,37 @@ export function brokerPriorEmails({ cimRequests = [], communications = [] } = {}
   return emails;
 }
 
+/**
+ * What brokers wrote outside the owner's Gmail, as `{ id, address, at }`: every inbound CRM email,
+ * whoever recorded it (the Resend webhook, or the owner by hand), and every CIM request marked
+ * responded. The Resend webhook can't tell an out-of-office from an answer, so each email counts.
+ * An email logged without its sender counts as from its CRM record's broker (`broker_email`). A
+ * phone call is not an email.
+ */
+export function brokerOtherAnswers({ communications = [], cimRequests = [] } = {}) {
+  return [
+    ...communications.filter((row) => row.direction === 'inbound' && row.channel === 'email')
+      .map((row) => ({ id: `crm-communication:${row.id}`, address: row.from_address ?? row.broker_email,
+        at: optionalInstant(row.occurred_at) })),
+    ...cimRequests.filter((row) => row.status === 'responded' || row.request_state === 'responded'
+      || row.responded_at)
+      .map((row) => ({ id: `cim-request:${row.id}`, address: row.recipient_email,
+        at: optionalInstant(row.responded_at ?? row.updated_at) })),
+  ];
+}
+
 // One service under two names, where dots in the name mean nothing: jane.doe@gmail.com,
 // janedoe@gmail.com and janedoe@googlemail.com are one mailbox. Dots count at every other domain.
 const GMAIL_DOMAINS = Object.freeze(['gmail.com', 'googlemail.com']);
 
 /**
  * The key one broker is compared by, never an address to send to: trimmed and lowercased, without
- * any +tag (bob+deals@firm.com and bob@firm.com are one broker) and, for Gmail, without dots and
- * at gmail.com.
+ * a name around it (`Bob <bob@firm.com>`) or any +tag (bob+deals@firm.com and bob@firm.com are
+ * one broker) and, for Gmail, without dots and at gmail.com.
  */
 export function normalizeBrokerAddress(value) {
-  const address = String(value ?? '').trim().toLowerCase();
+  const written = String(value ?? '').trim().toLowerCase();
+  const address = /<\s*([^<>\s]+@[^<>\s]+)\s*>[^<>]*$/.exec(written)?.[1] ?? written;
   const at = address.lastIndexOf('@');
   const plus = address.indexOf('+');
   const name = address.slice(0, plus > 0 && plus < at ? plus : Math.max(at, 0));
@@ -442,17 +462,17 @@ export function brokerAddressDomains(address) {
 }
 
 /**
- * SQL LIKE patterns (backslash escapes) that match every form of a normalized broker address:
- * `bob@firm.com` gives `bob@firm.com` and `bob+%@firm.com`. For Gmail, whose dots can be
- * anywhere, every Gmail address: the caller keeps the rows whose normalized address is this one.
+ * SQL LIKE patterns (backslash escapes) that match every form of a normalized broker address, and
+ * more: `bob@firm.com` gives `%bob%@firm.com%`. For Gmail, whose dots can be anywhere, every Gmail
+ * address. The caller keeps the rows whose normalized address is this one.
  */
 export function brokerAddressPatterns(address) {
   const escape = (text) => text.replace(/[\\%_]/g, '\\$&');
   const at = address.lastIndexOf('@');
   if (at < 1) return [escape(address)];
   const domains = brokerAddressDomains(address);
-  if (domains.length > 1) return domains.map((domain) => `%${domain}`);
-  return [escape(address), `${escape(address.slice(0, at))}+%${escape(address.slice(at))}`];
+  const name = domains.length > 1 ? '' : escape(address.slice(0, at));
+  return domains.map((domain) => `%${name}%${escape(domain)}%`);
 }
 
 /** `{ recipientAddress }` for one broker, or nothing for every broker the app has a conversation with. */
@@ -478,11 +498,13 @@ function byInstant(left, right, instantKey, idKey) {
 
 /**
  * Groups raw rows into one contact per normalized address, in address order:
- * `{ address, conversations, openCampaigns, sends, answers, responded }`.
+ * `{ address, conversations, openCampaigns, sends, answers, otherAnswers, responded }`.
  * - `sends`: emails the broker may have, oldest first, each with the instant it was handed over;
  * - `answers`: recorded broker messages (reply or stop), oldest first. A message answers for the
  *   conversation it was recorded on and for the address it came from, so a broker who writes from
  *   a second address the app has also emailed has answered for both;
+ * - `otherAnswers`: what the broker wrote outside the owner's Gmail (brokerOtherAnswers), as
+ *   `{ id, at }`, oldest first;
  * - `responded`: a conversation or campaign to the address already ended because the broker
  *   answered, including one recorded before messages were logged.
  * - `variants`: every exact form of the address the app wrote to, lowercased, with the address
@@ -496,14 +518,14 @@ function byInstant(left, right, instantKey, idKey) {
  * conversation still gets a contact when a recorded answer came from it.
  */
 export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
-  replies = [], priorEmails = [], address: askedAddress = null }) {
+  replies = [], otherAnswers = [], priorEmails = [], address: askedAddress = null }) {
   const contacts = new Map();
   const ofConversation = new Map();
   const ofFingerprint = new Map();
   const contactFor = (address) => {
     if (!contacts.has(address)) {
       const contact = { address, variants: new Set([address]), conversations: [], openCampaigns: [],
-        sends: [], answers: [], responded: false, starts: [] };
+        sends: [], answers: [], otherAnswers: [], responded: false, starts: [] };
       contacts.set(address, contact);
       ofFingerprint.set(sha256(address), contact);
     }
@@ -560,8 +582,11 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
       if (contact) contact.answers.push(answer);
     }
   }
-  const known = [...contacts.values()]
-    .filter((contact) => contact.conversations.length > 0 || contact.answers.length > 0);
+  for (const { address, ...answer } of otherAnswers) {
+    contacts.get(normalizeBrokerAddress(address))?.otherAnswers.push(answer);
+  }
+  const known = [...contacts.values()].filter((contact) => contact.conversations.length > 0
+    || contact.answers.length > 0 || contact.otherAnswers.length > 0);
   return known.map(({ starts, ...contact }) => ({
     ...contact,
     firstContactAt: earliestInstant([...starts, ...contact.sends.map((send) => send.at)]),
@@ -572,5 +597,6 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
       left.campaignId.localeCompare(right.campaignId)),
     sends: contact.sends.sort((left, right) => byInstant(left, right, 'at', 'transmissionId')),
     answers: contact.answers.sort((left, right) => byInstant(left, right, 'messageAt', 'gmailMessageId')),
+    otherAnswers: contact.otherAnswers.sort((left, right) => byInstant(left, right, 'at', 'id')),
   })).sort((left, right) => left.address.localeCompare(right.address));
 }

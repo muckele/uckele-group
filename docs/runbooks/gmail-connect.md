@@ -407,8 +407,14 @@ and contact your engineer. Don't go on to step 6.
     emailed you, so the app won't email them. Write to them yourself." Automatic Pursue skips them.
   - Their email counts from when you started pursuing the listing, or from the app's first email
     to that address if that came earlier: a Pursue email, a Request CIM email Gmail or the mail
-    provider accepted, or another email the app logged as sent to them. Email from before all of
-    those doesn't count.
+    provider accepted, or another email the app logged as sent to them. Email in Gmail from before
+    all of those doesn't count.
+  - It doesn't have to arrive in Gmail. An inbound email in the CRM counts whenever it is from, even
+    years ago: one that came in through Resend, or one you logged with **Log Communication**. So does
+    an older CIM request marked responded. If you log an email without its sender, it counts as from
+    the CRM record's broker. The app can't tell an out-of-office from an answer when it comes in
+    through Resend, so that stops them too.
+  - A phone call you log is not an email: it holds the listing you log it on, and no other.
   - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
     under LOI" their system sends, even one stamped as an automatic reply, or their newsletter. An
     out-of-office or vacation reply, a read receipt and a delivery failure (bounce) never do. The

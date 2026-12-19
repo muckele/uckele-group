@@ -40,9 +40,13 @@ function emailedOnDateOf(contact, at, timezone) {
   return (contact?.sends ?? []).some((send) => localDate(send.at, timezone) === today);
 }
 
-/** True once the broker has emailed the owner: a recorded reply or stop, or an answered listing. */
+/**
+ * True once the broker has emailed the owner: a recorded reply or stop, an answered listing, or an
+ * answer that came another way (through Resend, logged in the CRM, or to a CIM request).
+ */
 export function brokerAnswered(contact) {
-  return Boolean(contact) && (contact.answers.length > 0 || contact.responded === true);
+  return Boolean(contact) && (contact.answers.length > 0 || contact.responded === true
+    || contact.otherAnswers?.length > 0);
 }
 
 /** The contact for one address, or null when the app knows nothing about it. */
@@ -108,8 +112,9 @@ export async function stopAnsweredBrokerCampaigns({ storage, now, actor } = {}) 
         && threads.get(answer.conversationId) === answer.gmailThreadId)
       .map((answer) => answer.conversationId));
     const answer = contact.answers[0] ?? null;
+    const other = answer ? null : contact.otherAnswers?.[0] ?? null;
     const evidenceId = answer ? `gmail-message:${answer.gmailMessageId}`
-      : `conversation:${contact.conversations.find(({ state }) => state === 'responded')
+      : other?.id ?? `conversation:${contact.conversations.find(({ state }) => state === 'responded')
         ?.conversationId ?? contact.conversations[0].conversationId}`;
     for (const campaign of contact.openCampaigns) {
       if (answeredInThread.has(campaign.conversationId)) continue;
@@ -121,9 +126,9 @@ export async function stopAnsweredBrokerCampaigns({ storage, now, actor } = {}) 
           eventId: digest, scope: 'campaign', scopeId: campaign.campaignId,
           expectedRevision: campaign.terminalRevision, expectedRowVersion: campaign.rowVersion,
           nextState: 'stopped', reasonCode: BROKER_REPLIED_ELSEWHERE,
-          evidenceType: 'gmail-broker-answer', evidenceId: evidenceId.slice(0, 240),
-          metadataDigest: digest, actor, source: 'pursue-broker-contact',
-          observedAt: answer?.messageAt ?? now, now });
+          evidenceType: other ? 'recorded-broker-answer' : 'gmail-broker-answer',
+          evidenceId: evidenceId.slice(0, 240), metadataDigest: digest, actor,
+          source: 'pursue-broker-contact', observedAt: answer?.messageAt ?? other?.at ?? now, now });
         if (result?.applied) stopped += 1;
       } catch {
         // One campaign never keeps the others running, and the sender refuses this broker anyway.

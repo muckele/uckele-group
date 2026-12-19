@@ -49,7 +49,7 @@ import {
   validateGmailReplyMessage, validateGmailReplyMessageLookup, validateGmailSentIdentityLookup,
   validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  brokerAddressDomains, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
+  brokerAddressDomains, brokerOtherAnswers, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
   SENT_COMMUNICATION_STATES, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
@@ -11867,6 +11867,17 @@ ${cimCapacityConsumeTriggerSql}
             // Broker answers are few; the grouping matches them by conversation and by sender.
             replies: database.prepare(`SELECT * FROM deal_hunter_gmail_reply_messages
               WHERE classification IN ('reply', 'stop')`).all(),
+            otherAnswers: brokerOtherAnswers({
+              communications: read(`SELECT c.id, c.direction, c.channel, c.from_address, c.occurred_at,
+                  s.broker_email
+                FROM crm_communications c LEFT JOIN contact_submissions s ON s.id = c.submission_id
+                WHERE c.direction = 'inbound' AND c.channel = 'email'${recipientAddress === null ? ''
+    : ' AND deal_hunter_broker_address_key(COALESCE(c.from_address, s.broker_email)) = @address'}`),
+              cimRequests: read(`SELECT id, recipient_email, status, request_state, responded_at, updated_at
+                FROM deal_hunter_cim_requests
+                WHERE (status = 'responded' OR request_state = 'responded' OR responded_at IS NOT NULL)${
+  recipientAddress === null ? '' : ' AND deal_hunter_broker_address_key(recipient_email) = @address'}`),
+            }),
             // Emails sent another way (Stage 1 CIM requests, CRM email): the grouping keeps the
             // ones to an address it knows and decides which count as sent.
             priorEmails: brokerPriorEmails({

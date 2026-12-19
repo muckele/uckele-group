@@ -30,6 +30,7 @@ import { getSourceHealth } from '../../server/services/acquisitionCommandCenter.
 import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../../server/services/autoPursue.js';
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
 import { passTriageOpportunity, recordAcquisitionOwnerCommand, setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
+import { createManualCommunication, ingestResendReceivedEmail } from '../../server/services/communications.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
 import { buildGmailConnectUrl, completeGmailConnect, disconnectGmail } from '../../server/services/gmailConnection.js';
 import { listPursuedDeals, recordPursuitOwnerEvent } from '../../server/services/pursuedDeals.js';
@@ -590,6 +591,85 @@ function brokerAnswerEndsEverything({ body, inThread }) {
   };
 }
 
+/** The owner logs a communication on a listing's CRM record (POST /api/admin/crm/:id/communications). */
+async function ownerLogs(world, opportunityId, input) {
+  const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
+  const logged = await createManualCommunication({ submissionId, storage: world.storage, actor: OWNER,
+    input: { direction: 'inbound', channel: 'email', subject: 'Re: your listing', body: "It's under LOI",
+      occurred_at: world.clock.peek().toISOString(), ...input } });
+  assert.equal(logged.ok, true, JSON.stringify(logged));
+}
+
+/** The broker answers an older Request CIM email through its Resend reply address (the signed webhook). */
+async function brokerRepliesThroughResend(world, opportunityId) {
+  const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
+  const id = randomUUID();
+  const alias = `cim-${id}@inbound.test`;
+  const at = new Date(world.clock.peek().getTime() - 5 * 24 * HOUR).toISOString();
+  await world.storage.upsertDealHunterCimRequest({ id, created_at: at, updated_at: at, deal_key: 'old-deal',
+    submission_id: submissionId, recipient_email: BROKER_EMAIL, status: 'sent', request_state: 'provider_accepted',
+    provider_message_id: 'resend-1', first_requested_at: at, first_provider_accepted_at: at, reply_to_address: alias });
+  const received = await ingestResendReceivedEmail({ storage: world.storage, configOverride: world.config,
+    fetcher: async () => { throw new Error('offline'); },
+    event: { id: 'event-1', provider: 'resend', message_id: 'inbound-1', subject: 'Re: CIM request',
+      created_at: world.clock.peek().toISOString(),
+      metadata: { resendEmailId: 'inbound-1', fromEmail: BROKER_EMAIL, to: [alias] } } });
+  assert.equal(received.accepted, true, JSON.stringify(received));
+}
+
+/** Each way a broker's answer is recorded outside the owner's Gmail. */
+const ANSWERS_OUTSIDE_GMAIL = [
+  ['a reply to an older CIM request, received through Resend', brokerRepliesThroughResend],
+  ['an email the owner logs in the CRM', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { fromAddress: 'Jordan Lee <Jordan.Lee+crm@BrokerFirm.test>' })],
+  // The form's From is optional: without it, the email counts as from the record's broker.
+  ['an email the owner logs in the CRM without its sender', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { fromAddress: '' })],
+];
+
+/** An answer that never reaches the owner's Gmail ends every listing of that broker too. */
+function answerOutsideGmailEndsEverything(answer) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, other)).enrollment.state, 'campaign-created');
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    await answer(world, opportunityId);
+
+    // Request SIM on another listing of theirs starts nothing.
+    const third = await seedDeal(world, { opportunityId: 'opp-third', name: 'Valley Fire Protection', fitScore: 84,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, third)).notice?.code, 'broker_already_replied');
+    assert.equal(await world.campaignFor(third), undefined);
+
+    await nothingGoesOut(world, ['2030-01-08', '2030-01-09', '2030-01-10']);
+    for (const id of [opportunityId, other]) {
+      const campaign = await world.campaignFor(id);
+      assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+      assert.deepEqual(await world.scheduled(campaign), []);
+    }
+  };
+}
+
+/** A logged phone call is not an email: it holds the listing it is logged on, and no other. */
+async function loggedCallHoldsItsOwnListing(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review' });
+  await ownerRequestsSim(world, other);
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await ownerLogs(world, opportunityId, { channel: 'phone', fromAddress: BROKER_EMAIL });
+  const tuesday = await sendAt(world, pacific('2030-01-08', '08:05'));
+  assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
+  for (const day of ['2030-01-09', '2030-01-10', '2030-01-11']) await sendAt(world, pacific(day, '08:05'));
+  assert.deepEqual((await Promise.all([opportunityId, other].map((id) => world.campaignFor(id))))
+    .map(({ state }) => state), ['active-follow-up', 'active-follow-up']);
+  const names = world.mailProvider.sent.map(({ subject }) => subject);
+  assert.equal(names.filter((subject) => subject.includes('Acme Plumbing')).length, 1, JSON.stringify(names));
+  assert.equal(names.filter((subject) => subject.includes('Harbor Electric')).length, 2, JSON.stringify(names));
+}
+
 /**
  * Changing the Gmail signature after approval pauses sending until the owner approves it again:
  * the sender reads the signature from Gmail at the start of every slot.
@@ -1066,6 +1146,10 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     [`"${body}" in a new email ends every listing of that broker, and a later Request SIM is refused`,
       brokerAnswerEndsEverything({ body, inThread: false })],
   ]),
+  ...ANSWERS_OUTSIDE_GMAIL.map(([name, answer]) => [
+    `${name} ends every listing of that broker, and a later Request SIM is refused`,
+    answerOutsideGmailEndsEverything(answer)]),
+  ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],
   ['Live sending off mid-campaign stops the next follow-up; on again resumes it', liveSendingOffAndOn],
   ['a reply that arrives while Gmail is disconnected stops the campaign after reconnect, with no follow-up sent',

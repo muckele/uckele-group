@@ -91,7 +91,7 @@ export function stoppedCampaignPresentation(cimRelease) {
   }
   if (reason === 'broker_replied_elsewhere') {
     return { kind: 'Campaign stopped', title: 'This broker emailed you, so emails stopped',
-      detail: 'Once a broker writes to you, the app stops emailing them about every listing. Continue in Gmail.' };
+      detail: 'Once a broker writes to you, the app stops emailing them about every listing. Answer them yourself, in Gmail or from the CRM record.' };
   }
   if (reason === 'recipient_suppressed') {
     return { kind: 'Campaign stopped', title: 'The broker address is suppressed',
