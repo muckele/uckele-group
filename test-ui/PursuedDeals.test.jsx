@@ -84,6 +84,7 @@ const pdf = (name = 'sim.pdf') => new File(['%PDF-1.4'], name, { type: 'applicat
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('Pursued deals tab', () => {
@@ -261,6 +262,46 @@ describe('Pursued deals tab', () => {
       expect(screen.queryByRole('status')).not.toBeInTheDocument();
     }
   });
+
+  test('moving a deal to Broker replied asks first, and Cancel writes nothing', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const fetchMock = stubFetch({
+      [`GET ${LIST}`]: () => jsonResponse(page([dealRow()])),
+      'POST /api/admin/deal-hunter/pursuing/opp-1/stage': () => jsonResponse({ success: true, emailsStopped: 'broker',
+        row: dealRow({ stage: 'broker-replied', stageLabel: 'Broker replied', latestEventId: 'evt-2' }) }),
+    });
+    renderTab();
+    const select = await screen.findByRole('combobox', { name: /^Move to…/ });
+    const requests = fetchMock.mock.calls.length;
+
+    fireEvent.change(select, { target: { value: 'broker-replied' } });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledWith('Move Acme Plumbing to Broker replied? The app will never email this broker again, about any deal. Moving the deal back doesn\'t undo that.');
+    expect(fetchMock.mock.calls).toHaveLength(requests);
+    expect(select).toHaveValue('');
+    expect(select).toBeEnabled();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    confirm.mockReturnValue(true);
+    fireEvent.change(select, { target: { value: 'broker-replied' } });
+    await waitFor(() => expect(postsTo(fetchMock, '/stage')).toHaveLength(1));
+    expect(JSON.parse(postsTo(fetchMock, '/stage')[0][1].body)).toMatchObject({ stage: 'broker-replied' });
+    expect(await screen.findByRole('status')).toHaveTextContent('The app won\'t email this broker again');
+  });
+
+  test.each(['nda-sent', 'cim-received', 'financial-review', 'loi-candidate', 'passed'])(
+    'moving a deal to %s asks nothing', async (stage) => {
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      const fetchMock = stubFetch({
+        [`GET ${LIST}`]: () => jsonResponse(page([dealRow()])),
+        'POST /api/admin/deal-hunter/pursuing/opp-1/stage': () => jsonResponse({ success: true,
+          row: dealRow({ stage, latestEventId: 'evt-2' }) }),
+      });
+      renderTab();
+      fireEvent.change(await screen.findByRole('combobox', { name: /^Move to…/ }), { target: { value: stage } });
+      await waitFor(() => expect(postsTo(fetchMock, '/stage')).toHaveLength(1));
+      expect(confirm).not.toHaveBeenCalled();
+    });
 
   test('a bounce shows its band with Mark handled, which acknowledges the reply', async () => {
     const bounced = dealRow({

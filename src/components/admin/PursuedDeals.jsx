@@ -73,6 +73,8 @@ function PursuedRow({ row, readOnly, onRowChange, onReload }) {
 
   async function move(stage) {
     if (!stage || stage === row.stage) return;
+    // The broker is never emailed again after this one, so a mis-click must be caught here.
+    if (stage === 'broker-replied' && !window.confirm(`Move ${row.name} to Broker replied? The app will never email this broker again, about any deal. Moving the deal back doesn't undo that.`)) return;
     const acknowledgedReplyId = attention?.reason === 'reply' ? attention.replyId : undefined;
     const result = await runWrite(JSON.stringify(['stage', stage, row.latestEventId, acknowledgedReplyId ?? null]),
       (idempotencyKey) => moveStage({ opportunityId: row.opportunityId, stage, expectedLatestEventId: row.latestEventId,

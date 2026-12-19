@@ -421,7 +421,8 @@ and contact your engineer. Don't go on to step 6.
     saying what kind of reply came (**Not available** too), tells the app its broker wrote, so every
     campaign to them stops for good. Moving the deal to any later stage, **Passed** included, stops
     that deal's emails only. Moving the deal back restarts nothing: a stopped campaign stays stopped,
-    and a broker you said replied stays stopped.
+    and a broker you said replied stays stopped. That's why the tracker asks before it moves a deal
+    to **Broker replied**.
   - A phone call you log is not an email: it holds the listing you log it on, and no other.
   - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
     under LOI" their system sends, even one stamped as an automatic reply, or their newsletter. An
