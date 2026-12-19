@@ -32,6 +32,7 @@ import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdenti
 import { getTriageOpportunityDetail, listTriageQueue, passTriageOpportunity, recordAcquisitionOwnerCommand,
   setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
 import { ensureDealHunterSubmissionForCim } from '../../server/services/dealHunter.js';
+import { scoreChangedSinceReview } from '../../server/services/dealHunterReviewState.js';
 import { deleteDashboardSubmission, updateSubmissionWorkflow } from '../../server/services/submissions.js';
 import { createManualCommunication, ingestResendReceivedEmail } from '../../server/services/communications.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
@@ -949,8 +950,11 @@ function requestSimRefusedOnAClosedDeal({ close, reopen, says }) {
     world.clock.set(pacific('2030-01-07', '12:00'));
     const deal = await waitingDeal(world, { opportunityId: 'opp-closed', brokerEmail: 'kim@otherfirm.test' });
     await close(world, deal);
+    await rescored(world, deal);
     const { ok, status, code, error } = await ownerPresses(world, deal, 'pursue');
     assert.deepEqual({ ok, status, code }, { ok: false, status: 409, code: 'deal_closed' });
+    // Nor does the refused press approve the new score.
+    assert.equal(scoreChangedSinceReview(await world.storage.getDealHunterOpportunityScore(deal)), true);
     assert.equal(error, says);
     // The re-check after a Sheet sync doesn't start it either, and it stays ready for later.
     assert.deepEqual(await reevaluateWaitingPursuitEnrollments({ storage: world.storage, now: world.clock.peek() }),
@@ -1716,6 +1720,11 @@ async function firstRequestSimStartsOnlyWhatWasSeen(t, createBackend) {
   await rescoredAs(world, older, 'newer-older');
   assert.equal((await ownerPresses(world, older, 'pursue', { scoreFingerprint: undefined })).enrollment.state,
     'campaign-created');
+  // On a deal that still waits, such a page approves nothing new.
+  const { reviewed_semantic_digest: reviewed } = await world.storage.getDealHunterOpportunityScore(waiting);
+  await ownerPresses(world, waiting, 'pursue', { scoreFingerprint: undefined });
+  assert.equal((await world.storage.getDealHunterOpportunityScore(waiting)).reviewed_semantic_digest, reviewed);
+  assert.equal(await world.campaignFor(waiting), undefined);
   for (const [action, sent] of [['watch', {}], ['pass', { reason: 'not-a-fit' }]]) {
     const result = await ownerPresses(world, waiting, action, { ...sent, scoreFingerprint: 'fp-old' });
     assert.equal(result.ok, true, JSON.stringify(result));

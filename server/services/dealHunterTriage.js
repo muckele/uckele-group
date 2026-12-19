@@ -52,7 +52,7 @@ import {
   brokerAnswered,
   readBrokerContact,
 } from './pursueBrokerContact.js';
-import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
+import { closedSincePursue, orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
 import { getPursueCimReleaseReport, readCampaignHolds } from './pursueCimRelease.js';
 import { readCentralPause } from './pursueEmailSending.js';
 import { ownerClosedDeal, STAGE_LABELS } from './pursuitTracker.js';
@@ -1376,9 +1376,11 @@ export async function recordAcquisitionOwnerCommand({
   let enrollment = result.enrollment;
   const waiting = action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state);
   // A deal whose campaign never started and that was re-scored since: the store records no second
-  // decision, and nothing starts on the old review. This click approves the score it was shown.
+  // decision, and nothing starts on the old review. This click approves the score it was shown, unless
+  // the owner closed the deal: the click is refused below, and approves nothing.
   if (waiting && !automatic && !result.applied && !result.replay && scoreFingerprint !== undefined
-    && scoreChangedSinceReview(await storage.getDealHunterOpportunityScore(opportunityId))) {
+    && scoreChangedSinceReview(await storage.getDealHunterOpportunityScore(opportunityId))
+    && !await closedSincePursue(storage, opportunityId, await linkedSubmission(storage, opportunityId))) {
     const approval = await setTriageOperatorDecision({ opportunityId, markReviewed: true,
       expectedScoreFingerprint: scoreFingerprint, expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
     if (!approval.ok) return approval;
@@ -1435,6 +1437,12 @@ async function campaignEndedMeanwhile(storage, opportunityId) {
   if (brokerAnswered(await readBrokerContact(storage, recipientAuthority.address))) return { brokerReplied: true };
   const [pursuit] = await storage.listPursuitBundles({ opportunityIds: [opportunityId] });
   return { brokerReplied: false, closed: pursuit ? ownerClosedDeal(pursuit) : null };
+}
+
+/** The CRM record a deal is linked to, or null. */
+async function linkedSubmission(storage, opportunityId) {
+  const { primary_submission_id: id } = await storage.getCurrentDealHunterOpportunity(opportunityId) ?? {};
+  return id ? storage.getSubmission(id) : null;
 }
 
 /** Whether Pursue email goes out at all: Live sending is on and outreach isn't paused, both in Operations. */
