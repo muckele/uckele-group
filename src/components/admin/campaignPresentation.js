@@ -5,28 +5,33 @@ function label(value) {
   return String(value || '').replace(/[-_]/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
-/** True when every run skips the running campaign, or when that couldn't be read (the report's `hold`). */
-export function campaignOnHold(cimRelease) {
-  return Boolean(cimRelease?.hold?.length);
+/**
+ * True when every run skips the running campaign, or when that couldn't be read: the `hold` the
+ * server puts on the release report and on a row's campaign summary alike.
+ */
+export function campaignOnHold(held) {
+  return Boolean(held?.hold?.length);
 }
 
 /** What a campaign on hold shows instead of its state; '' for any other campaign. */
-export function campaignHoldLabel(cimRelease) {
-  if (!campaignOnHold(cimRelease)) return '';
-  return cimRelease.hold.includes('unreadable') ? 'Not Checked' : 'On Hold';
+export function campaignHoldLabel(held) {
+  if (!campaignOnHold(held)) return '';
+  return held.hold.includes('unreadable') ? 'Not Checked' : 'On Hold';
 }
 
 /**
- * The campaign the listing shows: the release report when it has loaded (it carries the
- * expiry projection and any hold), else the summary the queue row or detail carried.
+ * The campaign the listing shows, with any `hold`: the release report when it has loaded (it
+ * carries the expiry projection), else the summary the queue row or detail carried.
  */
 export function listingCampaign({ cimRelease = null, opportunity = null } = {}) {
-  if (cimRelease?.campaign) {
-    return { state: cimRelease.status?.code === 'expired' ? 'expired'
-      : campaignHoldLabel(cimRelease).toLowerCase().replace(' ', '-') || cimRelease.campaign.state,
-      reasonCode: cimRelease.campaign.reasonCode || '' };
-  }
-  return opportunity?.campaign || null;
+  const reported = cimRelease?.campaign;
+  const campaign = reported
+    ? { state: cimRelease.status?.code === 'expired' ? 'expired' : reported.state,
+      reasonCode: reported.reasonCode || '', hold: cimRelease.hold ?? [] }
+    : opportunity?.campaign;
+  if (!campaign) return null;
+  return campaignOnHold(campaign) && campaign.state !== 'expired'
+    ? { ...campaign, state: campaignHoldLabel(campaign).toLowerCase().replace(' ', '-') } : campaign;
 }
 
 export function campaignWorkflowLabel(campaign) {

@@ -29,7 +29,8 @@ import { Readable } from 'node:stream';
 import { getSourceHealth, updateAcquisitionCommandCenterRecord } from '../../server/services/acquisitionCommandCenter.js';
 import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../../server/services/autoPursue.js';
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
-import { passTriageOpportunity, recordAcquisitionOwnerCommand, setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
+import { getTriageOpportunityDetail, listTriageQueue, passTriageOpportunity, recordAcquisitionOwnerCommand,
+  setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
 import { deleteDashboardSubmission, updateSubmissionWorkflow } from '../../server/services/submissions.js';
 import { createManualCommunication, ingestResendReceivedEmail } from '../../server/services/communications.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
@@ -1370,12 +1371,20 @@ export async function ownerDecides(world, opportunityId, decision) {
   assert.equal(result.ok, true, JSON.stringify(result));
 }
 
-/** What the listing's card says holds its campaign, and what the Pursued deals tracker says. */
+/** What holds the campaign, as the listing's card, the Pursued deals tracker and the list row all say it. */
 export async function shownHold(world, opportunityId) {
   const now = world.clock.peek();
   const { hold } = await getPursueCimReleaseReport({ storage: world.storage, opportunityId, now });
   const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin', now });
   assert.equal(rows.find((row) => row.opportunityId === opportunityId).release.onHold, hold.length > 0);
+  for (const list of [{ view: 'all' }, { view: 'inbox', area: 'all-active' }]) {
+    const { rows: listed } = await listTriageQueue({ ...list, pageSize: 100, storage: world.storage });
+    // A deal that was passed or scores too low leaves the lists.
+    const row = listed.find((item) => item.opportunityId === opportunityId);
+    if (row) assert.deepEqual(row.campaign.hold ?? [], hold, `the row in ${list.view}`);
+  }
+  const { opportunity } = await getTriageOpportunityDetail({ storage: world.storage, opportunityId });
+  if (opportunity) assert.deepEqual(opportunity.campaign.hold ?? [], hold, 'the deal before its report loads');
   return hold;
 }
 

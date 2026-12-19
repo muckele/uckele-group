@@ -1113,16 +1113,18 @@ describe('Acquisition Inbox queue', () => {
     expect(screen.getByRole('button', { name: 'Request SIM Fresh Plumbing' })).toBeVisible();
   });
 
-  test('a running campaign on hold because the listing changed offers Request SIM again', async () => {
+  test.each([
+    [undefined, 'CIM: Campaign Active Follow Up'],
+    [['listing-changed'], 'CIM: Campaign On Hold'],
+    [['unreadable'], 'CIM: Campaign Not Checked'],
+  ])('a row whose campaign has hold %j says what the deal\'s card says', async (hold, label) => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ rows: [
-      queueRow({ reviewed: true, changedSinceReview: true, campaign: { state: 'active-follow-up', reasonCode: '' } }),
-      queueRow({ opportunityId: 'opp-2', name: 'Fresh Plumbing', reviewed: true, changedSinceReview: true,
-        campaign: { state: 'stopped', reasonCode: 'campaign_stopped' } }),
-    ], total: 2 }))));
+      queueRow({ reviewed: true, changedSinceReview: true, campaign: { state: 'active-follow-up', reasonCode: '', ...(hold ? { hold } : {}) } }),
+    ] }))));
 
     renderInbox();
-    expect(await screen.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Request SIM Fresh Plumbing' })).toBeNull();
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toBeNull();
   });
 
   test('an action response updates an inbox row\'s campaign without dropping its other fields', async () => {

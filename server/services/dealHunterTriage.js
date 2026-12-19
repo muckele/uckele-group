@@ -11,7 +11,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../utils/security.js';
-import { campaignFinished, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
+import { campaignFinished, campaignRunning, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
 import { freshInboxAreaIds } from './dealHunterFreshInboxPolicy.js';
 import { DEAL_CRITERIA_PROFILE_VERSION } from './dealCriteriaProfile.js';
@@ -50,6 +50,7 @@ import {
   BROKER_ALREADY_REPLIED_MESSAGE,
 } from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
+import { readCampaignHolds } from './pursueCimRelease.js';
 import { STAGE_LABELS } from './pursuitTracker.js';
 
 export const triageViews = Object.freeze([
@@ -353,6 +354,15 @@ export function publicTriageRow(row = {}, { includeOperatorNote = false } = {}) 
   };
 }
 
+/** Rows whose running campaigns carry their `hold`, so a list says what the deal's card says. */
+async function withCampaignHolds(storage, rows) {
+  const opportunityIds = rows.filter((row) => campaignRunning(row.campaign)).map((row) => row.opportunityId);
+  if (opportunityIds.length === 0) return rows;
+  const holds = await readCampaignHolds({ storage, opportunityIds });
+  return rows.map((row) => (holds.get(row.opportunityId)?.length
+    ? { ...row, campaign: { ...row.campaign, hold: holds.get(row.opportunityId) } } : row));
+}
+
 function decodeFreshInboxCursor(value) {
   if (!value) return null;
   if (typeof value !== 'string' || value.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(value)) {
@@ -403,12 +413,13 @@ export async function listTriageQueue({
     try {
       const result = await storage.listDealHunterFreshInbox({ area, cursor: decoded,
         limit: pageSize, search, confidence, priority, state, sort });
+      const uniqueRows = await withCampaignHolds(storage, [...new Map(result.areas
+        .flatMap((item) => item.rows.map(publicTriageRow)).map((row) => [row.opportunityId, row])).values()]);
+      const campaigns = new Map(uniqueRows.map((row) => [row.opportunityId, row.campaign]));
       const areas = result.areas.map((item) => ({ ...item,
-        rows: item.rows.map(publicTriageRow),
+        rows: item.rows.map(publicTriageRow).map((row) => ({ ...row, campaign: campaigns.get(row.opportunityId) })),
         nextCursor: item.nextCursor
           ? Buffer.from(JSON.stringify(item.nextCursor)).toString('base64url') : null }));
-      const uniqueRows = [...new Map(areas.flatMap((item) => item.rows)
-        .map((row) => [row.opportunityId, row])).values()];
       const sourceHealth = await getCachedSourceHealth(storage,
         { persistSnapshot: false, refresh: false });
       const dailyDigest = await buildTriageDailyDigest({ storage, sourceHealth,
@@ -441,7 +452,7 @@ export async function listTriageQueue({
     view: normalizedView,
     sort: normalizedSort,
     direction: normalizedDirection,
-    rows: (result.rows || []).map(publicTriageRow),
+    rows: await withCampaignHolds(storage, (result.rows || []).map(publicTriageRow)),
     total: result.total,
     page: result.page,
     pageSize: result.pageSize,
@@ -977,8 +988,9 @@ export async function getTriageOpportunityDetail({
     annualProfitEvidence,
   });
   // The latest campaign, so the drawer knows before the release report loads that Request SIM
-  // has nothing to start.
-  opportunity.campaign = campaignSummaryFromRow(pursueCimDiscovery?.campaign, projectedAt);
+  // has nothing to start, and whether the campaign is on hold.
+  [{ campaign: opportunity.campaign }] = await withCampaignHolds(storage, [{ opportunityId: opportunity.opportunityId,
+    campaign: campaignSummaryFromRow(pursueCimDiscovery?.campaign, projectedAt) }]);
   const financialProperties = { annual_profit: 'annualProfit', annual_revenue: 'annualRevenue', asking_price: 'askingPrice' };
   const correctedFinancialFields = [];
   for (const field of financialFactFields) {
@@ -1394,7 +1406,9 @@ function closedDealMessage({ id, stage }) {
 async function latestCampaignSummary(storage, opportunityId) {
   if (typeof storage.readPursueCimProjection !== 'function') return undefined;
   try {
-    return campaignSummaryFromRow((await storage.readPursueCimProjection({ opportunityId }))?.campaign);
+    const campaign = campaignSummaryFromRow((await storage.readPursueCimProjection({ opportunityId }))?.campaign);
+    const [row] = await withCampaignHolds(storage, [{ opportunityId, campaign }]);
+    return row.campaign;
   } catch {
     return undefined;
   }

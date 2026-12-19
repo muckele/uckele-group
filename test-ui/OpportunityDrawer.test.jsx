@@ -415,14 +415,15 @@ describe('Opportunity drawer', () => {
     expect(screen.getByRole('button', { name: 'Watch Evergreen Fire Protection' })).toBeVisible();
   });
 
-  test('offers Request SIM again while a running campaign is on hold because the listing changed', () => {
+  test('says once why a campaign is on hold, also when the score changed since the review', () => {
     const base = detailFixture();
-    render(<OpportunityDrawer cimRelease={cimReleaseFixture()} detail={{ ...base,
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({ hold: ['listing-changed'] })} detail={{ ...base,
       opportunity: { ...base.opportunity, reviewed: true, changedSinceReview: true } }}
       onAction={vi.fn()} onCimReleaseStop={vi.fn()} onClose={vi.fn()} />);
 
-    expect(screen.getByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toBeVisible();
-    expect(screen.getByText('Emails are on hold: this listing changed since you approved it. Click Request SIM to go on.')).toBeVisible();
+    expect(screen.getAllByText(/on hold|changed after|changed since/i).map((node) => node.textContent)
+      .filter((text) => /changed (?:after|since)/.test(text))).toEqual(['The listing changed after this campaign started']);
+    expect(screen.queryByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toBeNull();
   });
 
   test('hides Request SIM from the detail summary while the release report is still loading', () => {

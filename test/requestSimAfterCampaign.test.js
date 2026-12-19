@@ -41,7 +41,8 @@ test('Request SIM while a campaign runs starts nothing and says so', async (t) =
   const result = await ownerCommand(storage, opportunityId, 'pursue');
   assert.equal(result.ok, true, result.error);
   assert.equal(result.notice?.code, 'campaign_running');
-  assert.deepEqual(result.opportunity.campaign, { state: 'initial-pending', reasonCode: 'awaiting-window' });
+  // This fixture has no source evidence, so its campaign is on hold, and the row says so.
+  assert.deepEqual(result.opportunity.campaign, { state: 'initial-pending', reasonCode: 'awaiting-window', hold: ['other'] });
   assert.equal(campaignCount(db), 1);
 });
 

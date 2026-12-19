@@ -1,6 +1,7 @@
 // The latest Pursue campaign generation for a listing, as queue rows, the detail view and
 // owner-command responses show it. Any campaign, running or finished, means Request SIM has
-// nothing to start, so the client hides it whenever this summary is present.
+// nothing to start, so the client hides it whenever this summary is present. A running campaign
+// that every run skips also carries its `hold` (readCampaignHolds in pursueCimRelease.js).
 
 export const TERMINAL_CAMPAIGN_STATES = Object.freeze(new Set([
   'responded', 'materials-received', 'stopped', 'expired',
@@ -42,4 +43,9 @@ export function campaignSummaryFromRow(campaign, now = new Date()) {
 
 export function campaignFinished(summary) {
   return Boolean(summary && TERMINAL_CAMPAIGN_STATES.has(summary.state));
+}
+
+/** True while the campaign's next email may still be ahead, so that something can hold it. */
+export function campaignRunning(summary) {
+  return ['initial-pending', 'active-follow-up'].includes(summary?.state);
 }
