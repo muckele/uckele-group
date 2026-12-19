@@ -431,7 +431,10 @@ and contact your engineer. Don't go on to step 6.
     and always before the next email). Set it to NDA sent or any later stage, Passed included, and that
     deal's emails stop. Your latest word wins: move the deal back to **SIM requested** in the tracker
     before that check and they go on. A stage that was already on the record when you pressed
-    **Request SIM** stops nothing, although the tracker still shows it.
+    **Request SIM** stops nothing, although the tracker still shows it. But saving any other change
+    under **Diligence & Decisioning** (decision, checklist, financing, questions or memo) gives the
+    old stage there today's date. The app then reads that stage as your latest word, and the deal's
+    emails stop for good.
   - A request can still be waiting (for example, while the CRM records can't be read in full) when you
     move its deal past **SIM requested**. It then starts nothing, and pressing **Request SIM** again
     says which stage the deal is in. Move it back to **SIM requested** in the tracker first; if the
