@@ -118,6 +118,30 @@ export function sentencesOf(text) {
   return sentences;
 }
 
+const plainAfterNo = new Set(`known reported disclosed pending outstanding identified existing exist exists currently presently
+  whatsoever at to that of in on with over under above the any ever aware applicable single one major significant material
+  such customer customers client clients account accounts issue issues concern concerns problem problems lawsuit lawsuits
+  litigation claim claims lien liens debt debts and or nor`.split(/\s+/));
+const takesBack = new Set(`until unless except excluding besides aside apart but however although though yet only see open
+  comment unresolved resolved nda request`.split(/\s+/));
+
+/**
+ * True when the "no" or "none" at words[at] is not the whole answer: "no comment", "none disclosed
+ * until NDA", "N/A for 2022, present in 2024".
+ */
+export function answerLeftOpen(words, at) {
+  const last = words[at].word === 'n' && words[at + 1]?.word === 'a' ? at + 1 : at;
+  const rest = words.slice(last + 1);
+  if (rest.length === 0) return false;
+  if (!words[last].breakAfter) {
+    // "Lawsuits: none Liens: none" on one line.
+    if (rest.slice(0, 3).some((item) => item.colonAfter)) return false;
+    if (!plainAfterNo.has(rest[0].word)) return true;
+  }
+  return rest.some((item, index) => takesBack.has(item.word)
+    || (/^(?:19|20)\d{2}$/.test(item.word) && /^(?:in|for|since|before|after|through)$/.test(rest[index - 1]?.word || '')));
+}
+
 const notWords = new Set([
   'not', 'never', 'neither', 'unaware', 'cannot', "isn't", "aren't", "wasn't", "weren't", "doesn't", "don't",
   "didn't", "hasn't", "haven't", "hadn't", "won't", "can't", "wouldn't",

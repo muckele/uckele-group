@@ -580,3 +580,21 @@ test('helping clients avoid lawsuits, and a fall that was followed by growth, ar
     for (const text of texts) assert.equal(answer(findRedFlags(text)), expected, `${text} ${JSON.stringify(findRedFlags(text))}`);
   }
 });
+
+test('an answer that is left open or taken back is not a "no"', () => {
+  const profile = { customerConcentrationRiskKeywords: ['customer concentration'] };
+  const open = ['no comment', 'none disclosed until NDA', 'N/A for 2022, present in 2024', '0 resolved, 2 open', 'none, but see notes',
+    'no information', 'none in 2024'];
+  const plain = ['none', 'no', 'N/A', 'none, largest client under 5%', 'none known', 'none at present', 'none that the seller is aware of',
+    'no single customer over 5%', 'none (seller confirms)', 'not aware of any', 'none Liens: none'];
+  for (const value of open) {
+    assert.equal(answer(findRedFlags(`Pending litigation: ${value}.`)), 'unclear', value);
+    assert.notEqual(matchDealNarrative(`Customer concentration: ${value}.`, profile).matches.concentrationRisk.length, 0, value);
+  }
+  for (const value of plain) {
+    assert.equal(answer(findRedFlags(`Pending litigation: ${value}.`)), 'none', value);
+    assert.deepEqual(matchDealNarrative(`Customer concentration: ${value}.`, profile).matches.concentrationRisk, [], value);
+  }
+  assert.equal(answer(findRedFlags('Any pending litigation? No comment.')), 'unclear');
+  assert.equal(answer(findRedFlags('Any pending litigation? No.')), 'none');
+});

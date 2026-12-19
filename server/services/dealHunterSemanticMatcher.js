@@ -12,7 +12,7 @@
 // and no I/O.
 
 import { findRedFlags } from './dealHunterRedFlags.js';
-import { denialOf, normalizeListingText, sentencesOf } from './listingSentences.js';
+import { answerLeftOpen, denialOf, normalizeListingText, sentencesOf } from './listingSentences.js';
 
 // v2 adds the red flags in dealHunterRedFlags.js, and a comma ends a denied risk: "no debt, one
 // customer is half of revenue" is a risk.
@@ -177,11 +177,12 @@ function denialReaches(text, { start, end }) {
 }
 
 function answeredNo(text, { end }) {
-  const after = text.slice(end, end + 80);
-  // "Customer concentration: none, largest client under 5%." A dash answers only when the answer
-  // ends the line: "top customer - no written contract" is not an answer.
-  return /^[^\S\n]*(?:\([^()\n]{0,40}\))?[^\S\n]*[:=][^\S\n]*(?:none|no|n\/a|nil|0|zero|not aware of any|unaware of any|not applicable)(?![a-z0-9])/.test(after)
-    || /^[^\S\n]+-[^\S\n]*(?:none|no|n\/a|nil|0|zero)(?:[^\S\n]+(?:known|reported|disclosed|to [a-z' ]{0,24}knowledge|that [a-z' ]{0,30}(?:know of|aware of)))?[^\S\n]*(?:[.;]|\n|$)/.test(after);
+  const after = text.slice(end, end + 160);
+  // "Customer concentration: none, largest client under 5%."
+  const label = /^[^\S\n]*(?:\([^()\n]{0,40}\))?[^\S\n]*[:=][^\S\n]*(?=(?:none|no|n\/a|nil|0|zero|not aware of any|unaware of any|not applicable)(?![a-z0-9]))/.exec(after);
+  if (label) return !answerLeftOpen(sentencesOf(after.slice(label[0].length))[0], 0);
+  // A dash answers only when the answer ends the line: "top customer - no written contract" is not one.
+  return /^[^\S\n]+-[^\S\n]*(?:none|no|n\/a|nil|0|zero)(?:[^\S\n]+(?:known|reported|disclosed|to [a-z' ]{0,24}knowledge|that [a-z' ]{0,30}(?:know of|aware of)))?[^\S\n]*(?:[.;]|\n|$)/.test(after);
 }
 
 // Reasons are checked most-specific first, so the recorded explanation is the

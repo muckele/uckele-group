@@ -9,7 +9,7 @@
 // for the owner costs a minute, a hidden good deal or a missed problem costs more.
 
 import {
-  denialOf, deniesListBelow, isNegator, namesOnlyProblems, normalizeListingText, sentencesOf,
+  answerLeftOpen, denialOf, deniesListBelow, isNegator, namesOnlyProblems, normalizeListingText, sentencesOf,
 } from './listingSentences.js';
 
 const set = (words) => new Set(words.split(/\s+/).filter(Boolean));
@@ -883,6 +883,8 @@ export function findRedFlags(fullText) {
       // "Litigation: none, other than a small claims matter": the exception follows the answer.
       const answered = answer === 'no' ? words.findIndex((item, at) => at > to && (words[at - 1].colonAfter || words[at - 1].dashAfter)) : -1;
       if (denial === 'denied' && (exceptionAfter(words, to) || (answered !== -1 && exceptionAfter(words, answered)))) denial = 'unclear';
+      // "Litigation: no comment" is not a no.
+      if (answer === 'no' && (answered !== -1 ? answerLeftOpen(words, answered) : questionAnswer && answerLeftOpen(answerSentence, 0))) denial = 'unclear';
       report(words, from, to, trouble.blocking || answer === 'yes', denial);
     }
   }
