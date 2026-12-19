@@ -3,7 +3,7 @@ import {
   acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, namesUpkeepOrWaste, otherUsStateIn,
   targetIndustryIsUnclear, targetIndustryTerms,
 } from './acquisitionCriteria.js';
-import { asJudged, limitCellLabels, saysUnderFiveYears, youngerThanMinimumYears } from './listingLimitCells.js';
+import { asJudged, limitCellLabels, saysFiveYears, saysUnderFiveYears, youngerThanMinimumYears } from './listingLimitCells.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
 
 export { stateNameCodes, targetStatesIn };
@@ -98,7 +98,7 @@ function evaluateAge(deal, profile) {
       ...(pass && flaggedYoung ? { ownerDecides: true, note: 'Years in business and the 5+ years answer disagree' } : {}) };
   }
   // Some sources only answer "5+ years?" yes or no.
-  if (/^(yes|true|y|1)$/i.test(flag)) return { id: 'age', outcome: 'pass', observed: null, limit };
+  if (saysFiveYears(flag)) return { id: 'age', outcome: 'pass', observed: null, limit };
   return { id: 'age', outcome: flaggedYoung ? 'fail' : 'unknown', observed: null, limit };
 }
 

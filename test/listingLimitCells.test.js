@@ -144,6 +144,20 @@ test('a "5+ years" answer that gives fewer years is a "no"', () => {
   }
 });
 
+test('a yes to five years counts with what stands beside it, when no age is given', () => {
+  const answered = (answer) => imported({ '5+ Years In Business': answer, 'Years Established': '' });
+  const strength = (answer) => scoreOpportunity(read({ '5+ Years In Business': answer, 'Years Established': '' })).strengths
+    .includes('Source marks this as 5+ years in business.');
+  for (const answer of ['Yes', 'y', 'TRUE', '1', 'Yes - 21 years', 'Yes (2004)', 'Yes, since 2004', 'Yes (3 locations)', '5+', '5+ years']) {
+    assert.deepEqual([answered(answer).group, strength(answer)], ['auto', true], answer);
+  }
+  // "Yes" beside fewer years, and anything that is not an answer, is still asked for.
+  for (const answer of ['Yes - 3 years', `Yes (${lastYear})`, 'Yes, under 5', 'Unknown', 'N/A', '1 location', '']) {
+    assert.deepEqual([answered(answer).group, strength(answer)], ['needs-info', false], answer);
+  }
+  assert.deepEqual(answered('No').failed, ['age']);
+});
+
 test('a paragraph in a limit cell goes to the owner, whatever follows its first words', () => {
   const result = imported({ 'Asking Price': `$1,600,000${' (asking price)'.repeat(40)} for a 50% stake` });
   assert.deepEqual([result.group, result.notes], ['review', ['Asking price is not one clear amount']]);

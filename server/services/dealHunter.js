@@ -70,7 +70,7 @@ import { reconcileVerifiedCompleteGoogleSheetSourceSnapshot } from './dealHunter
 import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
-import { asJudged, isNoAnswer, readLimitCells, saysUnderFiveYears, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
+import { asJudged, isNoAnswer, isYes, readLimitCells, saysFiveYears, saysUnderFiveYears, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
 import { joinQuestions, mergedLimits } from './dealCriteriaProfile.js';
 import {
   buildManualFollowUpCommunicationId,
@@ -1001,12 +1001,6 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   };
 }
 
-// "Yes", and also "Yes - resale" or "Y (resale)".
-function isYes(value = '') {
-  // "Yes - resale" and "1" are yes; "1 location" is not.
-  return /^(?:(?:yes|true|y)\b|1$)/i.test(normalizeText(value, 40));
-}
-
 function buildQuestions(deal, matches, concerns) {
   const questions = [];
 
@@ -1309,7 +1303,7 @@ export function scoreDeal(deal, ledger = null) {
         value: yearsEstablished === youngerThanMinimumYears ? 'Under 5' : yearsEstablished });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
     }
-  } else if (isYes(fiveYearsFlag)) {
+  } else if (saysFiveYears(fiveYearsFlag)) {
     score += 5;
     record?.adjust('age.flagged', 5, { field: 'fiveYearsFlag', value: fiveYearsFlag });
     strengths.push('Source marks this as 5+ years in business.');

@@ -188,10 +188,19 @@ function yearsQuestion(cell, age) {
 /** "No", also with the reason behind it: "No (3 yrs)", "Not yet". "N/A" and "No info" are not answers. */
 export const isNoAnswer = (value) => /^\s*(?:(?:no|false|n|0)\s*(?:$|[(,;.:–—-]|\d)|not yet\b)/i.test(String(value ?? ''));
 
+/** "Yes", and also "Yes - resale", "Y (resale)" and "1". "1 location" is not a yes. */
+export const isYes = (value) => /^\s*(?:(?:yes|true|y)\b|1\s*$)/i.test(String(value ?? ''));
+
 /** A "5+ years in business?" answer that means no: also "<5", "2 years" and "Opened 2024". A bare "1" is a yes. */
 export function saysUnderFiveYears(value) {
   const text = String(value ?? '').trim();
   return isNoAnswer(text) || (Number(text) !== 1 && plainlyYoung(text, yearsUpperBound(text)?.young ? youngerThanMinimumYears : 0));
+}
+
+/** One that means yes: also "Yes - 21 years", "Yes (2004)" and "5+". "Yes - 3 years" is neither. */
+export function saysFiveYears(value) {
+  const text = String(value ?? '').trim();
+  return (isYes(text) || /^5 ?\+/.test(text)) && !saysUnderFiveYears(text.replace(/^(?:yes|true|y)\b[\s(,:;–—-]*/i, ''));
 }
 
 /**
