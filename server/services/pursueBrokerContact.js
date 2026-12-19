@@ -4,12 +4,15 @@
 //   - once a broker has emailed the owner, nothing automated is sent to that address again.
 // Both are read from durable records at the moment they matter (storage.listPursueBrokerContacts),
 // so a restart, a replay or an email sent from another listing never gets past them.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 
 // The sender's skip code for an email that waits for another day.
 export const BROKER_DAILY_LIMIT = 'recipient_daily_limit';
+export const BROKER_SEND_DAY_JOB_NAME = 'pursue-cim-sender-broker-day';
+// The job table's wait before a released claim may be taken again: a broker's day skips it.
+const JOB_RETRY_DELAY_MS = 30 * 60 * 1000;
 // Nothing automated goes to a broker who has emailed the owner: the sender's skip code, and the
 // reason a new listing's enrollment is refused.
 export const BROKER_ALREADY_REPLIED = 'broker_already_replied';
@@ -63,6 +66,27 @@ export async function readBrokerSendHold({ storage, address, at, timezone } = {}
   if (brokerAnswered(contact)) return BROKER_ALREADY_REPLIED;
   // Without a timezone the day is unknown, so the email waits.
   return !timezone || emailedOnDateOf(contact, at, timezone) ? BROKER_DAILY_LIMIT : null;
+}
+
+/**
+ * Claims the broker's email of `at`'s local date while one run makes its last check and records
+ * the send (the final gate), so two runs at the same time never both email them: reading the
+ * day's sends cannot see an email another run is about to record. Returns null when another run
+ * holds the claim, else a function that gives it back. Give it back once the send is recorded or
+ * refused: from then on the records decide. It is one scheduled_job_runs row per broker and date,
+ * and it is never taken over: if a run dies holding it, the broker gets nothing more that day.
+ */
+export async function claimBrokerSendDay({ storage, address, at, timezone, actor } = {}) {
+  const broker = createHash('sha256').update(normalizeBrokerAddress(address)).digest('hex');
+  const jobKey = `${BROKER_SEND_DAY_JOB_NAME}:${broker}:${localDate(at, timezone)}`;
+  const claimToken = randomUUID();
+  const claim = await storage.claimScheduledJob({ jobKey, jobName: BROKER_SEND_DAY_JOB_NAME,
+    triggeredBy: actor, claimToken, nowIso: at.toISOString(),
+    retryDueAt: new Date(at.getTime() + JOB_RETRY_DELAY_MS).toISOString() });
+  if (!(claim.applied ?? claim.claimed)) return null;
+  // 'failed' is the one state a job row can be claimed again from.
+  return (now) => storage.transitionScheduledJob({ jobKey, claimToken, expectedStatuses: ['pending'],
+    status: 'failed', lastError: 'claim_released', nowIso: now.toISOString() });
 }
 
 /**

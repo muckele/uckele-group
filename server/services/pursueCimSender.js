@@ -17,8 +17,9 @@
 //      30 minutes (otherwise each is held with reply_poller_off or reply_poller_stale).
 // One broker address gets at most one email per local calendar day, initials and follow-ups
 // together, across every listing (pursueBrokerContact.js). The one due first goes; the others are
-// skipped with recipient_daily_limit, stay scheduled, and go out on a later day. A broker who has
-// emailed the owner gets nothing at all (broker_already_replied).
+// skipped with recipient_daily_limit, stay scheduled, and go out on a later day. The broker's day
+// is claimed right before the last check, so runs that overlap never email one broker twice. A
+// broker who has emailed the owner gets nothing at all (broker_already_replied).
 // Sends go one at a time: prepare, check the prepared email's wording is still the current
 // wording, ask Gmail about this broker's new mail once more and read their records again (a
 // failed check holds only this broker: broker_mail_unchecked), issue the one-time authorization
@@ -34,7 +35,12 @@ import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { ownerBusinessDate } from './dealHunterFreshInboxPolicy.js';
 import { createGmailCimProvider } from './gmailCimProvider.js';
 import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
-import { BROKER_ADDRESS_UNSEARCHABLE, readBrokerSendHold } from './pursueBrokerContact.js';
+import {
+  BROKER_ADDRESS_UNSEARCHABLE,
+  BROKER_DAILY_LIMIT,
+  claimBrokerSendDay,
+  readBrokerSendHold,
+} from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
 import { authorizePreparedCimTransmission } from './pursueCimFinalGate.js';
 import { buildPursueFollowUpPayload, loadPursueFollowUpAuthority } from './pursueCimFollowUpHooks.js';
@@ -674,17 +680,33 @@ export async function runPursueCimSender({ storage, mailProvider, now, clock, co
     // its claim lapses.
     if (await brokerHeld(broker)) return null;
     if (!(await brokerMailCheckedFor(broker.address))) return null;
-    if (await brokerHeld(broker)) return null;
-    const { authorization, reason } = await issueAuthorization({ transmission, capability,
-      writerPath, activation, recipientFingerprint });
-    if (!authorization) {
-      skip(reason);
-      return reason === 'capability_inactive' ? stop('not_ready') : null;
+    const releaseDay = await claimBrokerSendDay({ storage, ...broker, at: instant(), actor });
+    if (!releaseDay) {
+      skip(BROKER_DAILY_LIMIT);
+      return null;
     }
-    const gate = await authorizePreparedCimTransmission({ storage,
-      transmissionId: transmission.id, authorizationId: authorization.id, writerPath,
-      providerProfile, actor, now: instant().toISOString(), loadMemberAuthority,
-      readCurrentAuthority, readProviderReadiness, configOverride: resolvedConfig });
+    let authorization;
+    let gate;
+    try {
+      if (await brokerHeld(broker)) return null;
+      const issued = await issueAuthorization({ transmission, capability, writerPath, activation,
+        recipientFingerprint });
+      if (!issued.authorization) {
+        skip(issued.reason);
+        return issued.reason === 'capability_inactive' ? stop('not_ready') : null;
+      }
+      authorization = issued.authorization;
+      gate = await authorizePreparedCimTransmission({ storage,
+        transmissionId: transmission.id, authorizationId: authorization.id, writerPath,
+        providerProfile, actor, now: instant().toISOString(), loadMemberAuthority,
+        readCurrentAuthority, readProviderReadiness, configOverride: resolvedConfig });
+    } finally {
+      // When it is unknown whether the gate recorded the send, the claim stays: nothing more to
+      // this broker today. The same when giving it back fails.
+      if (gate?.blockedReason !== 'authorization_outcome_unknown') {
+        await releaseDay(instant()).catch(() => {});
+      }
+    }
     if (!gate.authorized) {
       skip(gate.blockedReason || 'final_gate_refused');
       return RUN_STOPPING_GATE_REFUSALS.has(gate.blockedReason) ? stop('not_ready') : null;

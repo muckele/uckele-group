@@ -228,6 +228,84 @@ test('a definitive failure never reached the broker, so it does not use up the d
   assert.deepEqual([monday.failed, monday.sentInitial], [1, 1], JSON.stringify(monday));
 });
 
+/** `storage` with some methods replaced; each replacement gets the real method and its arguments. */
+const withStorage = (fixture, replaced) => new Proxy(fixture.storage, { get(target, name) {
+  const value = target[name];
+  if (typeof value !== 'function') return value;
+  return Object.hasOwn(replaced, name)
+    ? (...args) => replaced[name](value.bind(target), ...args) : value.bind(target);
+} });
+
+test('two runs at the same time send one broker one email, not one each', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [toBroker('a'), toBroker('b')] });
+  const runs = await Promise.all([fixture.run(), fixture.run()]);
+  assert.equal(fixture.mailProvider.attempts.length, 1, JSON.stringify(runs));
+  assert.equal(runs[0].sentInitial + runs[1].sentInitial, 1, JSON.stringify(runs));
+  fixture.clock.set(TUESDAY_0805);
+  assert.equal((await fixture.run()).sentInitial, 1);
+  assert.deepEqual(sentTo(fixture).sort(), ['campaign-a', 'campaign-b']);
+});
+
+test('a whole run between another run\'s last check and its send emails no one that run is about to email', async (t) => {
+  // The two listings were written to the broker in different forms of one address.
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [
+    toBroker('a', MONDAY_0800, 'jane.doe@gmail.com'), toBroker('b', MONDAY_0800, 'janedoe+deals@gmail.com'),
+    toBroker('c', MONDAY_0800, 'someone-else@example.test')] });
+  let between = null;
+  const storage = withStorage(fixture, { issueCimLiveProviderAuthorization: async (issue, command) => {
+    if (!between) {
+      between = {};
+      between = await fixture.run();
+    }
+    return issue(command);
+  } });
+  const first = await fixture.run({ storage });
+  assert.deepEqual([between.sentInitial, between.skipped.recipient_daily_limit], [1, 1], JSON.stringify(between));
+  assert.equal(first.sentInitial, 1, JSON.stringify(first));
+  assert.deepEqual(sentTo(fixture).sort(), ['campaign-a', 'campaign-c']);
+  // No address in the Job history: only counts and codes.
+  assert.ok(!JSON.stringify(fixture.database.prepare('SELECT * FROM scheduled_job_runs').all()).includes('jane'));
+});
+
+test('an email refused at the last moment does not use up the broker\'s day', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [toBroker('a')] });
+  const refused = await fixture.run({ storage: withStorage(fixture, {
+    issueCimLiveProviderAuthorization: async () => ({ issued: false, blockedReason: 'synthetic_refusal' }) }) });
+  assert.deepEqual([refused.sentInitial, refused.skipped.synthetic_refusal], [0, 1], JSON.stringify(refused));
+  const failed = await fixture.run({ storage: withStorage(fixture, {
+    issueCimLiveProviderAuthorization: async () => { throw new Error('synthetic_read_error'); } }) });
+  assert.equal(failed.sentInitial, 0, JSON.stringify(failed));
+  fixture.clock.set('2030-10-28T15:20:00.000Z');
+  assert.equal((await fixture.run()).sentInitial, 1);
+});
+
+test('a run that died between its last check and its send leaves that broker without email until the next day', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [toBroker('a'), toBroker('b')] });
+  const died = async () => { throw new Error('synthetic process death'); };
+  await fixture.run({ storage: withStorage(fixture, {
+    issueCimLiveProviderAuthorization: died, transitionScheduledJob: died }) });
+  for (const at of ['2030-10-28T15:20:00.000Z', MONDAY_1600]) {
+    fixture.clock.set(at);
+    const sameDay = await fixture.run();
+    assert.equal(sameDay.sentInitial, 0, JSON.stringify(sameDay));
+    assert.equal(sameDay.skipped.recipient_daily_limit, 2, JSON.stringify(sameDay));
+  }
+  fixture.clock.set(TUESDAY_0805);
+  assert.equal((await fixture.run()).sentInitial, 1);
+});
+
+test('when it is unknown whether a send was recorded, the broker gets nothing more that day', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [toBroker('a'), toBroker('b')] });
+  const first = await fixture.run({ storage: withStorage(fixture, {
+    authorizeCimProviderPending: async () => { throw new Error('synthetic timeout'); } }) });
+  assert.deepEqual([first.skipped.authorization_outcome_unknown, first.skipped.recipient_daily_limit], [1, 1],
+    JSON.stringify(first));
+  fixture.clock.set(MONDAY_1600);
+  assert.equal((await fixture.run()).sentInitial, 0);
+  fixture.clock.set(TUESDAY_0805);
+  assert.equal((await fixture.run()).sentInitial, 1);
+});
+
 test('the limit is read again right before authorization, after the email was prepared', async (t) => {
   const fixture = await createSenderFixture(t, { start: MONDAY_0805,
     campaigns: [toBroker('a'), toBroker('b', TUESDAY_0800)] });

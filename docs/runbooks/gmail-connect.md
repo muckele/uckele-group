@@ -394,6 +394,7 @@ and contact your engineer. Don't go on to step 6.
   (in the listing's local time), first emails and follow-ups together, however many of their
   listings you are pursuing. The one that was due first goes out. The others keep their place and
   go out on a later weekday. An email that may or may not have reached Gmail counts for its day.
+  If the app stops at the very moment it is about to send, that broker gets nothing more that day.
 - **Once a broker emails you, the app stops emailing them, for good.** It doesn't matter what they
   say ("It's under LOI", "No longer available"), which listing it is about, or whether they reply
   or start a new email. Every campaign to that address stops, and scheduled emails are cancelled.
