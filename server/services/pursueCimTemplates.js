@@ -81,7 +81,9 @@ const strayPunctuation = /^[,;:.!?"“”‘’'()[\]*_|/\\–—-]+|[,;:.!?"“
 const titleWord = /^(?:mr|mrs|ms|miss|mx|dr|prof|professor|rev)\.?$/i;
 const nameSuffix = /^(?:jr|sr|ii|iii|iv|esq|md|phd|dds|dmd|dvm|rn|jd|cpa|cfp|cfa|mba|m?cbi)$/i;
 // A phone number, an email address, or a word that stands where a name is missing.
-const notAName = /[\d@]|^(?:n\/a|none|null|undefined|unknown|tbd|undisclosed|confidential|not|provided|disclosed|available|the|brokers?|agents?|listing|contact|sales|team|info|office)$/i;
+const notAName = /[\d@]|^(?:n\/a|none|null|undefined|unknown|tbd|undisclosed|confidential|not|provided|disclosed|available|listed|private|the|owners?|sellers?|brokers?|agents?|listing|contact|sales|team|info|office)$/i;
+// "No Name" and "Office of Pat Lee" as a whole. "No" alone can be a name.
+const notAPerson = /^\W*(?:no (?:name|brokers?|agents?|contact|listing)\b|(?:the )?offices? of\b)/i;
 
 // "J.P." keeps its periods.
 const tidyName = (word) => (/^(?:\p{L}\.)+$/u.test(word) ? word : word.replace(strayPunctuation, ''));
@@ -89,6 +91,7 @@ const tidyName = (word) => (/^(?:\p{L}\.)+$/u.test(word) ? word : word.replace(s
 // The name after "Hi": the first word without stray punctuation ("SMITH, John" reads "SMITH").
 // A title alone is not a name, so it takes the surname ("Dr. Jane Lee" reads "Dr. Lee").
 function greetingName(brokerName) {
+  if (notAPerson.test(oneLine(brokerName))) return '';
   // "Dr. Jane Lee (Sunbelt)" is Dr. Lee; "(Jane) Lee" is Jane.
   const [first = '', ...rest] = oneLine(brokerName).replace(/(\S) ?\([^)]*\)?/g, '$1 ').replace(/ [-–—|] /g, ', ').split(' ')
     .filter((word) => tidyName(word) && !notAName.test(tidyName(word)));
