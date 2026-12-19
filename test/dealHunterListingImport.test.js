@@ -63,7 +63,8 @@ test('a franchise in the flag, the name or a plain statement is removed, and a m
   assert.equal(imported({ Description: `${strong} Independently owned, not a franchise.` }).group, 'auto');
   assert.equal(imported({ Name: 'Non-Franchise HVAC Company' }).group, 'auto');
   assert.equal(imported({ Name: 'Independent HVAC Company (Not a Franchise)' }).group, 'auto');
-  assert.equal(imported({ Franchise: '1 location' }).group, 'auto');
+  // Not a yes, and not a plain no either.
+  assert.equal(imported({ Franchise: '1 location' }).group, 'review');
 });
 
 test('only a country known to be foreign fails the location', () => {

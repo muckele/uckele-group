@@ -96,6 +96,48 @@ test('a limit cell with a word that may change its meaning goes to the owner', (
   }
 });
 
+test('a loss, or a number from long ago, goes to the owner', () => {
+  for (const text of ['–$520,000', '−$520,000', '-$520,000']) {
+    const result = imported({ 'Annual Profit': text });
+    assert.ok(result.failed.includes('profit'), `${text}: a leading minus is a loss`);
+  }
+  for (const [header, note, values] of [
+    ['Annual Profit', 'Annual profit is not one clear amount', ['$520,000–', 'SDE –$520,000', 'SDE −$520,000', `$520,000 (${lastYear - 3})`, '$520,000 (2016)',
+      `$520,000 ${lastYear - 3}-${lastYear}`, "$520,000 FY'16", '$520,000 FY19', '$520,000 (12/31/19)', '$520,000 (TTM 6/2019)', '$520,000 FY99']],
+    ['Annual Revenue', 'Annual revenue is not one clear amount', ['$2,100,000 in 2017', `FY ${lastYear - 3} - $2,100,000`]],
+    ['Asking Price', 'Asking price is not one clear amount', ['$1,600,000 in 2019', '$1,600,000 as of 2021']],
+  ]) {
+    for (const text of values) {
+      const result = imported({ [header]: text });
+      assert.deepEqual([result.group, result.notes], ['review', [note]], `${header}: ${text}`);
+    }
+  }
+});
+
+test('a Franchise cell that is not a plain yes or no is the owner\'s to decide', () => {
+  for (const text of ['Servpro', 'Existing', 'Resale', 'Licensed brand', 'X', 'Unknown', 'Independently owned and operated']) {
+    const result = imported({ Franchise: text });
+    assert.deepEqual([result.group, result.notes], ['review', [`The Franchise column says "${text}"`]], text);
+  }
+  for (const text of ['', 'No', 'no', 'N', 'FALSE', '0', 'No - independent', 'N/A', 'None', '-', 'Not a franchise', 'Non-franchise', 'No franchise']) {
+    assert.deepEqual([imported({ Franchise: text }).group, imported({ Franchise: text }).notes], ['auto', []], text);
+  }
+  for (const text of ['Yes', 'Y', '1', 'Yes - resale']) assert.ok(imported({ Franchise: text }).score <= 34, text);
+  // The dropped copy's cell counts too.
+  assert.deepEqual(merged({ Franchise: 'No' }, dropped({ Franchise: 'Servpro' })).notes, ['The Franchise column says "Servpro"']);
+});
+
+test('a "5+ years" answer that gives fewer years is a "no"', () => {
+  for (const answer of ['<5', 'Under 5', 'Less than 5 years', '2 years', '3', '4 yrs', '18 months', `Opened ${lastYear}`, String(lastYear)]) {
+    const result = imported({ '5+ Years In Business': answer });
+    assert.deepEqual([result.group, result.notes], ['review', ['Years in business and the 5+ years answer disagree']], answer);
+    assert.deepEqual(imported({ '5+ Years In Business': answer, 'Years Established': '' }).failed, ['age'], answer);
+  }
+  for (const answer of ['1', 'Yes', 'Yes (3 locations)', '5+', '21 years', 'Over 5', 'Since 2004', '2 locations', 'X', 'Unknown']) {
+    assert.equal(imported({ '5+ Years In Business': answer }).group, 'auto', answer);
+  }
+});
+
 test('a paragraph in a limit cell goes to the owner, whatever follows its first words', () => {
   const result = imported({ 'Asking Price': `$1,600,000${' (asking price)'.repeat(40)} for a 50% stake` });
   assert.deepEqual([result.group, result.notes], ['review', ['Asking price is not one clear amount']]);
@@ -206,16 +248,16 @@ test('one amount with an ordinary note stays automatic', () => {
   for (const [header, values] of Object.entries({
     'Asking Price': ['$1,500,000 (SBA eligible)', '$1.5M + inventory', '$1,950,000 + inventory', '$1.6M OBO', '1.6 million', '$1,900K',
       'USD 1,600,000', '1600000', '$1,600,000.00', '$1,600,000 ($1.6M)', '$1,600,000 (10% down)',
-      '$1.6M - 3 locations', '$1.6M as of 12/2025', 'Asking: US$1,600,000', '$1,600,000 (3.1x SDE)', '$1.6M, SBA pre-qualified, firm',
+      '$1.6M - 3 locations', `$1.6M as of 12/${lastYear}`, 'Asking: US$1,600,000', '$1,600,000 (3.1x SDE)', '$1.6M, SBA pre-qualified, firm',
       '$1,600,000 (seller financing for 10%)', '$1.6M or best offer', '$1.6M (inventory not included)',
       '$1,600,000 Reduced', '$1,600,000 (price reduced)', '$1,600,000 (SBA)', '$1,600,000 SBA financing available', '$1,600,000 (incl. FF&E)',
       '$1,600,000 Includes FF&E', '$1,600,000 + inv.', '$1,600,000 plus inv', '$1,600,000 w/ seller financing', '$1,600,000 neg.', '$1,600,000*'],
-    'Annual Profit': ['$520,000 (2023)', 'SDE: 520,000', '520K', '$520k/yr', '$520,000 adj. EBITDA', '$520,000 + owner perks',
-      '$520,000 (25% margin)', 'Approx. $520,000', '~$520,000', '$520,000 (TTM 6/2025)', 'Cash Flow $520,000', '$520,000 SDE (last 12 months)',
+    'Annual Profit': [`$520,000 (${lastYear - 2})`, 'SDE: 520,000', '520K', '$520k/yr', '$520,000 adj. EBITDA', '$520,000 + owner perks',
+      '$520,000 (25% margin)', 'Approx. $520,000', '~$520,000', `$520,000 (TTM 6/${lastYear})`, 'Cash Flow $520,000', '$520,000 SDE (last 12 months)',
       '$520,000 average', '$520,000 avg', '$520,000 (verified)', `$520,000 (${lastYear} tax return)`, `$520,000 per ${lastYear} tax returns`,
       '$520,000 normalized', '$520,000 recast', '$520,000 with add-backs', '$520,000 incl. addbacks', '$520,000 p.a.', '$520,000 pre-tax',
       `FY ${lastYear} - $520,000`, `FY${lastYear}: $520,000 SDE`],
-    'Annual Revenue': ['$2,100,000 in 2024', '2.1MM', '$2,100,000 gross', "$2.1M FY'24", '$2.1M LTM', '$2.1M annual sales', '$2.1M turnover',
+    'Annual Revenue': [`$2,100,000 in ${lastYear}`, '2.1MM', '$2,100,000 gross', `$2.1M FY'${String(lastYear).slice(2)}`, '$2.1M LTM', '$2.1M annual sales', '$2.1M turnover',
       '$2,100,000 average', '$2,100,000 verified', '$2,100,000 (tax returns)', `FY ${lastYear} - $2,100,000`],
     'Profit Multiple': ['3.1x', '3.1', '3.1x (2024 SDE)', '3.1 times earnings', '3.1x EBITDA'],
     'Years Established': ['Est. 1998 (27 years)', '30 (current owner since 2023)', '25+ years', 'Over 30 years', 'Founded 01/15/1999',

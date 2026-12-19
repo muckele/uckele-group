@@ -70,7 +70,7 @@ import { reconcileVerifiedCompleteGoogleSheetSourceSnapshot } from './dealHunter
 import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
-import { asJudged, isNoAnswer, readLimitCells, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
+import { asJudged, isNoAnswer, readLimitCells, saysUnderFiveYears, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
 import { mergedLimits } from './dealCriteriaProfile.js';
 import {
   buildManualFollowUpCommunicationId,
@@ -942,6 +942,12 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const yearsCell = normalizeText(getField(written, yearsHeaders), 200);
   const scoringYearsEstablished = parseYearsEstablished(yearsCell);
   const fullText = textToScore({ name, industry, scoringDescription, city, county, state, remoteFlag, franchiseFlag });
+  const { limitQuestions, scoringAmounts } = readLimitCells({
+    annualProfit: getField(rawRow, profitHeaders), profitMultiple: getField(rawRow, multipleHeaders),
+    askingPrice: getField(rawRow, priceHeaders), annualRevenue: getField(rawRow, revenueHeaders),
+    yearsEstablished: yearsCell,
+  }, { annualProfit, profitMultiple, askingPrice, annualRevenue }, businessAgeYears(scoringYearsEstablished));
+  const franchise = franchiseQuestion(franchiseFlag);
 
   return {
     id,
@@ -988,11 +994,8 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
     scoringYearsEstablished,
     // Why the owner must look at a limit the first number in its cell does not settle, and what
     // to judge where that number is not an amount the cell states.
-    ...readLimitCells({
-      annualProfit: getField(rawRow, profitHeaders), profitMultiple: getField(rawRow, multipleHeaders),
-      askingPrice: getField(rawRow, priceHeaders), annualRevenue: getField(rawRow, revenueHeaders),
-      yearsEstablished: yearsCell,
-    }, { annualProfit, profitMultiple, askingPrice, annualRevenue }, businessAgeYears(scoringYearsEstablished)),
+    scoringAmounts,
+    limitQuestions: franchise ? { ...limitQuestions, gates: franchise } : limitQuestions,
     freshnessEvidence,
     raw: rawRow,
   };
@@ -1087,6 +1090,12 @@ const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise
 // The business itself is a franchise: read before the denials, since a franchise resale often adds
 // the "independently owned and operated" disclaimer. A franchise the business serves is only a mention.
 const franchiseStated = /(^|[^a-z])(?:franchise resale|resale of an? (?:existing )?franchise|(?:business|company) is an? (?:[a-z-]+ )?franchise|this is an? (?:[a-z-]+ )?franchise|operates? as an? (?:[a-z-]+ )?franchise|royalt(?:y|ies)(?: fees?)? (?:paid )?to (?:the )?franchisor)(?![a-z])(?! (?:consult|develop|law|attorney|marketing|broker|sales|services))/i;
+
+/** The question for a Franchise cell such as "Servpro" or "Resale", which is neither a yes nor a no. */
+function franchiseQuestion(flag) {
+  const plain = flag === '' || isYes(flag) || isNoAnswer(flag) || /^(?:n\/?a|none|[-–—]+|(?:no|non|not)[ -]?(?:a )?franchised?)$/i.test(flag);
+  return plain ? '' : `The Franchise column says "${flag.slice(0, 60)}"`;
+}
 
 /** 'named' when the flag, the name and industry or a plain statement say franchise; 'mentioned' otherwise. */
 function franchiseEvidence(deal) {
@@ -1295,7 +1304,7 @@ export function scoreDeal(deal, ledger = null) {
     score += 5;
     record?.adjust('age.flagged', 5, { field: 'fiveYearsFlag', value: fiveYearsFlag });
     strengths.push('Source marks this as 5+ years in business.');
-  } else if (isNoAnswer(fiveYearsFlag)) {
+  } else if (saysUnderFiveYears(fiveYearsFlag)) {
     score -= 8;
     record?.adjust('age.young', -8, { field: 'fiveYearsFlag', value: fiveYearsFlag });
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');

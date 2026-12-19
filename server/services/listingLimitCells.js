@@ -20,7 +20,7 @@ export const youngerThanMinimumYears = acquisitionLimits.minimumYearsEstablished
 
 const scales = { billion: 1e9, bn: 1e9, b: 1e9, million: 1e6, mil: 1e6, mm: 1e6, m: 1e6, thousand: 1e3, k: 1e3 };
 const moneyToken = /(\$\s*)?(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(billion|bn|b|million|mil|mm|m|thousand|k)?(?![a-z\d])(\s*%)?/gi;
-const rangeBetween = /^\s*(?:-|–|—|to|\/)\s*$/i;
+const rangeBetween = /^\s*(?:-|–|—|−|to|\/)\s*$/i;
 const notMoney = /^\s*(?:sq|sf\b|square|acres?\b|customers?\b|clients?\b|accounts?\b|employees?\b|units?\b|miles?\b)/i;
 // A bare number below this is a year, a count or a date, and no business is priced that low.
 const smallestAmount = 10_000;
@@ -74,18 +74,25 @@ function moneyAmounts(text) {
 /** The text without its numbers, each `{ start, end }`. */
 const without = (text, tokens) => tokens.reduceRight((rest, { start, end }) => `${rest.slice(0, start)} ${rest.slice(end)}`, text);
 
+/** A year to come, or one more than three years back: "$520,000 (2016)", "$520,000 FY27". */
+function notRecent(text) {
+  const thisYear = new Date().getFullYear();
+  return [...text.matchAll(/(?<!\d)((?:19|20)\d{2})(?!\d)|\bfy ?'?(\d{2})(?!\d)|\b\d{1,2}\/\d{1,2}\/(\d{2})(?!\d)/gi)]
+    .map(([, year, fiscal, date]) => Number(year ?? `20${fiscal ?? date}`))
+    .some((year) => year > thisYear || year < thisYear - 3);
+}
+
 function moneyQuestion(field, text, stored, tokens) {
   const amounts = different(tokens.map((token) => token.amount));
   if (amounts.length > 1) return `lists ${amounts.length === 2 ? 'two' : 'several'} amounts`;
   if (amounts.length === 0) return isPlainNumber(text, stored) && !tooSmallPrice(field, stored) ? '' : 'is not one clear amount';
   // "($520,000)", "$520,000-" and "FY 2024 -$520,000" are how a loss is written.
-  const negative = tokens.every(({ start, end }) => /\(\s*$/.test(text.slice(0, start)) && /^\s*\)/.test(text.slice(end))) || /-\s*$/.test(text)
-    || tokens.some(({ start }) => /\s-$/.test(text.slice(0, start)));
-  const forecast = [...text.matchAll(/(?<!\d)20\d{2}(?!\d)/g)].some(([year]) => Number(year) > new Date().getFullYear());
+  const negative = tokens.every(({ start, end }) => /\(\s*$/.test(text.slice(0, start)) && /^\s*\)/.test(text.slice(end))) || /[-–−]\s*$/.test(text)
+    || tokens.some(({ start }) => /\s[-–−]$/.test(text.slice(0, start)));
   // In "FY 2024 - $520,000" the stored number is the year, and the cell is clear all the same.
   const fiscalYear = field !== 'askingPrice' && /^fy ?(20\d{2})\b/i.exec(text)?.[1];
   const misread = amounts[0] !== Math.round(stored) && Number(fiscalYear) !== stored;
-  return misread || negative || forecast || hasOtherWords(field, without(text, tokens)) ? 'is not one clear amount' : '';
+  return misread || negative || notRecent(without(text, tokens)) || hasOtherWords(field, without(text, tokens)) ? 'is not one clear amount' : '';
 }
 
 const isPlainNumber = (text, stored) => Number(text.replace(/[$,\s]/g, '')) === stored;
@@ -101,7 +108,7 @@ const limitOf = {
 /** The amount to judge a money cell on, null when it states no single one, undefined for the stored number. */
 function statedAmount(field, text, stored, tokens) {
   if (field !== 'askingPrice' && partOfYear.test(text)) return null;
-  const sign = /^[\s($]*-\s*\$?\s*\d/.test(text) ? -1 : 1;
+  const sign = /^[\s($]*[-–−]\s*\$?\s*\d/.test(text) ? -1 : 1;
   const amounts = different(tokens.map((token) => sign * token.amount));
   if (!amounts.includes(Math.round(stored)) && !isPlainNumber(text, stored)) return amounts.length === 1 ? amounts[0] : null;
   if (tooSmallPrice(field, stored)) return null;
@@ -182,6 +189,12 @@ function yearsQuestion(cell, age) {
 
 /** "No", also with the reason behind it: "No (3 yrs)", "Not yet". "N/A" and "No info" are not answers. */
 export const isNoAnswer = (value) => /^\s*(?:(?:no|false|n|0)\s*(?:$|[(,;.:–—-]|\d)|not yet\b)/i.test(String(value ?? ''));
+
+/** A "5+ years in business?" answer that means no: also "<5", "2 years" and "Opened 2024". A bare "1" is a yes. */
+export function saysUnderFiveYears(value) {
+  const text = String(value ?? '').trim();
+  return isNoAnswer(text) || (Number(text) !== 1 && plainlyYoung(text, yearsUpperBound(text)?.young ? youngerThanMinimumYears : 0));
+}
 
 /**
  * `limitQuestions`: why the owner must look at a limit cell, per field ({ askingPrice: 'Asking price
