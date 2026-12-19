@@ -125,9 +125,20 @@ const plainAfterNo = new Set(`known reported disclosed pending outstanding ident
 const takesBack = new Set(`until unless except excluding besides aside apart but however although though yet only see open
   comment unresolved resolved nda request`.split(/\s+/));
 
+const few = '(?:one|two|three|four|five|[1-5]|top|largest|biggest|main|major|key|primary|single)';
+const fewClients = new RegExp(`(?<!\\bno )\\b${few}(?: (?!\\d\\d|ten\\b|twenty\\b)[a-z0-9]+){0,2} (?:clients?|customers?|accounts?|buyers?|payers?)\\b`);
+const largeShare = /(?<!\b(?:under|below|than|to) )\b(?:(?:[2-9]\d|100)(?:\.\d+)?(?:%| percent\b)|half\b|most\b|majority\b|bulk\b)/;
+const someProblems = new RegExp('\\b(?:one|two|three|four|five|[1-9])(?: (?:open|pending|active|old|small|minor|former|outstanding|known))* '
+  + '(?:claims?|cases?|lawsuits?|suits?|liens?|judge?ments?|disputes?|complaints?|pending|outstanding|unresolved|ongoing)\\b');
+// "No, 2 clients" is an answer and a fact; "no single client" is a denial.
+const textOf = (words) => words.map((item) => `${item.word}${item.breakAfter ? ',' : ''}`).join(' ');
+
+/** True when one or a few clients have a large share: "2 clients are 70%", "60% comes from one customer". */
+export const namesLargeClientShare = (words) => fewClients.test(textOf(words)) && largeShare.test(textOf(words));
+
 /**
  * True when the "no" or "none" at words[at] is not the whole answer: "no comment", "none disclosed
- * until NDA", "N/A for 2022, present in 2024".
+ * until NDA", "N/A for 2022, present in 2024", "no, 2 pending".
  */
 export function answerLeftOpen(words, at) {
   const last = words[at].word === 'n' && words[at + 1]?.word === 'a' ? at + 1 : at;
@@ -138,7 +149,7 @@ export function answerLeftOpen(words, at) {
     if (rest.slice(0, 3).some((item) => item.colonAfter)) return false;
     if (!plainAfterNo.has(rest[0].word)) return true;
   }
-  return rest.some((item, index) => takesBack.has(item.word)
+  return someProblems.test(textOf(rest)) || rest.some((item, index) => takesBack.has(item.word)
     || (/^(?:19|20)\d{2}$/.test(item.word) && /^(?:in|for|since|before|after|through)$/.test(rest[index - 1]?.word || '')));
 }
 

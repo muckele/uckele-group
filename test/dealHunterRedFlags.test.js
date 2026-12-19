@@ -598,3 +598,23 @@ test('an answer that is left open or taken back is not a "no"', () => {
   assert.equal(answer(findRedFlags('Any pending litigation? No comment.')), 'unclear');
   assert.equal(answer(findRedFlags('Any pending litigation? No.')), 'none');
 });
+
+test('a "no" beside a client share or a number that says the opposite is not a "no"', () => {
+  const profile = { customerConcentrationRiskKeywords: ['customer concentration'] };
+  const risks = (text) => matchDealNarrative(text, profile).matches.concentrationRisk.length;
+  for (const value of ['no, 2 clients are 70%', 'none. One client is 60% of revenue', 'none, top client 45%', 'no. 35% of sales come from one customer',
+    'none; largest customer is 30 percent', 'no, two accounts make up most of revenue', 'none. Serves local offices. The top 3 customers are 55%']) {
+    assert.notEqual(risks(`Customer concentration: ${value}.`), 0, value);
+  }
+  for (const value of ['none, largest client under 5%', 'none. Top client is 4%', 'no single customer over 5%', 'no one customer over 25%', 'none, largest client under 25%',
+    'none. 60% residential and 40% commercial customers', 'none, top 10 clients are 30%', 'none. 1,200 customers, 80% on contract', 'none. Revenue grew 25%',
+    'no, 3 active contracts']) {
+    assert.equal(risks(`Customer concentration: ${value}.`), 0, value);
+  }
+  for (const value of ['no, 2 pending', 'none, 1 claim settled', 'no, one open lawsuit', 'none, two small liens']) {
+    assert.notEqual(answer(findRedFlags(`Pending litigation: ${value}.`)), 'none', value);
+  }
+  for (const value of ['none in the last 10 years', 'none, 12 employees', 'no, 0 claims', 'none, 2 locations', 'no major claims', 'no single claim']) {
+    assert.equal(answer(findRedFlags(`Pending litigation: ${value}.`)), 'none', value);
+  }
+});
