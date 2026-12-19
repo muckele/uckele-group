@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import Database from 'better-sqlite3';
 
+import { normalizeBrokerAddress } from '../server/storage/gmailSendStorageContract.js';
 import { createSqliteStorage } from '../server/storage/sqlite.js';
 import { createSupabaseStorage } from '../server/storage/supabase.js';
 
@@ -614,6 +615,64 @@ test('broker contacts treat a +tag address as the same broker, the same from bot
     assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: asked }), [jo], asked);
     assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: asked }), [jo], asked);
   }
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+});
+
+test('one broker address: case, a +tag, and for Gmail dots and googlemail.com aside', () => {
+  for (const same of ['janedoe@gmail.com', ' Jane.Doe@Gmail.com', 'j.a.n.e.doe+deals@googlemail.com', 'janedoe@googlemail.com']) {
+    assert.equal(normalizeBrokerAddress(same), 'janedoe@gmail.com', same);
+  }
+  for (const [address, key] of [['Jane.Doe+x@firm.com', 'jane.doe@firm.com'], ['jane.doe@gmail.com.test', 'jane.doe@gmail.com.test'],
+    ['jane.doe@mygmail.com', 'jane.doe@mygmail.com'], ['+x@firm.com', '+x@firm.com'], ['...@gmail.com', '...@gmail.com'],
+    ['no-at-sign', 'no-at-sign'], ['', ''], [null, '']]) {
+    assert.equal(normalizeBrokerAddress(address), key, String(address));
+  }
+});
+
+test('broker contacts treat every form of a Gmail address as the same broker, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  for (const suffix of ['a', 'b', 'c', 'd', 'e', 'f']) seedConversation(database, suffix);
+  const address = database.prepare('UPDATE deal_hunter_broker_conversations SET recipient_address = ? WHERE id = ?');
+  address.run('Jane.Doe@gmail.com', 'conversation-a');
+  address.run('janedoe+deals@googlemail.com', 'conversation-b');
+  address.run('janedoes@gmail.com', 'conversation-c');
+  address.run('jane.doe@firm.test', 'conversation-d');
+  address.run('janedoe@firm.test', 'conversation-e');
+  // Nobody asked about this one: an unrelated Gmail broker.
+  address.run('sam@gmail.com', 'conversation-f');
+  await storage.recordGmailReplyMessage({ gmailMessageId: 'm-dotted', gmailThreadId: 'gmail-x',
+    conversationId: 'broker-address:x', classification: 'reply', fromFingerprint: hex('janedoe@gmail.com'),
+    messageAt: at, applied: true, now: later });
+  // Emails sent another way: a CIM request to one form, and a CRM email to another the app uses.
+  database.prepare(`INSERT INTO deal_hunter_cim_requests (id, created_at, updated_at, deal_key,
+    recipient_email, status, provider_message_id, first_requested_at, first_provider_accepted_at)
+    VALUES ('request-sent', ?, ?, 'deal:x', 'j.anedoe@gmail.com', 'sent', 'resend-1', ?, ?)`)
+    .run('2026-10-20T08:00:00.000Z', at, '2026-10-20T08:00:00.000Z', '2026-10-20T08:00:00.000Z');
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => [contact.address, contact.variants,
+    contact.conversations.map(({ conversationId }) => conversationId)]), [
+    ['jane.doe@firm.test', ['jane.doe@firm.test'], ['conversation-d']],
+    ['janedoe@firm.test', ['janedoe@firm.test'], ['conversation-e']],
+    ['janedoe@gmail.com', ['jane.doe@gmail.com', 'janedoe+deals@googlemail.com', 'janedoe@gmail.com'],
+      ['conversation-a', 'conversation-b']],
+    ['janedoes@gmail.com', ['janedoes@gmail.com'], ['conversation-c']],
+    ['sam@gmail.com', ['sam@gmail.com'], ['conversation-f']]]);
+  const jane = all[2];
+  assert.deepEqual(jane.answers.map((item) => item.gmailMessageId), ['m-dotted']);
+  assert.equal(jane.firstContactAt, '2026-10-20T08:00:00.000Z');
+  database.prepare(`INSERT INTO crm_communications (id, direction, channel, source, to_addresses, delivery_state,
+    occurred_at, created_at, updated_at) VALUES ('email-1', 'outbound', 'email', 'crm',
+    '["janedoe+deals@googlemail.com"]', 'delivered', '2026-10-05T12:00:00.000Z', ?, ?)`).run(at, at);
+  jane.firstContactAt = '2026-10-05T12:00:00.000Z';
+  for (const asked of ['janedoe@gmail.com', 'Jane.Doe@gmail.com', 'ja.nedoe+x@googlemail.com']) {
+    assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: asked }), [jane], asked);
+    assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: asked }), [jane], asked);
+  }
+  assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: 'nobody@gmail.com' }), []);
+  assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@gmail.com' }), []);
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
 });
 

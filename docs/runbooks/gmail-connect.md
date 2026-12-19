@@ -419,7 +419,9 @@ and contact your engineer. Don't go on to step 6.
   - While a campaign runs, the listing says how many automatic replies arrived and that emails
     continue. **Last runs** counts them too.
   - `bob+deals@firm.com` and `bob@firm.com` are the same broker, for the one-a-day limit and for
-    stopping. Emails still go to the exact address on the listing.
+    stopping. So are `jane.doe@gmail.com`, `janedoe@gmail.com` and `janedoe@googlemail.com`, because
+    Gmail ignores dots; at any other domain a dot makes it a different broker. Emails still go to
+    the exact address on the listing.
   - If they answer with a stop word ("stop", "remove me"), their address is also suppressed for
     other outreach, as before.
   - After you reply yourself in one listing's thread, the app keeps reading that thread while the

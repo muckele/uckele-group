@@ -9,7 +9,7 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  brokerAddressTagPattern, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
+  brokerAddressPatterns, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
   SENT_COMMUNICATION_STATES, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
@@ -4392,17 +4392,18 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
      */
     async listPursueBrokerContacts(command = {}) {
       const { recipientAddress } = validateBrokerContactLookup(command);
-      // The address itself, or any +tag form of it (normalizeBrokerAddress), case aside.
+      // Every form of the address (normalizeBrokerAddress).
       const ofAddress = async (table, column, columns) => {
         const rows = (pattern) => collectPagedRows(() => {
           const query = client.from(table).select(columns).order('id', { ascending: true });
           return pattern === null ? query : query.ilike(column, pattern);
         }, BROKER_CONTACT_ROWS);
         if (recipientAddress === null) return rows(null);
-        return [...new Map([
-          ...await rows(recipientAddress.replace(/[\\%_]/g, '\\$&')),
-          ...await rows(brokerAddressTagPattern(recipientAddress) ?? recipientAddress),
-        ].map((row) => [row.id, row])).values()]
+        const found = new Map();
+        for (const pattern of brokerAddressPatterns(recipientAddress)) {
+          for (const row of await rows(pattern)) found.set(row.id, row);
+        }
+        return [...found.values()]
           .filter((row) => normalizeBrokerAddress(row[column]) === recipientAddress)
           .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
       };

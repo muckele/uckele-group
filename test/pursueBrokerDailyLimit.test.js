@@ -94,6 +94,23 @@ test('a +tag form of the address is the same broker for the daily limit', async 
     [BROKER, 'broker+deals@example.test']);
 });
 
+test('a Gmail address with or without dots, at gmail.com or googlemail.com, is one broker for the daily limit', async (t) => {
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805, campaigns: [
+    toBroker('a', '2030-10-28T14:57:00.000Z', 'Jane.Doe@gmail.com'),
+    toBroker('b', '2030-10-28T14:58:00.000Z', 'janedoe@googlemail.com'),
+    // Dots count everywhere else: these are two brokers.
+    toBroker('c', '2030-10-28T14:59:00.000Z', 'jane.doe@firm.test'),
+    toBroker('d', MONDAY_0800, 'janedoe@firm.test')] });
+  const first = await fixture.run();
+  assert.equal(first.sentInitial, 3, JSON.stringify(first));
+  assert.equal(first.skipped.recipient_daily_limit, 1, JSON.stringify(first));
+  fixture.clock.set(TUESDAY_0805);
+  assert.equal((await fixture.run()).sentInitial, 1);
+  // Each listing's email goes to the exact address it was written for.
+  assert.deepEqual(fixture.mailProvider.sent.map((message) => message.to),
+    ['Jane.Doe@gmail.com', 'jane.doe@firm.test', 'janedoe@firm.test', 'janedoe@googlemail.com']);
+});
+
 test('follow-up + follow-up: one goes out, the other the next weekday morning', async (t) => {
   const fixture = await twoActiveListings(t);
   // Both are due Wednesday; b has waited a minute longer.

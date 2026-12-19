@@ -359,8 +359,7 @@ export function normalizeGmailSentIdentityRow(row) {
 
 // What the app has sent to a broker and heard back, by address, across every listing. One read
 // answers three questions: has anything gone to this address today, has this broker answered,
-// and which campaigns must stop when they do. Addresses are compared trimmed and lowercased, with
-// any +tag removed from the local part: bob+deals@firm.com and bob@firm.com are one broker.
+// and which campaigns must stop when they do. Addresses are compared by normalizeBrokerAddress.
 const OPEN_CAMPAIGN_STATES = new Set(['queued', 'waiting-on-eligibility', 'initial-pending',
   'active-follow-up', 'action-required', 'provider-ambiguous']);
 // Accepted, still at the provider, or with an unknown outcome: the broker may have this email.
@@ -404,22 +403,56 @@ export function brokerPriorEmails({ cimRequests = [], communications = [] } = {}
   return emails;
 }
 
+// One service under two names, where dots in the name mean nothing: jane.doe@gmail.com,
+// janedoe@gmail.com and janedoe@googlemail.com are one mailbox. Dots count at every other domain.
+const GMAIL_DOMAINS = Object.freeze(['gmail.com', 'googlemail.com']);
+
+/**
+ * The key one broker is compared by, never an address to send to: trimmed and lowercased, without
+ * any +tag (bob+deals@firm.com and bob@firm.com are one broker) and, for Gmail, without dots and
+ * at gmail.com.
+ */
 export function normalizeBrokerAddress(value) {
   const address = String(value ?? '').trim().toLowerCase();
   const at = address.lastIndexOf('@');
   const plus = address.indexOf('+');
-  return plus > 0 && plus < at ? `${address.slice(0, plus)}${address.slice(at)}` : address;
+  const name = address.slice(0, plus > 0 && plus < at ? plus : Math.max(at, 0));
+  const undotted = name.replaceAll('.', '');
+  if (undotted && GMAIL_DOMAINS.includes(address.slice(at + 1))) return `${undotted}@${GMAIL_DOMAINS[0]}`;
+  return `${name}${address.slice(Math.max(at, 0))}`;
 }
 
 /**
- * The SQL LIKE pattern (backslash escapes) for every +tag form of a normalized broker address,
- * or null when it has no local part: `bob@firm.com` gives `bob+%@firm.com`.
+ * The addresses to search a mailbox for to find mail from a normalized broker address. For Gmail
+ * also every form with one dot, and googlemail.com: a search may take dots literally.
  */
-export function brokerAddressTagPattern(address) {
+export function brokerAddressSearchForms(address) {
   const at = address.lastIndexOf('@');
-  if (at < 1) return null;
+  if (address.slice(at + 1) !== GMAIL_DOMAINS[0]) return [address];
+  const name = address.slice(0, at);
+  const names = [name, ...Array.from({ length: name.length - 1 },
+    (_, index) => `${name.slice(0, index + 1)}.${name.slice(index + 1)}`)];
+  return names.flatMap((form) => GMAIL_DOMAINS.map((domain) => `${form}@${domain}`));
+}
+
+/** The domains, with their @, an address with this normalized form can have. */
+export function brokerAddressDomains(address) {
+  const domain = address.slice(address.lastIndexOf('@') + 1);
+  return (domain === GMAIL_DOMAINS[0] ? GMAIL_DOMAINS : [domain]).map((name) => `@${name}`);
+}
+
+/**
+ * SQL LIKE patterns (backslash escapes) that match every form of a normalized broker address:
+ * `bob@firm.com` gives `bob@firm.com` and `bob+%@firm.com`. For Gmail, whose dots can be
+ * anywhere, every Gmail address: the caller keeps the rows whose normalized address is this one.
+ */
+export function brokerAddressPatterns(address) {
   const escape = (text) => text.replace(/[\\%_]/g, '\\$&');
-  return `${escape(address.slice(0, at))}+%@${escape(address.slice(at + 1))}`;
+  const at = address.lastIndexOf('@');
+  if (at < 1) return [escape(address)];
+  const domains = brokerAddressDomains(address);
+  if (domains.length > 1) return domains.map((domain) => `%${domain}`);
+  return [escape(address), `${escape(address.slice(0, at))}+%${escape(address.slice(at))}`];
 }
 
 /** `{ recipientAddress }` for one broker, or nothing for every broker the app has a conversation with. */

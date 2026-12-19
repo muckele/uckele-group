@@ -49,8 +49,8 @@ import {
   validateGmailReplyMessage, validateGmailReplyMessageLookup, validateGmailSentIdentityLookup,
   validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
-  brokerAddressTagPattern, brokerPriorEmails, groupBrokerContacts, SENT_COMMUNICATION_STATES,
-  validateBrokerContactLookup,
+  brokerAddressDomains, brokerPriorEmails, groupBrokerContacts, normalizeBrokerAddress,
+  SENT_COMMUNICATION_STATES, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
   normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_CIM_DOCUMENT_TYPES,
@@ -4100,6 +4100,7 @@ export function createSqliteStorage(config, options = {}) {
   database.function('deal_hunter_cim_record_id_sort_key', { deterministic: true }, (recordId) => (
     normalizeCanonicalCimRequestId(recordId) || null
   ));
+  database.function('deal_hunter_broker_address_key', { deterministic: true }, normalizeBrokerAddress);
   fs.chmodSync(config.storage.sqlitePath, 0o600);
   database.pragma('journal_mode = WAL');
   for (const suffix of ['-wal', '-shm']) {
@@ -11843,13 +11844,12 @@ ${cimCapacityConsumeTriggerSql}
       async listPursueBrokerContacts(command = {}) {
         const { recipientAddress } = validateBrokerContactLookup(command);
         return database.transaction(() => {
-          // The address itself, or any +tag form of it (normalizeBrokerAddress).
+          // Every form of the address (normalizeBrokerAddress).
           const scope = recipientAddress === null ? ''
-            : ` WHERE (lower(trim(v.recipient_address)) = @address
-              OR lower(trim(v.recipient_address)) LIKE @tagged ESCAPE '\\')`;
+            : ' WHERE deal_hunter_broker_address_key(v.recipient_address) = @address';
+          const domains = recipientAddress === null ? [] : brokerAddressDomains(recipientAddress);
           const parameters = recipientAddress === null ? {} : { address: recipientAddress,
-            tagged: brokerAddressTagPattern(recipientAddress) ?? recipientAddress,
-            domain: recipientAddress.slice(recipientAddress.lastIndexOf('@')) };
+            domain: domains[0], otherDomain: domains.at(-1) };
           const read = (sql) => database.prepare(sql).all(parameters);
           return groupBrokerContacts({
             conversations: read(`SELECT v.id, v.recipient_address, v.gmail_thread_id, v.state
@@ -11874,13 +11874,13 @@ ${cimCapacityConsumeTriggerSql}
                   first_provider_accepted_at, provider_message_id
                 FROM deal_hunter_cim_requests
                 WHERE (first_provider_accepted_at IS NOT NULL OR provider_message_id IS NOT NULL)${
-  recipientAddress === null ? '' : ` AND (lower(trim(recipient_email)) = @address
-                  OR lower(trim(recipient_email)) LIKE @tagged ESCAPE '\\')`}`),
+  recipientAddress === null ? '' : ' AND deal_hunter_broker_address_key(recipient_email) = @address'}`),
               communications: read(`SELECT direction, channel, delivery_state, to_addresses, occurred_at
                 FROM crm_communications
                 WHERE direction = 'outbound' AND channel = 'email'
                   AND delivery_state IN (${SENT_COMMUNICATION_STATES.map((state) => `'${state}'`).join(', ')})${
-  recipientAddress === null ? '' : ' AND instr(lower(to_addresses), @domain) > 0'}`),
+  recipientAddress === null ? '' : ` AND (instr(lower(to_addresses), @domain) > 0
+                  OR instr(lower(to_addresses), @otherDomain) > 0)`}`),
             }),
             address: recipientAddress,
           });

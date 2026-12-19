@@ -739,6 +739,23 @@ test('listMessagesFrom asks for every form of a broker\'s address and keeps mail
   assert.deepEqual(messages.map((message) => message.id), ['m-plain', 'm-tagged', 'm-other-tag']);
 });
 
+test('listMessagesFrom asks for a Gmail broker with and without a dot, at both Gmail domains', async (t) => {
+  const storage = openStorage(t);
+  const config = makeConfig();
+  await connect(storage, config);
+  const google = mailboxOf({
+    'm-dotted': { headers: { From: 'B.ob@googlemail.com' }, internalDate: millis(at) },
+    'm-other': { headers: { From: 'bobb@gmail.com' }, internalDate: millis(at) },
+  });
+  const { messages } = await provider({ storage, config, google }).listMessagesFrom({
+    senders: [{ address: 'bob@gmail.com', after: at, variants: ['bob+x@gmail.com'] }] });
+  assert.deepEqual(google.gmailCalls().filter((call) => call.url.searchParams.get('q'))
+    .map((call) => call.url.searchParams.get('q')),
+  ['from:(bob@gmail.com OR bob@googlemail.com OR b.ob@gmail.com OR b.ob@googlemail.com OR bo.b@gmail.com'
+    + ` OR bo.b@googlemail.com OR bob+x@gmail.com) after:${Date.parse(at) / 1000 - 1}`]);
+  assert.deepEqual(messages.map((message) => message.id), ['m-dotted']);
+});
+
 test('listMessagesFrom never asks for the owner\'s own mail, nor for an address it cannot search safely', async (t) => {
   const storage = openStorage(t);
   const config = makeConfig();

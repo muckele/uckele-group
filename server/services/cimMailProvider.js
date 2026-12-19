@@ -1,7 +1,7 @@
 // The mail provider seam for Pursue CIM campaigns (spec §4.3). Two implementations exist:
 // gmailCimProvider.js (Gmail REST) and fakeCimProvider.js (tests). Callers depend only on
 // the shape documented here.
-import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
+import { brokerAddressSearchForms, normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 
 /**
  * @typedef {'accepted'|'definitive-failure'|'ambiguous'|'quota'|'not-attempted'} CimSendOutcome
@@ -59,10 +59,10 @@ import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
  *     -> { messages: Array<CimThreadMessage & { listMail: boolean }>, failed: string[] }
  *     Every message from one of `senders`, received at or after that sender's `after` instant, in
  *     any thread or folder. A sender is one broker: its From matches when it is the same address
- *     as `address` under normalizeBrokerAddress (case and a +tag aside); `variants` are the exact
- *     forms to ask for besides `address`. Searches the mailbox for each sender on its own, from
- *     its own `after`, never for anyone else and never for its own address. `recordedIds(ids)`
- *     names the messages already handled, which are not read. `listMail` marks a mailing-list
+ *     as `address` under normalizeBrokerAddress (case, a +tag and Gmail's dots aside); `variants`
+ *     are the exact forms to ask for besides `address`. Searches the mailbox for each sender on
+ *     its own, from its own `after`, never for anyone else and never for its own address.
+ *     `recordedIds(ids)` names the messages already handled, which are not read. `listMail` marks a mailing-list
  *     message (List-Id or List-Unsubscribe); its body is never read, so `bodyPrefix` is null.
  *     `failed` lists the senders (as normalized addresses) whose mail could not be searched or
  *     read completely, so "nothing new" is never a guess for them; the others are complete.
@@ -136,9 +136,10 @@ export function cimSearchableAddress(value) {
 /**
  * The searches of listMessagesFrom, one per broker: `{ searches, failed }`. `searches` maps the
  * broker's address (normalizeBrokerAddress) to `{ after, terms }`: the earliest instant (ms) that
- * counts and the addresses to ask for (the broker's address and every exact form the app wrote to,
- * such as a +tag), earliest first. The mailbox's own address is left out. A broker with an address
- * unsafe in a search, or without a date bound, is never asked for: it is in `failed`.
+ * counts and the addresses to ask for (the broker's address in its brokerAddressSearchForms and
+ * every exact form the app wrote to, such as a +tag), earliest first. The mailbox's own address is
+ * left out. A broker with an address unsafe in a search, or without a date bound, is never asked
+ * for: it is in `failed`.
  */
 export function cimMessageSenders(senders, ownAddress) {
   const own = normalizeBrokerAddress(ownAddress);
@@ -147,8 +148,9 @@ export function cimMessageSenders(senders, ownAddress) {
   for (const sender of Array.isArray(senders) ? senders : []) {
     const address = normalizeBrokerAddress(sender?.address);
     if (!address || address === own) continue;
-    const terms = [...new Set([address, ...(Array.isArray(sender?.variants) ? sender.variants : [])
-      .map((variant) => String(variant ?? '').trim().toLowerCase())])].filter(Boolean);
+    const terms = [...new Set([...brokerAddressSearchForms(address),
+      ...(Array.isArray(sender?.variants) ? sender.variants : [])
+        .map((variant) => String(variant ?? '').trim().toLowerCase())])].filter(Boolean);
     const after = Date.parse(sender?.after ?? '');
     if (!terms.every(cimSearchableAddress) || !Number.isFinite(after)) {
       failed.add(address);

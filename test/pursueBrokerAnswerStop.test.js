@@ -3,9 +3,13 @@
 // the fake provider. The owner's whole loop, Request SIM included, is in the end-to-end
 // scenarios (test/fixtures/pursueCimEndToEndFixture.js).
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 
+import { createGmailCimProvider } from '../server/services/gmailCimProvider.js';
+import { encryptRefreshToken } from '../server/services/gmailTokenCrypto.js';
 import { getPursueCimReleaseReport } from '../server/services/pursueCimRelease.js';
+import { replyFromAddress } from '../server/services/pursueCimReplyClassifier.js';
 import { runPursueCimReplyPoll } from '../server/services/pursueCimReplyPoller.js';
 import { createSenderFixture } from './fixtures/pursueCimSenderFixture.js';
 import { BROKER, SENDER } from './fixtures/pursueCimGmailGateFixture.js';
@@ -172,6 +176,69 @@ test('a broker writing from a +tag of the address stops every listing', async (t
   assert.equal(summary.stoppedElsewhere, 2, JSON.stringify(summary));
   assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
   await nothingMoreTo(w);
+});
+
+/**
+ * The production Gmail provider over a stand-in for Google that lists a message only when its From
+ * is exactly one of the addresses the search names, and nothing in any thread.
+ */
+async function realGmail(w, messages) {
+  const tokenKey = randomBytes(32).toString('base64');
+  const config = { ...w.config, dealHunter: { ...w.config.dealHunter, gmail: { ...w.config.dealHunter.gmail, tokenKey } } };
+  await w.storage.saveGmailConnection({ emailAddress: SENDER,
+    refreshTokenCiphertext: encryptRefreshToken('refresh-token', tokenKey),
+    grantedScopes: ['https://www.googleapis.com/auth/gmail.readonly'], historyCheckpoint: '1',
+    connectedBy: 'fixture-owner', now: w.clock.peek().toISOString() });
+  const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const raw = messages.map(({ from, text }, index) => ({ id: `real-${index}`, threadId: `real-thread-${index}`,
+    internalDate: String(w.clock.peek().getTime()), labelIds: ['INBOX'],
+    payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: from }],
+      body: { data: Buffer.from(text).toString('base64url') } } }));
+  return createGmailCimProvider({ storage: w.storage, config, now: () => w.clock.peek(), fetcher: async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/token') return json({ access_token: 'access-token', expires_in: 3599 });
+    if (url.pathname.endsWith('/history')) return json({ historyId: '1' });
+    if (!url.pathname.endsWith('/messages')) return json(raw.find(({ id }) => url.pathname.endsWith(`/${id}`)));
+    const [, terms] = /^from:\(([^()]*)\) after:\d+$/.exec(url.searchParams.get('q'));
+    return json({ messages: raw.filter(({ payload }) =>
+      terms.split(' OR ').includes(replyFromAddress(payload.headers[0].value))).map(({ id }) => ({ id })) });
+  } });
+}
+
+for (const [wrote, from] of [
+  ['broker+deals@example.test', 'broker@example.test'],
+  ['Broker+Deals@example.test', 'Jordan <BROKER+deals@Example.test>'],
+  ['jane.doe@gmail.com', 'janedoe@gmail.com'],
+  ['janedoe@gmail.com', 'Jane Doe <Jane.Doe@gmail.com>'],
+  ['janedoe+deals@gmail.com', 'jane.doe@googlemail.com'],
+]) {
+  test(`a new email from ${from} is found by the real mailbox search and stops the listing emailed as ${wrote}`, async (t) => {
+    const w = await world(t, [listing('a', MONDAY_0800, wrote), listing('c', MONDAY_0800, OTHER)]);
+    assert.equal((await w.run()).sentInitial, 2);
+    w.clock.set(MONDAY_1000);
+    const summary = await w.poll({ mailProvider: await realGmail(w, [{ from, text: 'It is under LOI.' }]) });
+    assert.deepEqual([summary.responded, summary.stoppedElsewhere, summary.brokersUnchecked], [1, 1, 0],
+      JSON.stringify(summary));
+    assert.deepEqual(w.ended('a'), ['stopped', 'broker_replied_elsewhere']);
+    assert.equal(w.campaign('c').state, 'active-follow-up');
+  });
+}
+
+test('the same name with a dot at another domain is someone else: their email stops nothing', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800, 'janedoe@firm.test')]);
+  assert.equal((await w.run()).sentInitial, 1);
+  const summary = await w.poll({ mailProvider: await realGmail(w, [{ from: 'jane.doe@firm.test', text: 'Hello.' }]) });
+  assert.deepEqual([summary.responded, summary.stoppedElsewhere], [0, 0], JSON.stringify(summary));
+  assert.equal(w.campaign('a').state, 'active-follow-up');
+});
+
+test('a reply from one form of a Gmail address stops the listing emailed at another form', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800, 'jane.doe@gmail.com'), listing('b', TUESDAY_0800, 'janedoe@gmail.com')]);
+  assert.equal((await w.run()).sentInitial, 1);
+  w.replyTo('a', 'No longer available.', { from: 'jane.doe@gmail.com' });
+  assert.equal((await w.poll()).stoppedElsewhere, 1);
+  assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+  await nothingMoreTo(w, 'janedoe@gmail.com');
 });
 
 test('a new email that names no listing is credited to none, and stops them all', async (t) => {

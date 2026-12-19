@@ -446,7 +446,7 @@ function messageRecorder({ storage, connection, now, summary }) {
   async function recordAndApply(message, conversationId, known, inThread = true) {
     // Lines of our own Gmail signature in a reply are not the broker's words.
     signatureText ??= (await readPursueEmailSignature(storage))?.text ?? '';
-    // The sender as one broker: case and any +tag aside (normalizeBrokerAddress). Automatic mail
+    // The sender as one broker, in any form of their address (normalizeBrokerAddress). Automatic mail
     // from a broker's own address is the broker writing (classifyPursueCimReply).
     const from = normalizeBrokerAddress(replyFromAddress(message.headers?.from));
     brokerAddresses ??= new Set((await storage.listPursueBrokerContacts())
