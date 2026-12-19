@@ -30,6 +30,7 @@ import { getSourceHealth } from '../../server/services/acquisitionCommandCenter.
 import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../../server/services/autoPursue.js';
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
 import { passTriageOpportunity, recordAcquisitionOwnerCommand, setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
+import { updateSubmissionWorkflow } from '../../server/services/submissions.js';
 import { createManualCommunication, ingestResendReceivedEmail } from '../../server/services/communications.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
 import { buildGmailConnectUrl, completeGmailConnect, disconnectGmail } from '../../server/services/gmailConnection.js';
@@ -663,6 +664,8 @@ async function loggedCallHoldsItsOwnListing(t, createBackend) {
   const tuesday = await sendAt(world, pacific('2030-01-08', '08:05'));
   assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
   for (const day of ['2030-01-09', '2030-01-10', '2030-01-11']) await sendAt(world, pacific(day, '08:05'));
+  assert.deepEqual(await shownHold(world, opportunityId), ['contact-logged']);
+  assert.deepEqual(await shownHold(world, other), []);
   assert.deepEqual((await Promise.all([opportunityId, other].map((id) => world.campaignFor(id))))
     .map(({ state }) => state), ['active-follow-up', 'active-follow-up']);
   const names = world.mailProvider.sent.map(({ subject }) => subject);
@@ -1004,14 +1007,14 @@ async function pursuedDealLiveCampaignSimUpload(t, createBackend) {
 }
 
 /** The owner sets a deal's priority or marks it reviewed in Operations (POST …/triage/:id/decision). */
-async function ownerDecides(world, opportunityId, decision) {
+export async function ownerDecides(world, opportunityId, decision) {
   const result = await setTriageOperatorDecision({ opportunityId, ...decision, actor: OWNER,
     storage: world.storage, getCachedSourceHealth: getSourceHealth });
   assert.equal(result.ok, true, JSON.stringify(result));
 }
 
 /** What the listing's card says holds its campaign, and what the Pursued deals tracker says. */
-async function shownHold(world, opportunityId) {
+export async function shownHold(world, opportunityId) {
   const now = world.clock.peek();
   const { hold } = await getPursueCimReleaseReport({ storage: world.storage, opportunityId, now });
   const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin', now });
@@ -1020,7 +1023,7 @@ async function shownHold(world, opportunityId) {
 }
 
 /** A running campaign with its first email still ahead, or already sent with follow-up 1 ahead. */
-async function runningCampaign(t, createBackend, { firstEmailSent }) {
+export async function runningCampaign(t, createBackend, { firstEmailSent }) {
   const world = await createWorld(t, createBackend, { start: START });
   await ownerTurnsSendingOn(world);
   const opportunityId = await seedDeal(world, { opportunityId: 'opp-held', name: 'Acme Plumbing',
@@ -1035,7 +1038,7 @@ async function runningCampaign(t, createBackend, { firstEmailSent }) {
 }
 
 // Three days of runs with an email due, and nothing goes out.
-async function nothingGoesOut(world, days = ['2030-01-09', '2030-01-10', '2030-01-11']) {
+export async function nothingGoesOut(world, days = ['2030-01-09', '2030-01-10', '2030-01-11']) {
   const attempts = world.mailProvider.attempts.length;
   for (const day of days) {
     const run = await sendAt(world, pacific(day, '08:05'));
@@ -1044,10 +1047,10 @@ async function nothingGoesOut(world, days = ['2030-01-09', '2030-01-10', '2030-0
   assert.equal(world.mailProvider.attempts.length, attempts);
 }
 
-const rescored = (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
+export const rescored = (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
   SET semantic_digest = 'sd-rescored', score_fingerprint = 'fp-rescored' WHERE opportunity_id = ?`, opportunityId);
 
-/** Each way the owner's Pursue stops being current, what the card says, and the clicks it names. */
+/** Each hold the owner can clear, what the card says, and the clicks it names. */
 const RESUMABLE_HOLDS = [
   { change: rescored, hold: ['review-out-of-date'], clicks: [{ markReviewed: true }] },
   { change: (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'normal' }),
@@ -1095,6 +1098,33 @@ const LISTING_CHANGES = [
     SET discovery_revision = discovery_revision + 1 WHERE opportunity_id = ?`, opportunityId)],
 ];
 
+/** Each thing the owner or a scoring run does that stops a campaign's emails with no way to restart them. */
+const HOLDS_FOR_GOOD = [
+  ["the broker's email on the CRM record was edited", async (world, opportunityId) => {
+    const { crm_submission_id: id } = await world.campaignFor(opportunityId);
+    const { updated_at: expected } = await world.storage.getSubmission(id);
+    const edited = await updateSubmissionWorkflow(id, { broker_email: 'jordan@newfirm.test',
+      expected_updated_at: expected }, { storage: world.storage, actor: OWNER });
+    assert.equal(edited?.broker_email, 'jordan@newfirm.test', JSON.stringify(edited));
+  }, ['broker-changed']],
+  ['the owner logged a call from the broker', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { channel: 'phone', fromAddress: BROKER_EMAIL }), ['contact-logged']],
+  ['the deal now scores too low', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
+    SET should_remove = TRUE, fit_score = 40 WHERE opportunity_id = ?`, opportunityId), ['marked-for-removal']],
+];
+
+/** Every run skips the campaign, so the card and the tracker say it is on hold. */
+function heldForGood({ change, hold, firstEmailSent }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    await change(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+    await nothingGoesOut(world);
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+  };
+}
+
 /** The older Pass (POST /api/admin/deal-hunter/dispositions) leaves the campaign running, but held. */
 async function heldByOlderPass(t, createBackend) {
   const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
@@ -1104,6 +1134,19 @@ async function heldByOlderPass(t, createBackend) {
   assert.equal(passed.ok, true, JSON.stringify(passed));
   assert.deepEqual(await shownHold(world, opportunityId), ['passed']);
   await nothingGoesOut(world);
+}
+
+/** The contact rule off holds every campaign that runs under it, and its card says so. */
+async function heldByContactRule(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await world.control('contact_rule', false);
+  assert.deepEqual(await shownHold(world, opportunityId), ['contact-rule-off']);
+  await nothingGoesOut(world);
+  await world.control('contact_rule', true);
+  assert.deepEqual(await shownHold(world, opportunityId), []);
+  const resumed = await sendAt(world, pacific('2030-01-14', '08:05'));
+  assert.equal(resumed.sentFollowUps, 1, JSON.stringify(resumed));
 }
 
 /** Nothing the owner can press restarts it, so the card only offers Stop. */
@@ -1167,4 +1210,8 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     `a campaign whose listing changed (${name}) shows on hold, and nothing but Stop is left`,
     heldForGoodByListingChange(change)]),
   ['a campaign whose listing the older Pass dismissed shows on hold and sends nothing', heldByOlderPass],
+  ...HOLDS_FOR_GOOD.flatMap(([name, change, hold]) => [false, true].map((firstEmailSent) => [
+    `a campaign shows on hold when ${name} ${firstEmailSent ? 'after' : 'before'} the first email`,
+    heldForGood({ change, hold, firstEmailSent })])),
+  ['turning the contact rule off holds a campaign, says so, and turning it on again sends', heldByContactRule],
 ]);

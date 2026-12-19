@@ -98,6 +98,44 @@ function followUpCadence({ touch, campaign, timezone }) {
 }
 
 /**
+ * The authority a campaign's next email is judged by, from its durable records
+ * (`storage.readCimFollowUpAuthority`) and the broker-materials authority.
+ */
+export function pursueCampaignAuthority({ durable, broker }) {
+  const opportunityId = durable.touch.opportunity_id;
+  const address = lower(durable.conversation?.recipient_address);
+  const options = (broker.recipientOptions ?? []).filter((option) => lower(option?.email) === address);
+  const option = address && options.length === 1 ? options[0] : null;
+  const signals = durable.signals ?? {};
+  return {
+    touch: durable.touch,
+    campaign: durable.campaign,
+    conversation: durable.conversation,
+    opportunity: durable.opportunity,
+    crmOwnership: durable.crmOwnership,
+    crmSubmission: durable.crmSubmission,
+    timezone: durable.timezone,
+    activation: durable.activation,
+    initial: durable.initial ?? null,
+    recipient: {
+      address: option?.email ?? '',
+      fingerprint: recipientFingerprint(opportunityId, option),
+      firstName: option?.firstName ?? '',
+      displayName: option?.displayName ?? '',
+    },
+    terminal: {
+      replyReceived: signals.replyReceived === true,
+      materialsReceived: broker.materialsState?.materialsReceived === true,
+      advancedDiligence: broker.materialsState?.advancedBeyondBrokerOutreach === true,
+      suppressed: signals.suppressed === true || Boolean(broker.suppression),
+      unsafeDelivery: signals.unsafeDelivery === true,
+      providerPending: signals.providerPending === true,
+      providerAmbiguous: signals.providerAmbiguous === true,
+    },
+  };
+}
+
+/**
  * Reads the authority `runCimFollowUpPreparation` checks before and after its claim. Durable
  * records come from `storage.readCimFollowUpAuthority`; the recipient and the materials state
  * come from the broker-materials authority (`loadMemberAuthority`, the same reader the final
@@ -136,36 +174,7 @@ export async function loadPursueFollowUpAuthority({ candidate, storage, now,
     || (broker.preparationBlockers ?? []).some((item) => UNAVAILABLE_AUTHORITY.has(item?.code))) {
     return null;
   }
-  const address = lower(durable.conversation?.recipient_address);
-  const options = (broker.recipientOptions ?? []).filter((option) => lower(option?.email) === address);
-  const option = address && options.length === 1 ? options[0] : null;
-  const signals = durable.signals ?? {};
-  return {
-    touch: durable.touch,
-    campaign: durable.campaign,
-    conversation: durable.conversation,
-    opportunity: durable.opportunity,
-    crmOwnership: durable.crmOwnership,
-    crmSubmission: durable.crmSubmission,
-    timezone: durable.timezone,
-    activation: durable.activation,
-    initial: durable.initial ?? null,
-    recipient: {
-      address: option?.email ?? '',
-      fingerprint: recipientFingerprint(opportunityId, option),
-      firstName: option?.firstName ?? '',
-      displayName: option?.displayName ?? '',
-    },
-    terminal: {
-      replyReceived: signals.replyReceived === true,
-      materialsReceived: broker.materialsState?.materialsReceived === true,
-      advancedDiligence: broker.materialsState?.advancedBeyondBrokerOutreach === true,
-      suppressed: signals.suppressed === true || Boolean(broker.suppression),
-      unsafeDelivery: signals.unsafeDelivery === true,
-      providerPending: signals.providerPending === true,
-      providerAmbiguous: signals.providerAmbiguous === true,
-    },
-  };
+  return pursueCampaignAuthority({ durable, broker });
 }
 
 /**

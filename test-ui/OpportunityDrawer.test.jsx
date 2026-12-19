@@ -507,6 +507,31 @@ describe('Opportunity drawer', () => {
     [['listing-changed'], 'The listing changed after this campaign started',
       "This campaign can't start again. Press Stop CIM campaign, then write to the broker yourself if you're still interested."],
     [['passed'], 'You passed on this deal', 'Press Stop CIM campaign to end the campaign.'],
+    [['contact-rule-off'], 'The contact rule is off',
+      'To send again, open Operations and turn on the contact rule under Email sending.'],
+    [['contact-rule-off', 'review-out-of-date', 'priority-not-high'],
+      'The contact rule is off, the deal changed, and its priority is no longer high',
+      'To send again, open Operations, turn on the contact rule under Email sending, find the deal in Opportunity triage, press Mark reviewed and set its priority to high.'],
+    [['contact-logged'], 'A call or message from the broker is logged for this deal',
+      "The app doesn't email a broker about a deal they've been in touch about. Press Stop CIM campaign, then answer them yourself."],
+    [['materials-in'], 'This deal already has materials, or is past asking for them',
+      'Press Stop CIM campaign to end the campaign.'],
+    [['address-suppressed'], "The broker's address can't be emailed",
+      'An email to it bounced, or they asked not to be emailed. Press Stop CIM campaign, then reach the broker another way.'],
+    [['timezone-changed'], "The deal's time zone changed after this campaign started",
+      "This campaign can't start again. Press Stop CIM campaign, then write to the broker yourself if you're still interested."],
+    [['marked-for-removal'], 'The deal scores too low, or is marked for removal',
+      "The app doesn't email about these deals, and Mark reviewed doesn't change that. Press Stop CIM campaign, then write to the broker yourself if you're still interested."],
+    [['broker-changed'], "The broker's contact details changed after this campaign started",
+      "The app won't email the old contact or the new one for this campaign. Press Stop CIM campaign, then write to the broker yourself."],
+    [['older-request'], 'This deal already has an older CIM request',
+      "The app doesn't ask twice for the same deal. Press Stop CIM campaign, then follow up on that request yourself."],
+    [['identity-unclear'], "The app can't tell which deal this listing belongs to",
+      'It may be the same business as another deal. Press Stop CIM campaign, then write to the broker yourself.'],
+    [['other'], "The app can't send this right now",
+      "A check it makes before every email doesn't pass. It tries again in every run, but this may not clear. Press Stop CIM campaign to end the campaign, or write to the broker yourself."],
+    [['a-reason-this-page-does-not-know'], "The app can't send this right now",
+      "A check it makes before every email doesn't pass. It tries again in every run, but this may not clear. Press Stop CIM campaign to end the campaign, or write to the broker yourself."],
   ])('shows a campaign held for %j as on hold, not active, with what the owner can do', (hold, title, action) => {
     render(<OpportunityDrawer cimRelease={cimReleaseFixture({ hold, automaticReplies: 1, pause: { paused: false },
       status: { code: 'provider_accepted', reason: '', actionRequired: false },
@@ -522,6 +547,47 @@ describe('Opportunity drawer', () => {
     const card = within(screen.getByRole('region', { name: 'Pursue CIM canary' }));
     expect(card.getAllByText('On Hold')).toHaveLength(2);
     expect(card.queryByText(/Active Follow Up|Provider Accepted/)).not.toBeInTheDocument();
+  });
+
+  test("says a campaign whose hold can't be read can't be checked, not that it runs", () => {
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({ hold: ['unreadable'], automaticReplies: 1,
+      pause: { paused: false }, status: { code: 'provider_accepted', reason: '', actionRequired: false },
+      campaign: { ...cimReleaseFixture().campaign, state: 'active-follow-up' },
+    })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
+    expect(region.getByText("This campaign can't be checked right now")).toBeVisible();
+    expect(region.getByText("The app couldn't read whether its next email can go out. Open this deal again in a few minutes. Nothing is sent without that check.")).toBeVisible();
+    expect(region.queryByText(/emails continue|Nothing is being sent/)).not.toBeInTheDocument();
+    expect(screen.getByText(/CIM: Campaign Not Checked/)).toBeVisible();
+    const card = within(screen.getByRole('region', { name: 'Pursue CIM canary' }));
+    expect(card.getAllByText('Not Checked')).toHaveLength(2);
+    expect(card.queryByText(/Active Follow Up|Provider Accepted|On Hold/)).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ['an older request is still open', {}, { existingRequest: { id: 'r1', status: 'sent', deliveryState: 'delivered' } }],
+    ['the deal was passed', { opportunity: { dismissed: true } }, {}],
+  ])('shows why a campaign is on hold even when %s', (_name, detail, brokerMaterials) => {
+    const base = detailFixture();
+    render(<OpportunityDrawer brokerMaterialsState={{ data: brokerMaterials }}
+      cimRelease={cimReleaseFixture({ hold: ['older-request'], campaign: { ...cimReleaseFixture().campaign, state: 'active-follow-up' } })}
+      detail={{ ...base, opportunity: { ...base.opportunity, ...detail.opportunity }, brokerMaterials: { ...base.brokerMaterials, ...brokerMaterials } }}
+      onAction={vi.fn()} onClose={vi.fn()} />);
+
+    const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
+    expect(region.getByText('This deal already has an older CIM request')).toBeVisible();
+  });
+
+  test('says since when an email has been due that keeps not going out', () => {
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({ hold: [], lateSince: '2030-01-09T16:00:00.000Z',
+      status: { code: 'provider_accepted', reason: '', actionRequired: false },
+      campaign: { ...cimReleaseFixture().campaign, state: 'active-follow-up' },
+    })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
+    expect(region.getByText('The next email is late')).toBeVisible();
+    expect(region.getByText(/^It was due Jan 9, 2030.* and hasn't gone out yet\. The app keeps trying\. Operations, Email sending shows what its last runs did\.$/)).toBeVisible();
   });
 
   test('does not say emails continue while all sending is paused', () => {

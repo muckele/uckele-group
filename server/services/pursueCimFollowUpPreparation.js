@@ -4,12 +4,16 @@ function result(blockedReason, extra = {}) {
   return { prepared: false, blockedReason, transmission: null, reservation: null, ...extra };
 }
 
-function authorityBlock(authority, candidate, at) {
+/**
+ * What stops every email of a campaign, first ones included. The on-hold card
+ * (pursueCimHold.js) asks it too.
+ */
+export function cimCampaignAuthorityBlock(authority, candidate, at) {
   if (!authority || typeof authority !== 'object') return 'authority_unavailable';
   const { touch, campaign, conversation, opportunity, crmOwnership, crmSubmission,
-    recipient, terminal, activation } = authority;
+    recipient, terminal } = authority;
   if (!touch || !campaign || !conversation || !opportunity || !crmOwnership
-    || !crmSubmission || !recipient || !terminal || !activation) return 'authority_unavailable';
+    || !crmSubmission || !recipient || !terminal) return 'authority_unavailable';
   if (campaign.local_expiry_at && Date.parse(campaign.local_expiry_at) <= Date.parse(at)) {
     return 'campaign_expired';
   }
@@ -39,9 +43,17 @@ function authorityBlock(authority, candidate, at) {
   }
   if (conversation.recipient_address !== candidate.recipient_address
     || recipient.address !== candidate.recipient_address) return 'recipient_changed';
-  if (campaign.state !== 'active-follow-up' || conversation.state !== 'open'
-    || opportunity.status !== 'active' || touch.kind === 'initial'
+  if (conversation.state !== 'open' || opportunity.status !== 'active'
     || !['scheduled', 'claimed'].includes(touch.state)) return 'authority_changed';
+  return null;
+}
+
+function authorityBlock(authority, candidate, at) {
+  const { touch, campaign, activation } = authority ?? {};
+  if (!activation) return 'authority_unavailable';
+  const block = cimCampaignAuthorityBlock(authority, candidate, at);
+  if (block) return block;
+  if (campaign.state !== 'active-follow-up' || touch.kind === 'initial') return 'authority_changed';
   if (activation.id !== candidate.activation_id || activation.capability !== 'fl04c-followup'
     || activation.status !== 'current' || activation.mode !== 'active'
     || (activation.expires_at && Date.parse(activation.expires_at) <= Date.parse(at))) {

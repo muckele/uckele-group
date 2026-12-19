@@ -58,7 +58,8 @@ function authorityDigestMatches(authority) {
   return canonicalDigest(canonical) === authorityDigest;
 }
 
-function brokerAuthorityBlockedReason(authority) {
+/** The gate's refusal for a listing's broker-materials evidence, or null when it may be emailed about. */
+export function brokerAuthorityBlockedReason(authority) {
   const blockers = Array.isArray(authority?.preparationBlockerCodes)
     ? authority.preparationBlockerCodes : [];
   if (authority?.priorRequestPresent
@@ -3322,6 +3323,13 @@ export function createPursueCimSqliteTransitions(database, {
         ORDER BY t.due_at, t.id
         LIMIT @limit
       `).all({ activationId: activation.id, at, limit, ...cursor });
+    },
+    /** The final gate's latest refusal of a prepared email: `{ reasonCode, occurredAt }`, or null. */
+    async readLatestCimGateRefusal({ transmissionId } = {}) {
+      return database.prepare(`SELECT reason_code AS reasonCode, occurred_at AS occurredAt
+        FROM deal_hunter_cim_audit_events
+        WHERE event_type = 'final-gate-blocked' AND transmission_id = ?
+        ORDER BY occurred_at DESC, id DESC LIMIT 1`).get(requiredText(transmissionId, 'transmissionId')) ?? null;
     },
     /**
      * The durable authority a follow-up is prepared under: its touch, campaign, conversation,

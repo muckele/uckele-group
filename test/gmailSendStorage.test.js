@@ -466,6 +466,7 @@ function postgrestOver(database, reads = []) {
     const values = [];
     const orders = [];
     let columns = '*';
+    let limited = -1;
     const query = {
       select(list) { columns = list; return query; },
       // A jsonb column holding every one of the items in `json`. Like PostgREST, only JSON text
@@ -502,7 +503,17 @@ function postgrestOver(database, reads = []) {
         where.push(`${column} IS NULL`);
         return query;
       },
-      order(column) { orders.push(column); return query; },
+      order(column, { ascending = true } = {}) {
+        orders.push(ascending ? column : `${column} DESC`);
+        return query;
+      },
+      limit(count) { limited = count; return query; },
+      async maybeSingle() {
+        const data = database.prepare(`SELECT ${columns} FROM ${table} WHERE ${where.join(' AND ')}
+          ORDER BY ${orders.join(', ')} LIMIT ?`).all(...values, limited);
+        assert.ok(data.length <= 1, 'maybeSingle reads at most one row');
+        return { data: data[0] ?? null, error: null };
+      },
       async range(from, to) {
         assert.ok(orders.length > 0, 'a paged read is ordered');
         reads.push({ table, where: [...where] });
@@ -515,6 +526,25 @@ function postgrestOver(database, reads = []) {
     return query;
   } };
 }
+
+test('the final gate\'s latest refusal of one email reads the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  database.exec('PRAGMA foreign_keys = OFF');
+  const event = database.prepare(`INSERT INTO deal_hunter_cim_audit_events (id, event_type, transmission_id,
+    reason_code, actor, source, occurred_at, metadata) VALUES (?, ?, ?, ?, 'sender', 'test', ?, '{}')`);
+  event.run('refusal-1', 'final-gate-blocked', 'transmission-a', 'outside_send_window', at);
+  event.run('refusal-2', 'final-gate-blocked', 'transmission-a', 'outbox_changed', later);
+  event.run('refusal-3', 'final-gate-blocked', 'transmission-b', 'payload_changed', later);
+  event.run('prepared', 'transmission-prepared', 'transmission-c', null, later);
+  for (const adapter of [storage, supabase]) {
+    assert.deepEqual(await adapter.readLatestCimGateRefusal({ transmissionId: 'transmission-a' }),
+      { reasonCode: 'outbox_changed', occurredAt: later });
+    assert.equal(await adapter.readLatestCimGateRefusal({ transmissionId: 'transmission-c' }), null);
+    await assert.rejects(adapter.readLatestCimGateRefusal({}));
+  }
+});
 
 test('broker contacts group every listing by address, the same from both adapters', async (t) => {
   const { storage, database } = openStorage(t);

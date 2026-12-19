@@ -1561,6 +1561,21 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         decision: byId.get(row.decision_event_id) ?? null }));
     },
 
+    /** The final gate's latest refusal of a prepared email: `{ reasonCode, occurredAt }`, or null. */
+    async readLatestCimGateRefusal({ transmissionId } = {}) {
+      if (typeof transmissionId !== 'string' || !transmissionId
+        || transmissionId.length > 240 || transmissionId.trim() !== transmissionId) {
+        throw new Error('Invalid Pursue CIM transmission id');
+      }
+      const { data, error } = await client.from('deal_hunter_cim_audit_events')
+        .select('reason_code,occurred_at').eq('event_type', 'final-gate-blocked')
+        .eq('transmission_id', transmissionId)
+        .order('occurred_at', { ascending: false }).order('id', { ascending: false })
+        .limit(1).maybeSingle();
+      if (error) throw error;
+      return data ? { reasonCode: data.reason_code, occurredAt: data.occurred_at } : null;
+    },
+
     async readCimFollowUpAuthority({ touchId, now } = {}) {
       if (typeof touchId !== 'string' || !touchId.trim() || touchId.length > 240
         || typeof now !== 'string' || !Number.isFinite(Date.parse(now))) {

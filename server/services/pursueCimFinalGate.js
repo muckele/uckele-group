@@ -205,7 +205,7 @@ async function defaultProviderReadiness({ storage, providerProfile, now, config 
   }, { providerProfile, now });
 }
 
-function materialAuthorityEvidence(authority) {
+export function materialAuthorityEvidence(authority) {
   const materials = authority?.materialsState ?? evaluateAcquisitionMaterialsState({});
   const canonical = {
     materialsReceived: materials?.materialsReceived === true,
@@ -222,7 +222,7 @@ function materialAuthorityEvidence(authority) {
   return { ...canonical, authorityDigest: digest(canonical) };
 }
 
-function recipientAuthorityEvidence(authority, opportunityId, recipientAddress) {
+export function recipientAuthorityEvidence(authority, opportunityId, recipientAddress) {
   const recipient = (authority?.recipientOptions ?? []).find((candidate) =>
     String(candidate?.email ?? '').toLowerCase() === String(recipientAddress ?? '').toLowerCase());
   const canonical = {
@@ -295,6 +295,26 @@ function durableSnapshot(context) {
 function failure(reason, reconciliationOnly = false) {
   return { authorized: false, blockedReason: reason, transmission: null,
     boundaryNonceDigest: null, reconciliationOnly };
+}
+
+/**
+ * What the gate reads live about one listing in a transmission. The on-hold card
+ * (pursueCimHold.js) reads it here too, so it can't miss something the gate looks at.
+ */
+export async function readCimMemberAuthority({ storage, opportunityId, now,
+  loadMemberAuthority = loadBrokerMaterialsAuthority,
+  readCurrentAuthority = readCurrentCimAuthority }) {
+  try {
+    const [brokerAuthority, currentAuthority] = await Promise.all([
+      loadMemberAuthority({ opportunityId, storage, now: new Date(now) }),
+      readCurrentAuthority({ storage, opportunityId }),
+    ]);
+    return { brokerAuthority, currentAuthority };
+  } catch {
+    return { brokerAuthority: {}, currentAuthority: { opportunityId, blocked: true,
+      blockers: ['source-authority-unavailable'], sourceRows: [], sourceStates: [],
+      identityExceptions: [], sourceHealth: { healthy: false, issues: ['unavailable'] } } };
+  }
 }
 
 export async function authorizePreparedCimTransmission({
@@ -441,19 +461,8 @@ export async function authorizePreparedCimTransmission({
   const members = [];
   for (const member of context.members) {
     const opportunityId = member.opportunity?.opportunity_id ?? member.membership?.opportunity_id;
-    let brokerAuthority;
-    let currentAuthority;
-    try {
-      [brokerAuthority, currentAuthority] = await Promise.all([
-        loadMemberAuthority({ opportunityId, storage, now: new Date(gateInstant) }),
-        readCurrentAuthority({ storage, opportunityId }),
-      ]);
-    } catch {
-      brokerAuthority = {};
-      currentAuthority = { opportunityId, blocked: true,
-        blockers: ['source-authority-unavailable'], sourceRows: [], sourceStates: [],
-        identityExceptions: [], sourceHealth: { healthy: false, issues: ['unavailable'] } };
-    }
+    const { brokerAuthority, currentAuthority } = await readCimMemberAuthority({ storage,
+      opportunityId, now: gateInstant, loadMemberAuthority, readCurrentAuthority });
     if (controlledMailboxProfile) {
       const contextRevision = Number(member.opportunity?.campaign_authority_revision);
       const currentRevision = Number(currentAuthority?.opportunity?.campaign_authority_revision);

@@ -441,15 +441,28 @@ and contact your engineer. Don't go on to step 6.
   starts nothing and says: "The app can't check your inbox for mail from this broker's address,
   so it won't email them. Write to them yourself." A campaign to such an address that was already
   running shows **The app can't check this broker's mail** and sends nothing.
-- **A campaign can be on hold.** Every run skips it, and the listing shows **On Hold**, what changed
-  and what to do. The Pursued deals tracker says **On hold** too; the Inbox list doesn't.
-  - If the deal changed since you reviewed it, or its priority is no longer high, the hold clears
-    when you put that right: **Operations** → **Opportunity triage** → **All scored**, search for
-    the deal, then press **Mark reviewed** or set its priority back to **high**. A follow-up that
-    came due meanwhile goes out the next weekday morning.
-  - If the listing's own facts changed after the campaign started, nothing restarts it. Press
-    **Stop CIM campaign** and write to the broker yourself if you're still interested.
-  - Pursuing the deal again clears neither kind: the app says a campaign is already running.
+- **A campaign can be on hold.** Every run skips it, and the listing shows **On Hold**, why, and
+  what to do. The Pursued deals tracker says **On hold** too; the Inbox list doesn't.
+  - You can clear three of them, and the listing says how. If more than one applies, clear them all.
+    The deal changed since you reviewed it, or its priority is no longer high: **Operations** →
+    **Opportunity triage** → **All scored**, search for the deal, then press **Mark reviewed** or
+    set its priority back to **high**. The contact rule is off: turn it on in **Operations** →
+    **Email sending**. A follow-up that came due meanwhile goes out the next weekday morning.
+  - For every other reason the listing doesn't offer to send again: press **Stop CIM campaign** and
+    write to the broker yourself if you're still interested. Those are: the listing's own facts or
+    time zone changed after the campaign started, you logged a call or message from the broker, you
+    passed on the deal, it scores under 45 or is marked for removal (**Mark reviewed** doesn't
+    change that), the broker's contact details changed, the deal has an older CIM request, its
+    materials arrived, the address bounced or opted out, or the app can't tell which deal the
+    listing belongs to.
+  - **The app can't send this right now** means a check it makes before every email doesn't pass,
+    for a reason without its own wording. It tries again in every run.
+  - **This campaign can't be checked right now** means the app couldn't read the records it needs;
+    the tracker then says **Status unavailable**. Nothing is sent without that check.
+  - Pursuing the deal again clears none of them: the app says a campaign is already running.
+- **The next email is late** shows on a listing whose next email has been due for more than four
+  days with no hold and no pause. It's often waiting its turn: a broker gets one email a day across
+  all their listings. If it stays, look at **Last runs** in **Operations** → **Email sending**.
 - **The app checks before it sends.** Besides the check every 5 minutes, the sender looks for new
   broker email itself whenever something is due, and again for that one broker right before each
   email goes out.

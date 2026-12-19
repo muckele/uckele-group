@@ -650,6 +650,7 @@ test('an address the mailbox search cannot take is never emailed, and holds no o
     opportunityId: w.campaigns[suffix].opportunityId, now: w.clock.peek().toISOString(),
     getPauseStatus: async () => ({ paused: false }) });
   assert.equal((await report('a')).recipientAuthority.searchable, false);
+  assert.deepEqual((await report('a')).hold, ['address-unsearchable']);
   assert.equal((await report('c')).recipientAuthority.searchable, true);
 });
 

@@ -34,7 +34,8 @@ async function mapWithConcurrency(items, limit, fn) {
 // The status and the three inputs the stop route needs, from a release report.
 function releaseOf(report) {
   return {
-    status: report.status,
+    // Never a normal status for a campaign whose hold couldn't be read.
+    status: report.hold.includes('unreadable') ? null : report.status,
     onHold: report.hold.length > 0,
     canStop: report.actions.canStop,
     campaign: report.campaign ? { id: report.campaign.id, state: report.campaign.state,
@@ -44,7 +45,8 @@ function releaseOf(report) {
 
 /**
  * One tracker row. `release` is `{ status, onHold, canStop, campaign }`, or null when its report could
- * not be read. Only an admin gets `gmailThreadUrl` and `needsAction.replyId`.
+ * not be read; `status` is null when only its hold couldn't be. Only an admin gets `gmailThreadUrl`
+ * and `needsAction.replyId`.
  */
 export function buildPursuedDealRow({ bundle, projection, release, role, gmailAddress }) {
   const isAdmin = role === 'admin';
