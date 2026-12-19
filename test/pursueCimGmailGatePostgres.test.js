@@ -21,6 +21,7 @@ import { reconcileUnrecordedPursueSends, sweepExpiredPursueCampaigns } from '../
 import { syncPursueGmailCapabilities } from '../server/services/pursueGmailCapabilities.js';
 import { createSupabaseStorage } from '../server/storage/supabase.js';
 import { sha256, stableCanonicalJson } from '../server/utils/security.js';
+import { columnExpression } from './fixtures/postgresServiceRoleClient.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const integrationEnabled = process.env.DEAL_HUNTER_POSTGRES_INTEGRATION === '1';
@@ -80,19 +81,26 @@ function serviceRoleClient(container, database) {
       let single = '';
       const value = (item) => (item === null ? 'null' : `$v$${String(item)}$v$`);
       const column = (name) => {
+        if (name.includes('->')) return columnExpression(name)[1];
         if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`unsupported column ${name}`);
         return `t.${name}`;
       };
       const read = async () => {
         const filter = where.length ? `where ${where.join(' and ')}` : '';
         const order = orders.length ? `order by ${orders.join(', ')}` : '';
+        const selected = columns === '*' ? null : columns.split(',').map((name) => name.trim());
+        // `alias:col->key->>key` reads one value out of a jsonb column, under its alias.
+        const nested = (selected ?? []).filter((name) => name.includes('->')).map(columnExpression);
         const rows = JSON.parse(sql(`select coalesce(jsonb_agg(to_jsonb(q) - '__ord'
-          order by q.__ord), '[]'::jsonb)::text from (select t.*, row_number() over
+          order by q.__ord), '[]'::jsonb)::text from (select ${
+  [...nested.map(([alias, expression]) => `${expression} as "nested:${alias}"`), 't.*'].join(', ')}, row_number() over
           (${order}) as __ord from public.${table} t ${filter}
           ${order} ${limit === null ? '' : `limit ${limit}`} offset ${offset}) q;`));
-        const wanted = columns === '*' ? null : columns.split(',').map((name) => name.trim());
-        const projected = wanted ? rows.map((row) => Object.fromEntries(wanted
-          .map((name) => [name, row[name]]))) : rows;
+        const projected = selected ? rows.map((row) => Object.fromEntries(selected.map((name) => {
+          if (!name.includes('->')) return [name, row[name]];
+          const [alias] = columnExpression(name);
+          return [alias, row[`nested:${alias}`]];
+        }))) : rows;
         if (!single) return { data: projected, error: null };
         if (single === 'single' && projected.length !== 1) {
           return { data: null, error: new Error('expected one row') };

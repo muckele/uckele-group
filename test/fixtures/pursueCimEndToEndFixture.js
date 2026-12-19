@@ -661,8 +661,9 @@ async function olderCimRequest(world, opportunityId) {
   const alias = `cim-${id}@inbound.test`;
   const at = new Date(world.clock.peek().getTime() - 5 * 24 * HOUR).toISOString();
   await world.storage.upsertDealHunterCimRequest({ id, created_at: at, updated_at: at, deal_key: 'old-deal',
-    submission_id: submissionId, recipient_email: BROKER_EMAIL, status: 'sent', request_state: 'provider_accepted',
-    provider_message_id: 'resend-1', first_requested_at: at, first_provider_accepted_at: at, reply_to_address: alias });
+    opportunity_id: opportunityId, submission_id: submissionId, recipient_email: BROKER_EMAIL,
+    status: 'sent', request_state: 'provider_accepted', provider_message_id: 'resend-1',
+    first_requested_at: at, first_provider_accepted_at: at, reply_to_address: alias });
   let messages = 0;
   return async (fromEmail) => {
     messages += 1;
@@ -1769,10 +1770,14 @@ async function heldByOlderPass(t, createBackend) {
   const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
   world.clock.set(pacific('2030-01-07', '12:00'));
   await ownerPassesTheOlderWay(world, opportunityId);
-  assert.deepEqual(await shownHold(world, opportunityId), ['passed']);
+  // This Pass archives the CRM record. On Postgres a trigger ends the campaign with that write; on
+  // SQLite it is on hold until the next reply check.
+  const atOnce = (await world.campaignFor(opportunityId)).state === 'stopped';
+  assert.deepEqual(await shownHold(world, opportunityId), atOnce ? [] : ['passed']);
   await nothingGoesOut(world);
   const campaign = await world.campaignFor(opportunityId);
-  assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'campaign_stopped']);
+  assert.deepEqual([campaign.state, campaign.reason_code],
+    ['stopped', atOnce ? 'crm_archived' : 'campaign_stopped']);
 }
 
 /** The contact rule off holds every campaign that runs under it, and its card says so. */
@@ -1930,7 +1935,7 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...LISTING_CHANGES.map(([name, change]) => [
     `a campaign whose listing changed (${name}) shows on hold, and nothing but Stop is left`,
     heldForGoodByListingChange(change)]),
-  ['a campaign whose listing the older Pass dismissed shows on hold, and the next reply check stops it', heldByOlderPass],
+  ['the older Pass ends the campaign by the next reply check, and shows it on hold until then', heldByOlderPass],
   ...HOLDS_FOR_GOOD.flatMap(([name, change, hold]) => [false, true].map((firstEmailSent) => [
     `a campaign shows on hold when ${name} ${firstEmailSent ? 'after' : 'before'} the first email`,
     heldForGood({ change, hold, firstEmailSent })])),
