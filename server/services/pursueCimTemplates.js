@@ -77,8 +77,27 @@ function fill(template, values, escape) {
     .join('');
 }
 
+const strayPunctuation = /^[,;:.!?"“”‘’'()[\]*_|/\\–—-]+|[,;:.!?"“”‘’'()[\]*_|/\\–—-]+$/gu;
+const titleWord = /^(?:mr|mrs|ms|miss|mx|dr|prof|professor|rev)\.?$/i;
+const nameSuffix = /^(?:jr|sr|ii|iii|iv|esq|md|phd|cpa|mba|cbi)$/i;
+
+// "J.P." keeps its periods.
+const tidyName = (word) => (/^(?:\p{L}\.)+$/u.test(word) ? word : word.replace(strayPunctuation, ''));
+
+// The name after "Hi": the first word without stray punctuation ("SMITH, John" reads "SMITH").
+// A title alone is not a name, so it takes the surname ("Dr. Jane Lee" reads "Dr. Lee").
+function greetingName(brokerName) {
+  const [first = '', ...rest] = oneLine(brokerName).split(' ').filter(tidyName);
+  const title = first.replace(/[^\p{L}.]/gu, '');
+  if (!titleWord.test(title)) return tidyName(first);
+  // What follows a comma is a credential, not the surname.
+  const surname = rest.join(' ').split(',')[0].split(' ').map(tidyName)
+    .filter((word) => word && !nameSuffix.test(word)).at(-1);
+  return surname ? `${title} ${surname}` : '';
+}
+
 function greetingFor(brokerName) {
-  const firstName = oneLine(brokerName).split(' ')[0];
+  const firstName = greetingName(brokerName);
   return firstName ? { template: GREETING_TEMPLATE, values: { firstName } } : { template: GREETING_FALLBACK, values: {} };
 }
 

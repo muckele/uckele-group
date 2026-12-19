@@ -128,6 +128,21 @@ test('greeting falls back to Hi there, when brokerName is blank', () => {
   assert.ok(spaced.text.startsWith('Hi Jordan,\n\n'));
 });
 
+test('the greeting drops stray punctuation, and a title alone is not a name', () => {
+  for (const [brokerName, greeting] of [
+    ['SMITH, John', 'Hi SMITH,'], ['Jordan, CBI', 'Hi Jordan,'], ['(Jordan) Lee', 'Hi Jordan,'], ['"Jordan" Lee', 'Hi Jordan,'],
+    ['- Jordan Lee', 'Hi Jordan,'], ['Jordan.', 'Hi Jordan,'], ['Dr. Lee', 'Hi Dr. Lee,'], ['Dr Lee,', 'Hi Dr Lee,'],
+    ['Dr. Jane Lee', 'Hi Dr. Lee,'], ['Mr. John Smith Jr.', 'Hi Mr. Smith,'], ['Ms. Ana Ruiz, CPA', 'Hi Ms. Ruiz,'],
+    ['Dr.', 'Hi there,'], ['Mr', 'Hi there,'], ['Mrs.,', 'Hi there,'], ['Dr. Jr.', 'Hi there,'], [',', 'Hi there,'], [' - ', 'Hi there,'],
+    // Ordinary names are untouched.
+    ['Jean-Luc Roy', 'Hi Jean-Luc,'], ["D'Arcy Lee", "Hi D'Arcy,"], ['J.P. Lee', 'Hi J.P.,'], ['J. Lee', 'Hi J.,'], ['José Ruiz', 'Hi José,'],
+    ['Drew Lee', 'Hi Drew,'], ['Missy Lee', 'Hi Missy,'],
+  ]) {
+    const { text } = renderPursueCimEmail({ kind: 'initial', deal: { name: 'X HVAC', brokerName } });
+    assert.equal(text.split('\n')[0], greeting, brokerName);
+  }
+});
+
 test('digest changes with the sender name or the signature digest, and not with the deal', () => {
   const base = pursueCimWordingDigest(sender, signature);
   assert.match(base, /^[0-9a-f]{64}$/);
