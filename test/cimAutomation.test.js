@@ -21,6 +21,7 @@ import {
   recordCimResponseOutcome,
   recordCimReviewDecisions,
 } from '../server/services/cimAutomation.js';
+import { getConfig } from '../server/config.js';
 import { createSqliteStorage } from '../server/storage/sqlite.js';
 
 function sqliteApplicationDigest(sqlitePath) {
@@ -490,6 +491,15 @@ test('trusted Stage 2 candidate requires score 90, canonical identity, named exa
   assert.equal(assessCimStage2StaticCandidate(trustedDeal({ brokerEmail: 'info@example.test', brokerContacts: [{ name: 'Jane Broker', email: 'info@example.test', sourceColumn: 'Broker Email' }] }), { policy }).eligible, false);
   assert.equal(assessCimStage2StaticCandidate(trustedDeal({ brokerEmail: 'info+listing@example.test', brokerContacts: [{ name: 'Jane Broker', email: 'info+listing@example.test', sourceColumn: 'Broker Email' }] }), { policy }).eligible, false);
   assert.equal(assessCimStage2StaticCandidate(trustedDeal({ sourceId: 'deal-os-export', sourceRecords: [{ sourceId: 'deal-os-export' }] }), { policy }).eligible, false);
+});
+
+test('Stage 2 judges earnings by the current acquisition limits, under its own rule version', () => {
+  const policy = getCimStage2Policy(automationConfig());
+  const eligible = (annualProfit) => assessCimStage2StaticCandidate(trustedDeal({ annualProfit }), { policy }).eligible;
+  assert.deepEqual([349_999, 350_000, 1_250_000, 1_250_001].map(eligible), [false, true, true, false]);
+  // Reviews made under the old limits carry the old version, so they do not vouch for these.
+  assert.equal(getCimStage2Policy({}).rules.version, 'cim-stage2-trusted-rules-v3');
+  assert.equal(getConfig().dealHunter.cimAutomation.ruleVersion, 'cim-stage2-trusted-rules-v3');
 });
 
 test('Stage 2 evaluator blocks widened, warning-bearing, stale, or failed source coverage', () => {

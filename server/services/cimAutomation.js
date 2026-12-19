@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getConfig } from '../config.js';
+import { acquisitionLimits } from './acquisitionCriteria.js';
 import { getStorage } from '../storage/index.js';
 import { getEmailReadiness } from './emailReadiness.js';
 import { PURSUE_OWNERSHIP_REFUSAL_MESSAGE } from './pursueOwnership.js';
@@ -111,10 +112,10 @@ export function getCimStage2Policy(config = getConfig()) {
     maximumAgeHours: Number(configured.maximumSourceAgeHours || 24),
   };
   const rules = {
-    version: configured.ruleVersion || 'cim-stage2-trusted-rules-v2',
+    version: configured.ruleVersion || 'cim-stage2-trusted-rules-v3',
     minimumScore: Math.max(90, Number(configured.minimumScore || 90)),
-    minimumAnnualProfit: 300000,
-    maximumAnnualProfit: 750000,
+    minimumAnnualProfit: acquisitionLimits.minimumAnnualProfit,
+    maximumAnnualProfit: acquisitionLimits.maximumAnnualProfit,
     maximumProfitMultiple: Number(configured.maximumProfitMultiple || 4),
     trustedIndustryTerms,
     targetStates: trustedTargetStates,

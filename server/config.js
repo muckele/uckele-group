@@ -602,7 +602,7 @@ export function getConfig() {
         stage2MinimumUnchangedApprovalRate: Math.max(0.95, Math.min(numberFromEnv(process.env.DEAL_HUNTER_CIM_STAGE2_MIN_UNCHANGED_APPROVAL_RATE, 0.95), 1)),
         stage3MinimumReviews: Math.max(50, numberFromEnv(process.env.DEAL_HUNTER_CIM_STAGE3_MIN_REVIEWS, 50)),
         stage3MinimumApprovalRate: Math.max(0.9, Math.min(numberFromEnv(process.env.DEAL_HUNTER_CIM_STAGE3_MIN_APPROVAL_RATE, 0.9), 1)),
-        ruleVersion: 'cim-stage2-trusted-rules-v2',
+        ruleVersion: 'cim-stage2-trusted-rules-v3',
         sourcePolicyVersion: 'cim-stage2-smb-sheet-only-v1',
         minimumScore: Math.max(90, numberFromEnv(process.env.DEAL_HUNTER_CIM_AUTOMATION_MIN_SCORE, 90)),
         canaryDailyInitialCap: 1,
