@@ -72,6 +72,50 @@ test('a limit cell whose one number is a bound or not the number read goes to th
   assert.deepEqual(contradicted.notes, ['Years in business and the 5+ years answer disagree']);
 });
 
+test('a limit cell with a word that may change its meaning goes to the owner', () => {
+  for (const [header, note, values] of [
+    ['Asking Price', 'Asking price is not one clear amount', ['$1.6M (50% stake)', '$1,600,000 for 60% ownership', 'Minimum bid $1,500,000',
+      'Bids start $1,600,000', '$1.6M starting bid', 'CAD 1,600,000', 'C$1,600,000', '€1,600,000', '1.6M GBP', '1600000*', '$1.6M per location',
+      '$1.6M (reduced)', '$1.6M -']],
+    ['Annual Profit', 'Annual profit is not one clear amount', ['($520,000)', 'SDE ($520,000)', '$520,000 loss', '$520,000 gross profit',
+      '$520,000 projected', '$520K pro forma', '$520K adjusted / 310 actual', '$520,000 (2099)', '$520,000 in revenue']],
+    ['Annual Revenue', 'Annual revenue is not one clear amount', ['$2.1M projected', '$2.1M (run rate)', '$2.1M SDE']],
+    ['Profit Multiple', 'Profit multiple is not one clear number', ['3x negotiable to more', '3.1x forward', '3.1x+']],
+    ['Years Established', 'Years in business is not one clear number', ['60 days', '10 weeks', '25 years combined experience',
+      'Owner has 20 years experience', '6 months (seller 20 years in trade)', 'Acquired 1999, formed 2023', '1998 (reopened 2023)',
+      '2023 (founder since 1998)', '20 employees', '5 (months)', '5-']],
+  ]) {
+    for (const text of values) {
+      const result = imported({ [header]: text });
+      assert.deepEqual([result.group, result.notes], ['review', [note]], `${header}: ${text}`);
+    }
+  }
+});
+
+test('a paragraph in a limit cell goes to the owner, whatever follows its first words', () => {
+  const result = imported({ 'Asking Price': `$1,600,000${' (asking price)'.repeat(40)} for a 50% stake` });
+  assert.deepEqual([result.group, result.notes], ['review', ['Asking price is not one clear amount']]);
+});
+
+test('a "no" to five years stays a "no" with a reason behind it', () => {
+  for (const answer of ['No (3 yrs)', 'No - 3 years', 'No, opened 2023', 'Not yet']) {
+    const result = imported({ '5+ Years In Business': answer });
+    assert.deepEqual([result.group, result.notes], ['review', ['Years in business and the 5+ years answer disagree']], answer);
+    assert.deepEqual(imported({ '5+ Years In Business': answer, 'Years Established': '' }).failed, ['age'], answer);
+  }
+  for (const answer of ['N/A', 'No info', 'Not sure']) {
+    assert.equal(imported({ '5+ Years In Business': answer }).group, 'auto', answer);
+    assert.equal(imported({ '5+ Years In Business': answer, 'Years Established': '' }).group, 'needs-info', answer);
+  }
+});
+
+test('a count of locations is not the age of the business', () => {
+  assert.equal(imported({ 'Years Established': '3 locations, 24 years' }).group, 'auto');
+  assert.deepEqual(imported({ 'Years Established': '24 employees, 3 years' }).failed, ['age']);
+  assert.equal(imported({ 'Years Established': '3 locations, 1998' }).group, 'auto');
+  assert.equal(imported({ 'Years Established': '3rd generation, 1960' }).group, 'review');
+});
+
 test('a misread number is never judged: the amount the cell states is, or none', () => {
   const ids = { 'Annual Revenue': 'revenue', 'Annual Profit': 'profit', 'Asking Price': 'price' };
   // One amount beside a year, a period or a count: scored with that amount.
@@ -134,13 +178,17 @@ test('under five years is a fail, not a question', () => {
 test('one amount with an ordinary note stays automatic', () => {
   for (const [header, values] of Object.entries({
     'Asking Price': ['$1,500,000 (SBA eligible)', '$1.5M + inventory', '$1,950,000 + inventory', '$1.6M OBO', '1.6 million', '$1,900K',
-      'USD 1,600,000', '1600000', '$1,600,000.00', '$1,600,000 ($1.6M)', '$1,600,000 (10% down)', '$1.6M, 12,000 sq ft shop',
-      '$1.6M - 3 locations', '$1.6M as of 12/2025'],
-    'Annual Profit': ['$520,000 (2023)', 'SDE: 520,000', '520K'],
-    'Annual Revenue': ['$2,100,000 in 2024', '2.1MM'],
-    'Profit Multiple': ['3.1x', '3.1', '3.1x (2024 SDE)'],
+      'USD 1,600,000', '1600000', '$1,600,000.00', '$1,600,000 ($1.6M)', '$1,600,000 (10% down)',
+      '$1.6M - 3 locations', '$1.6M as of 12/2025', 'Asking: US$1,600,000', '$1,600,000 (3.1x SDE)', '$1.6M, SBA pre-qualified, firm',
+      '$1,600,000 (seller financing for 10%)', '$1.6M or best offer', '$1.6M (inventory not included)'],
+    'Annual Profit': ['$520,000 (2023)', 'SDE: 520,000', '520K', '$520k/yr', '$520,000 adj. EBITDA', '$520,000 + owner perks',
+      '$520,000 (25% margin)', 'Approx. $520,000', '~$520,000', '$520,000 (TTM 6/2025)', 'Cash Flow $520,000', '$520,000 SDE (last 12 months)'],
+    'Annual Revenue': ['$2,100,000 in 2024', '2.1MM', '$2,100,000 gross', "$2.1M FY'24", '$2.1M LTM', '$2.1M annual sales'],
+    'Profit Multiple': ['3.1x', '3.1', '3.1x (2024 SDE)', '3.1 times earnings', '3.1x EBITDA'],
     'Years Established': ['Est. 1998 (27 years)', '30 (current owner since 2023)', '25+ years', 'Over 30 years', 'Founded 01/15/1999',
-      '3 years under current owner; established 1998', '5', '5+'],
+      '3 years under current owner; established 1998', '5', '5+', '24 yrs, same owner', '20 plus', 'March 2001', "est. 1960's", '1990s',
+      'Family owned and operated since 1978', '1985; acquired by current owner 2022', '25 years (3 locations)', 'In business 24 years',
+      '2001-03-15', 'January 15, 1999', '1998 - present'],
   })) {
     for (const text of values) {
       const result = imported({ [header]: text });

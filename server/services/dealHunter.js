@@ -70,7 +70,7 @@ import { reconcileVerifiedCompleteGoogleSheetSourceSnapshot } from './dealHunter
 import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
-import { asJudged, readLimitCells, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
+import { asJudged, isNoAnswer, readLimitCells, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
 import { limitQuestionsBetween } from './dealCriteriaProfile.js';
 import {
   buildManualFollowUpCommunicationId,
@@ -565,8 +565,12 @@ function parseYearsEstablished(value, thisYear = new Date().getFullYear()) {
   // "Under 5 years" holds the number 5 but means younger, unless the cell gives an age as well.
   const under = yearsUpperBound(text);
   if (under?.young) return Math.max(parseYearsEstablished(under.rest, thisYear) ?? 0, youngerThanMinimumYears);
+  // "3 locations, 24 years" is 24.
+  const counted = /^\s*\d+\s+(?!years?\b|yrs?\b|plus\b|months?\b|mos?\b)[a-z]+\b.*?(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b/.exec(text);
+  if (counted) return Number(counted[1]);
   // "30 (current owner since 2023)" is 30 years; "3/1/2023" is a date.
-  const leading = /^\s*(\d+(?:\.\d+)?)(?![\d/.-])/.exec(text);
+  // "3 locations, 1998" and "3rd generation, 1960" start with a count, not an age.
+  const leading = /^\s*(\d+(?:\.\d+)?)(?![\d/.-]|st\b|nd\b|rd\b|th\b|\s+(?!years?\b|yrs?\b|plus\b|and\b|or\b|to\b)[a-z])/.exec(text);
   if (leading && Number(leading[1]) <= 250 && !/^\s*\d+(?:\.\d+)?\s*(?:months?|mos?)\b/.test(text)) return Number(leading[1]);
   const year = /(?:^|[^\d])(1[7-9]\d{2}|20\d{2})(?!\d)/.exec(text);
   if (year && Number(year[1]) <= thisYear) return Number(year[1]);
@@ -1002,10 +1006,6 @@ function isYes(value = '') {
   return /^(?:(?:yes|true|y)\b|1$)/i.test(normalizeText(value, 40));
 }
 
-function isNo(value = '') {
-  return /^(no|false|n|0)$/i.test(normalizeText(value, 40));
-}
-
 function buildQuestions(deal, matches, concerns) {
   const questions = [];
 
@@ -1259,7 +1259,7 @@ export function scoreDeal(deal, ledger = null) {
     score += 5;
     record?.adjust('age.flagged', 5, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
     strengths.push('Source marks this as 5+ years in business.');
-  } else if (isNo(deal.fiveYearsFlag)) {
+  } else if (isNoAnswer(deal.fiveYearsFlag)) {
     score -= 8;
     record?.adjust('age.young', -8, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');

@@ -5,7 +5,7 @@
 // amount, or null when there is no single one, goes to the scorer as `scoringAmounts`.
 // Keep this module free of storage and configuration imports.
 
-import { acquisitionLimits } from './acquisitionCriteria.js';
+import { acquisitionLimits, businessAgeYears } from './acquisitionCriteria.js';
 
 export const limitCellLabels = Object.freeze({
   annualProfit: 'Annual profit',
@@ -25,11 +25,26 @@ const notMoney = /^\s*(?:sq|sf\b|square|acres?\b|customers?\b|clients?\b|account
 // A bare number below this is a year, a count or a date, and no business is priced that low.
 const smallestAmount = 10_000;
 
-// "Under $2M", "from 3x", "$1.9M+": one number, but not the amount itself.
-const boundWords = 'under|over|above|below|from|starting at|starts at|at least|at most|up to|more than|less than'
-  + '|minimum|min|maximum|max|north of|upwards of';
-const bound = new RegExp(`(?:\\b(?:${boundWords})\\b|[<>≤≥])[\\s:.=]*(?:of\\s+)?(?:usd\\s*)?\\$?\\s*\\d`
-  + '|\\d\\s*(?:k|mm?|mil|million|thousand|x)?\\s*(?:\\+\\s*(?:$|[,;)/])|(?:and|or)\\s+(?:up|more|less|above|under|over)\\b)', 'i');
+// The words a limit cell may hold beside its one number. With any other word ("50% stake", "loss",
+// "projected", "minimum bid") the number may mean something else, and the owner decides.
+const words = (...list) => new RegExp(`(?<![a-z\\d])(?:${list.flat().join('|')})(?![a-z\\d])`, 'gi');
+const dates = ['\\d{1,2}/(?:\\d{1,2}/)?(?:\\d{4}|\\d{2})', '(?:19|20)\\d{2}', '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may'
+  + '|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?'];
+const ordinary = [dates, 'usd?', 'dollars?', 'approx(?:\\.|imately)?', 'about', 'around', 'roughly', 'annual(?:ly)?', 'yearly',
+  '(?:per|an?) (?:year|yr|annum)', 'years?', 'yrs?', 'ttm', 't-?12m?', 'ltm', '(?:trailing|last|past) (?:twelve|12) months',
+  'fiscal', "fy ?'?(?:\\d{4}|\\d{2})?", '\\d+ locations?', 'as of', 'in', 'for', 'of', 'the', 'is', 'and'].flat();
+const earned = ['sde', "sellers?'?s? discretionary earnings", 'ebitda', 'cash ?flow', 'adj(?:\\.|usted)?', 'earnings', 'profit'];
+const ordinaryWords = {
+  annualProfit: words(earned, 'net', 'income', "(?:\\+ ?|plus )?owner(?:'?s'?)? (?:perks|benefits?)", '\\d+(?:\\.\\d+)?% margin', ordinary),
+  annualRevenue: words('revenues?', 'sales', 'gross', 'net', 'total', ordinary),
+  askingPrice: words('asking', 'ask', 'price', 'list(?:ed|ing)?', 'sales?', 'purchase', 'negotiable', 'firm', 'obo', 'or best offer',
+    'sba (?:eligible|pre-?qualified|pre-?approved|approved)', '(?:\\+ ?|plus |incl(?:\\.|uding|udes)? )?inventory(?: (?:not )?included| at cost)?',
+    'seller (?:financing|note)(?: available)?(?: for \\d+%)?', '\\d+% down', `\\d+(?:\\.\\d+)?x (?:${earned.join('|')})`, ordinary),
+  profitMultiple: words(earned, 'times', 'multiple', ordinary),
+  yearsEstablished: words('in (?:business|operation)', 'established', 'est\\.?', 'founded', 'since', 'started', 'opened', 'incorporated',
+    'plus', 'over', 'more than', 'old', 'present', 'family[- ]owned(?: (?:and|&) operated)?', 'same owner(?:ship)?', ordinary),
+};
+const hasOtherWords = (field, rest) => /[^\s.,;:()[\]/|&'"~–—-]/.test(rest.replace(/\s+/g, ' ').replace(ordinaryWords[field], ' '));
 
 const different = (numbers) => [...new Set(numbers)];
 
@@ -45,23 +60,29 @@ function moneyAmounts(text) {
     if (!token.scale && next.scale && token.number < 1000) token.scale = next.scale;
     else if (token.scale && !next.scale && next.number < 1000 && /^\s*(?:[,;()/]|$)/.test(text.slice(next.end))) next.scale = token.scale;
   });
-  return different(tokens
+  return tokens
     .filter((token) => !notMoney.test(text.slice(token.end)))
     .filter((token) => token.dollar || token.scale || token.number >= smallestAmount)
-    .map((token) => Math.round(token.number * (token.scale || 1))));
+    .map((token) => ({ ...token, amount: Math.round(token.number * (token.scale || 1)) }));
 }
 
-function moneyQuestion(field, text, stored, amounts) {
+/** The text without its numbers, each `{ start, end }`. */
+const without = (text, tokens) => tokens.reduceRight((rest, { start, end }) => `${rest.slice(0, start)} ${rest.slice(end)}`, text);
+
+function moneyQuestion(field, text, stored, tokens) {
+  const amounts = different(tokens.map((token) => token.amount));
   if (amounts.length > 1) return `lists ${amounts.length === 2 ? 'two' : 'several'} amounts`;
-  const unread = amounts.length === 0 ? !isPlainNumber(text, stored) : amounts[0] !== Math.round(stored);
-  return unread || bound.test(text) || isPartOfYear(field, text) || tooSmallPrice(field, stored) ? 'is not one clear amount' : '';
+  if (amounts.length === 0) return isPlainNumber(text, stored) && !tooSmallPrice(field, stored) ? '' : 'is not one clear amount';
+  // "($520,000)" and "$520,000-" are how a loss is written.
+  const negative = tokens.every(({ start, end }) => /\(\s*$/.test(text.slice(0, start)) && /^\s*\)/.test(text.slice(end))) || /-\s*$/.test(text);
+  const forecast = [...text.matchAll(/(?<!\d)20\d{2}(?!\d)/g)].some(([year]) => Number(year) > new Date().getFullYear());
+  return amounts[0] !== Math.round(stored) || negative || forecast || hasOtherWords(field, without(text, tokens)) ? 'is not one clear amount' : '';
 }
 
 const isPlainNumber = (text, stored) => Number(text.replace(/[$,\s]/g, '')) === stored;
 const tooSmallPrice = (field, stored) => field === 'askingPrice' && stored > 0 && stored < smallestAmount;
 // "$43K/month" is an amount, but not the annual one the limit is about.
 const partOfYear = /(?:\bper|\ba|\beach|\/)\s*(?:month|mo|week|wk|quarter|qtr|day)\b|\b(?:monthly|weekly|quarterly|daily)\b/i;
-const isPartOfYear = (field, text) => field !== 'askingPrice' && partOfYear.test(text);
 const limitOf = {
   annualProfit: [acquisitionLimits.minimumAnnualProfit, acquisitionLimits.maximumAnnualProfit],
   annualRevenue: [acquisitionLimits.minimumAnnualRevenue, acquisitionLimits.maximumAnnualRevenue],
@@ -69,9 +90,10 @@ const limitOf = {
 };
 
 /** The amount to judge a money cell on, null when it states no single one, undefined for the stored number. */
-function statedAmount(field, text, stored, found) {
-  if (isPartOfYear(field, text)) return null;
-  const amounts = /^[\s($]*-\s*\$?\s*\d/.test(text) ? found.map((amount) => -amount) : found;
+function statedAmount(field, text, stored, tokens) {
+  if (field !== 'askingPrice' && partOfYear.test(text)) return null;
+  const sign = /^[\s($]*-\s*\$?\s*\d/.test(text) ? -1 : 1;
+  const amounts = different(tokens.map((token) => sign * token.amount));
   if (!amounts.includes(Math.round(stored)) && !isPlainNumber(text, stored)) return amounts.length === 1 ? amounts[0] : null;
   if (tooSmallPrice(field, stored)) return null;
   // "$2.4M reduced to $1.9M": the number read is outside the limit and a comparable one is not.
@@ -83,9 +105,8 @@ function statedAmount(field, text, stored, found) {
 /** The deal with the numbers its limits are judged on in place of the stored ones. */
 export const asJudged = (deal) => (deal?.scoringAmounts ? { ...deal, ...deal.scoringAmounts } : deal);
 
-function multipleQuestion(value, stored) {
+function multipleQuestion(text, stored) {
   if (stored === null) return '';
-  const text = String(value ?? '');
   const tokens = [...text.matchAll(/(?<![\d.,$])(\d+(?:\.\d+)?)(?![\d,]|\.\d)\s*(x\b|×)?(?!\s*[%km])/gi)]
     .map((match) => ({ number: Number(match[1]), times: Boolean(match[2]), start: match.index, end: match.index + match[0].length }))
     .filter((token) => token.times || token.number < 100);
@@ -93,7 +114,7 @@ function multipleQuestion(value, stored) {
     && rangeBetween.test(text.slice(token.end, tokens[index + 1].start))));
   const numbers = different((marked.length > 0 ? marked : tokens).map((token) => token.number));
   if (numbers.length > 1) return `lists ${numbers.length === 2 ? 'two' : 'several'} numbers`;
-  return numbers[0] !== stored || bound.test(text) ? 'is not one clear number' : '';
+  return numbers[0] !== stored || hasOtherWords('profitMultiple', without(text, marked.length > 0 ? marked : tokens)) ? 'is not one clear number' : '';
 }
 
 const underYears = new RegExp('(<(?!=)|\\b(?:under|less than|fewer than|below|younger than)\\b|\\b(?:almost|nearly|not yet|not quite)\\b)'
@@ -117,15 +138,24 @@ export function yearsUpperBound(text) {
   return { young, rest: text.replace(found, ' ') };
 }
 
-function yearsQuestion(value, age) {
-  const text = String(value ?? '');
-  if (age === null || age < acquisitionLimits.minimumYearsEstablished) return '';
-  // A founding year settles the age, whatever else the cell says about its owner.
-  if (/\b(?:established|founded|est\.?|opened|incorporated)\b/i.test(text)) return '';
-  const young = [...text.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b/gi)]
-    .some((match) => Number(match[1]) < acquisitionLimits.minimumYearsEstablished);
-  return young || yearsUpperBound(text) ? 'is not one clear number' : '';
+// How long the present owner has had it says nothing about the age of the business.
+const ownersTime = /(?:\d+\+? ?(?:(?:years?|yrs?) ?)?\(?)?(?:(?:acquired|purchased|bought|under|with|by|the) )*(?:(?:current|present) owner(?:s|ship)?(?: (?:since|for))?|owner (?:since|for))(?: \d{4}| \d+ ?(?:years?|yrs?))?/gi;
+
+function yearsQuestion(cell, age) {
+  const minimum = acquisitionLimits.minimumYearsEstablished;
+  if (age === null || age < minimum) return '';
+  const text = cell.replace(/\s+/g, ' ').replace(ownersTime, ' ')
+    // Only the year of a date, and only the number of "3 locations", "1960's" or "25+".
+    .replace(/\b\d{1,2}\/(?:\d{1,2}\/)?(?=\d{4}\b)|\b\d+ locations?\b|(?<=\b[a-z]{3,9}\.? )\d{1,2},(?= \d{4}\b)/gi, ' ')
+    .replace(/\b(\d{4})(?:-\d{2}-\d{2}\b|'?s\b)/g, '$1').replace(/(?<=\d(?: ?(?:years?|yrs?))?) ?\+/gi, ' ');
+  const numbers = [...text.matchAll(/\d+(?:\.\d+)?/g)];
+  const young = numbers.some(([number]) => businessAgeYears(Number(number)) < minimum);
+  const rest = without(text, numbers.map((match) => ({ start: match.index, end: match.index + match[0].length })));
+  return young || /-\s*$/.test(text) || hasOtherWords('yearsEstablished', rest) ? 'is not one clear number' : '';
 }
+
+/** "No", also with the reason behind it: "No (3 yrs)", "Not yet". "N/A" and "No info" are not answers. */
+export const isNoAnswer = (value) => /^\s*(?:(?:no|false|n|0)\s*(?:$|[(,;.:–—-]|\d)|not yet\b)/i.test(String(value ?? ''));
 
 /**
  * `limitQuestions`: why the owner must look at a limit cell, per field ({ askingPrice: 'Asking price
@@ -133,16 +163,18 @@ function yearsQuestion(value, age) {
  * state. `cells` holds each cell as text, `deal` the numbers read from them, `age` the years.
  */
 export function readLimitCells(cells, deal, age) {
-  const found = { profitMultiple: multipleQuestion(cells.profitMultiple, deal.profitMultiple),
-    yearsEstablished: yearsQuestion(cells.yearsEstablished, age) };
+  // A whole paragraph in a limit cell is cut short, and the "…" is a question by itself.
+  const cell = (field) => String(cells[field] ?? '').trim().replace(/^([^]{300})[^]+$/, '$1…');
+  const found = { profitMultiple: multipleQuestion(cell('profitMultiple'), deal.profitMultiple),
+    yearsEstablished: yearsQuestion(cell('yearsEstablished'), age) };
   const scoringAmounts = {};
   for (const field of Object.keys(limitOf)) {
     const stored = deal[field];
     if (stored === null) continue;
-    const text = String(cells[field] ?? '');
-    const amounts = moneyAmounts(text);
-    found[field] = moneyQuestion(field, text, stored, amounts);
-    const amount = statedAmount(field, text, stored, amounts);
+    const text = cell(field);
+    const tokens = moneyAmounts(text);
+    found[field] = moneyQuestion(field, text, stored, tokens);
+    const amount = statedAmount(field, text, stored, tokens);
     if (amount !== undefined) scoringAmounts[field] = amount;
   }
   return { scoringAmounts, limitQuestions: Object.fromEntries(Object.keys(limitCellLabels).filter((field) => found[field])

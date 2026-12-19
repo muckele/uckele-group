@@ -3,7 +3,7 @@ import {
   acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, otherUsStateIn,
   targetIndustryIsUnclear, targetIndustryTerms,
 } from './acquisitionCriteria.js';
-import { asJudged, limitCellLabels, youngerThanMinimumYears } from './listingLimitCells.js';
+import { asJudged, isNoAnswer, limitCellLabels, youngerThanMinimumYears } from './listingLimitCells.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
 
 export { stateNameCodes, targetStatesIn };
@@ -91,7 +91,7 @@ function evaluateAge(deal, profile) {
   const observed = businessAgeYears(finiteNumber(deal.scoringYearsEstablished ?? deal.yearsEstablished));
   const limit = { min: profile.minimumYearsEstablished };
   const flag = String(deal.fiveYearsFlag ?? '').trim();
-  const flaggedYoung = /^(no|false|n|0)$/i.test(flag);
+  const flaggedYoung = isNoAnswer(flag);
   if (observed !== null) {
     const pass = observed >= limit.min;
     return { id: 'age', outcome: pass ? 'pass' : 'fail', observed: observed === youngerThanMinimumYears ? null : observed, limit,
