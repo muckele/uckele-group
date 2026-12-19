@@ -109,7 +109,7 @@ function literal(value) {
 }
 
 /** PostgREST column expressions: `col`, `alias:col->>key`, `alias:col->key`. */
-function columnExpression(token) {
+export function columnExpression(token) {
   const [alias, expression] = token.includes(':') ? token.split(':') : [null, token];
   const json = /^([a-z_][a-z0-9_]*)((?:->[a-zA-Z0-9_]+)*)(->>?)([a-zA-Z0-9_]+)$/.exec(expression.trim());
   if (json) {
