@@ -57,7 +57,7 @@ function evaluateProfit(deal, profile) {
 }
 
 function evaluateMultiple(deal, profile) {
-  const observed = governingMultiple({ profitMultiple: finiteNumber(deal.profitMultiple),
+  const observed = governingMultiple({ profitMultiple: finiteNumber(deal.profitMultiple), judgedMultiple: deal.judgedMultiple,
     askingPrice: finiteNumber(deal.askingPrice), annualProfit: finiteNumber(deal.annualProfit) })?.value ?? null;
   const limit = { max: profile.maximumProfitMultiple };
   if (observed === null) return { id: 'multiple', outcome: 'unknown', observed: null, limit };
@@ -118,29 +118,49 @@ function evaluateLimit(evaluate, deal, profile) {
 }
 
 /**
- * The limit questions of one listing found in two source records: those of both, and every limit
- * the records disagree on where the other record's number is on the other side of it.
+ * The limits of one listing found in two source records, where `merged` is the record kept for both:
+ * { limitQuestions, scoringAmounts }. The questions are those of both records, and every limit the
+ * records disagree on where the other record's number is on the other side of it. Such a limit is the
+ * owner's to decide, so when the number kept is the one that fails, the listing is judged on the other.
  */
-export function limitQuestionsBetween(deal = {}, other = {}) {
+export function mergedLimits(deal = {}, other = {}, merged = deal) {
   const profile = getDealCriteriaProfile();
-  const own = asJudged(deal);
-  const { annualProfit, annualRevenue, askingPrice, profitMultiple, yearsEstablished, fiveYearsFlag } = asJudged(other);
+  const own = { ...asJudged(deal), scoringAmounts: null, scoringYearsEstablished: null };
+  const { annualProfit, annualRevenue, askingPrice, profitMultiple, judgedMultiple, yearsEstablished, fiveYearsFlag } = asJudged(other);
   const theirs = Object.entries({
-    annualProfit, annualRevenue, askingPrice, profitMultiple, yearsEstablished, fiveYearsFlag,
+    annualProfit, annualRevenue, askingPrice, profitMultiple, judgedMultiple, yearsEstablished, fiveYearsFlag,
   }).filter(([, value]) => value !== null && value !== undefined && value !== '');
   const filled = { ...Object.fromEntries(theirs), ...Object.fromEntries(Object.entries(own)
     .filter(([, value]) => value !== null && value !== undefined && value !== '')) };
-  const readings = [filled, ...theirs.map(([field, value]) => ({ ...filled, [field]: value })),
-    { ...filled, ...Object.fromEntries(theirs) }];
-  const questions = { ...other.limitQuestions, ...deal.limitQuestions };
+  const allTheirs = { ...filled, ...Object.fromEntries(theirs) };
+  const readings = [filled, ...theirs.map(([field, value]) => ({ ...filled, [field]: value })), allTheirs];
+  const limitQuestions = { ...other.limitQuestions, ...deal.limitQuestions };
+  const disagree = (field) => `Sources disagree on ${limitCellLabels[field].toLowerCase()}`;
   for (const [field, evaluate] of limitChecks) {
-    if (questions[field]) continue;
+    if (limitQuestions[field]) continue;
     const results = readings.map((reading) => evaluate(reading, profile));
-    const disagree = results.some((result) => result.outcome === 'pass')
-      && results.some((result) => result.outcome === 'fail' || result.ownerDecides);
-    if (disagree) questions[field] = `Sources disagree on ${limitCellLabels[field].toLowerCase()}`;
+    if (results.some((result) => result.outcome === 'pass')
+      && results.some((result) => result.outcome === 'fail' || result.ownerDecides)) limitQuestions[field] = disagree(field);
   }
-  return questions;
+
+  const scoringAmounts = { ...merged.scoringAmounts };
+  // The multiple comes last: it is worked out from the price and the profit judged here.
+  const multipleLast = [...limitChecks.filter(([field]) => field !== 'profitMultiple'), ['profitMultiple', evaluateMultiple]];
+  for (const [field, evaluate] of multipleLast) {
+    const judge = (record) => evaluate(asJudged(record), profile);
+    if (judge({ ...merged, scoringAmounts }).outcome !== 'fail') continue;
+    const unread = (record) => record.scoringAmounts?.[field] === null;
+    const inside = [deal, other, allTheirs].find((record) => ['pass', unread(record) && 'unknown'].includes(judge(record).outcome));
+    if (!inside) continue;
+    if (field === 'yearsEstablished') {
+      const judged = asJudged(inside);
+      Object.assign(scoringAmounts, { yearsEstablished: judged.yearsEstablished ?? null, fiveYearsFlag: judged.fiveYearsFlag ?? '' });
+    } else {
+      scoringAmounts[field === 'profitMultiple' ? 'judgedMultiple' : field] = unread(inside) ? null : judge(inside).observed;
+    }
+    limitQuestions[field] ||= disagree(field);
+  }
+  return { limitQuestions, scoringAmounts };
 }
 
 function evaluateGeography(deal, profile) {

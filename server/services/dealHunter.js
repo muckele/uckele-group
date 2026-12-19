@@ -71,7 +71,7 @@ import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
 import { asJudged, isNoAnswer, readLimitCells, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
-import { limitQuestionsBetween } from './dealCriteriaProfile.js';
+import { mergedLimits } from './dealCriteriaProfile.js';
 import {
   buildManualFollowUpCommunicationId,
   isOperatorApprovedFollowUpRequest,
@@ -1193,7 +1193,7 @@ export function scoreDeal(deal, ledger = null) {
   const record = ledger && typeof ledger.baseline === 'function' ? ledger : null;
   const completeness = dealCompleteness(deal);
   // Not the stored numbers where the source cell states another amount (see listingLimitCells.js).
-  const { annualProfit, annualRevenue, askingPrice, yearsEstablished } = asJudged(deal);
+  const { annualProfit, annualRevenue, askingPrice, yearsEstablished, fiveYearsFlag, judgedMultiple } = asJudged(deal);
   const profitUnread = annualProfit === null && deal.annualProfit !== null;
   const category = excludedCategoryMatches(deal);
   const matches = {
@@ -1291,33 +1291,34 @@ export function scoreDeal(deal, ledger = null) {
         value: yearsEstablished === youngerThanMinimumYears ? 'Under 5' : yearsEstablished });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
     }
-  } else if (isYes(deal.fiveYearsFlag)) {
+  } else if (isYes(fiveYearsFlag)) {
     score += 5;
-    record?.adjust('age.flagged', 5, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
+    record?.adjust('age.flagged', 5, { field: 'fiveYearsFlag', value: fiveYearsFlag });
     strengths.push('Source marks this as 5+ years in business.');
-  } else if (isNoAnswer(deal.fiveYearsFlag)) {
+  } else if (isNoAnswer(fiveYearsFlag)) {
     score -= 8;
-    record?.adjust('age.young', -8, { field: 'fiveYearsFlag', value: deal.fiveYearsFlag });
+    record?.adjust('age.young', -8, { field: 'fiveYearsFlag', value: fiveYearsFlag });
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
   }
 
-  const multiple = governingMultiple({ profitMultiple: deal.profitMultiple, askingPrice, annualProfit });
+  const multiple = governingMultiple({ profitMultiple: deal.profitMultiple, askingPrice, annualProfit, judgedMultiple });
   if (multiple?.stated) {
-    if (deal.profitMultiple > 0 && deal.profitMultiple <= 3.25) {
+    const statedMultiple = multiple.value;
+    if (statedMultiple > 0 && statedMultiple <= 3.25) {
       score += 12;
-      record?.adjust('multiple.financeable', 12, { field: 'profitMultiple', value: deal.profitMultiple });
+      record?.adjust('multiple.financeable', 12, { field: 'profitMultiple', value: statedMultiple });
       strengths.push('Profit multiple appears financeable for a self-funded/SBA-style acquisition.');
-    } else if (deal.profitMultiple > 3.25 && deal.profitMultiple <= 4) {
+    } else if (statedMultiple > 3.25 && statedMultiple <= 4) {
       score += 5;
-      record?.adjust('multiple.workable', 5, { field: 'profitMultiple', value: deal.profitMultiple });
+      record?.adjust('multiple.workable', 5, { field: 'profitMultiple', value: statedMultiple });
       strengths.push('Profit multiple may be workable if SBA, seller note, or investor structure checks out.');
-    } else if (deal.profitMultiple > 4 && deal.profitMultiple <= 5) {
+    } else if (statedMultiple > 4 && statedMultiple <= 5) {
       score -= 8;
-      record?.adjust('multiple.above-preferred', -8, { field: 'profitMultiple', value: deal.profitMultiple });
+      record?.adjust('multiple.above-preferred', -8, { field: 'profitMultiple', value: statedMultiple });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit multiple is above the 4x maximum.', 'multiple.above-preferred');
-    } else if (deal.profitMultiple > 5) {
+    } else if (statedMultiple > 5) {
       score -= 16;
-      record?.adjust('multiple.too-high', -16, { field: 'profitMultiple', value: deal.profitMultiple });
+      record?.adjust('multiple.too-high', -16, { field: 'profitMultiple', value: statedMultiple });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit multiple is too high for a high-fit rating without exceptional structure.', 'multiple.too-high');
       concerns.push('Profit multiple is high for the current buying strategy.');
     }
@@ -1474,7 +1475,7 @@ export function scoreDeal(deal, ledger = null) {
   if (removeReasons.length > 0) {
     score = Math.min(score, 34);
     if (score !== preFloorScore) record?.floor('gate.removed-floor', 34);
-  } else if (deal.annualProfit === null) {
+  } else if (annualProfit === null && !profitUnread) {
     score = Math.min(score, highFitScoreThreshold - 1);
     if (score !== preFloorScore) record?.floor('profit.missing', highFitScoreThreshold - 1);
   }
@@ -2698,8 +2699,6 @@ function mergeCanonicalDealOsRecords(current, incoming) {
   const merged = { ...current };
   const limits = (record) => ({ ...record,
     scoringYearsEstablished: parseYearsEstablished(record.yearsEstablishedAsWritten ?? record.yearsEstablished) });
-  const limitQuestions = limitQuestionsBetween(limits(current), limits(incoming));
-  if (Object.keys(limitQuestions).length > 0) merged.limitQuestions = limitQuestions;
 
   for (const [key, value] of Object.entries(incoming)) {
     if (['brokerContacts', 'limitQuestions', 'scoringAmounts'].includes(key) || key.endsWith('AsWritten')) continue;
@@ -2715,8 +2714,10 @@ function mergeCanonicalDealOsRecords(current, incoming) {
     const deal = { ...record, scoringDescription: record.descriptionAsWritten ?? record.description };
     return { ...deal, fullText: textToScore(deal) };
   };
-  const questions = { ...otherCopyQuestions(toRead(merged), toRead(incoming)), ...merged.limitQuestions };
+  const { limitQuestions, scoringAmounts } = mergedLimits(limits(current), limits(incoming), limits(merged));
+  const questions = { ...otherCopyQuestions(toRead(merged), toRead(incoming)), ...limitQuestions };
   if (Object.keys(questions).length > 0) merged.limitQuestions = questions;
+  if (Object.keys(scoringAmounts).length > 0) merged.scoringAmounts = scoringAmounts;
 
   merged.brokerContacts = normalizeBrokerContacts([...(current.brokerContacts || []), ...(incoming.brokerContacts || [])]);
   const preferred = merged.brokerContacts[0];
@@ -3660,7 +3661,8 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
   }
 
   merged.fullText = textToScore(merged);
-  const limitQuestions = { ...otherCopyQuestions(merged, duplicate), ...limitQuestionsBetween(canonical, duplicate) };
+  const limits = mergedLimits(canonical, duplicate, merged);
+  const limitQuestions = { ...otherCopyQuestions(merged, duplicate), ...limits.limitQuestions };
   const canonicalListingIdentity = normalizeListingIdentity(canonical.listingUrl);
   const contacts = normalizeBrokerContacts([
     ...(canonical.brokerContacts || []).map((contact) => contactWithProvenance(contact, canonical, {
@@ -3676,6 +3678,7 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
 
   return {
     ...merged,
+    ...(Object.keys(limits.scoringAmounts).length > 0 ? { scoringAmounts: limits.scoringAmounts } : {}),
     ...(Object.keys(limitQuestions).length > 0 ? { limitQuestions } : {}),
     brokerContacts: contacts,
     brokerEmail: canonical.brokerEmail || duplicate.brokerEmail || preferredContact?.email || '',

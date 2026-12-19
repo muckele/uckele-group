@@ -95,10 +95,12 @@ export function targetIndustryIsUnclear(text = '', description = '') {
 /**
  * The profit multiple to judge a deal by: the stated one, or price over profit when that is
  * higher. A listing that states 2x while asking $2M for $350K of profit is a 5.7x deal.
+ * `judgedMultiple` is the one to judge where two sources disagree (see mergedLimits).
  * Returns { value, stated } or null.
  */
-export function governingMultiple({ profitMultiple, askingPrice, annualProfit } = {}) {
+export function governingMultiple({ profitMultiple, askingPrice, annualProfit, judgedMultiple } = {}) {
   const known = (value) => value !== null && value !== undefined;
+  if (known(judgedMultiple)) return { value: judgedMultiple, stated: true };
   const implied = known(askingPrice) && known(annualProfit) && askingPrice > 0 && annualProfit > 0
     ? askingPrice / annualProfit : null;
   if (known(profitMultiple) && (implied === null || profitMultiple >= implied)) return { value: profitMultiple, stated: true };

@@ -614,6 +614,7 @@ test('a Deal OS listing is scored from its cells as written, while its record st
 test('a Deal OS limit cell with two amounts, or two rows that disagree, waits for the owner', async () => {
   const { evaluateDealCriteria } = await import('../server/services/dealCriteriaProfile.js');
   const { collectScoredOpportunities } = await import('../server/services/dealHunter.js');
+  const { scoreOpportunity } = await import('../server/services/dealHunterScoring.js');
   const strong = 'Recurring maintenance contracts and service agreements with commercial customers. '
     + 'Field technicians, trained staff and a general manager in place.';
   const header = 'Listing ID,Business Name,View Listing URL,Date Added,Industry,State,SDE,Revenue,Asking Price,'
@@ -622,6 +623,8 @@ test('a Deal OS limit cell with two amounts, or two rows that disagree, waits fo
     '520000', '2100000', price, years, 'Pat Broker', `${id}@broker.example`, strong].map((value) => `"${value}"`).join(',');
   const csv = [header, row('DOS-CLEAN', 'Clean HVAC', '$1,600,000'), row('DOS-RANGE', 'Range HVAC', '$1.5M - $2.5M'),
     row('DOS-TWICE', 'Twice HVAC', '$1,600,000'), row('DOS-TWICE', 'Twice HVAC', '$2,500,000'),
+    row('DOS-CUT', 'Cut HVAC', '$2,500,000'), row('DOS-CUT', 'Cut HVAC', '$1,600,000'),
+    row('DOS-ZERO', 'Zero HVAC', '$1,600,000').replace('520000', '0'), row('DOS-ZERO', 'Zero HVAC', '$1,600,000'),
     row('DOS-UNDER', 'Under HVAC', '$1,600,000', '<5'), row('DOS-YEAR', 'Year HVAC', '2024: $1,600,000'),
     row('DOS-COPIED', 'Copied HVAC', '$1,600,000'), row('DOS-COPIED', 'Copied HVAC', '$1,600,000').replace(strong, 'A lawsuit is pending against the company.')].join('\n');
   const storage = memoryStorage();
@@ -630,7 +633,7 @@ test('a Deal OS limit cell with two amounts, or two rows that disagree, waits fo
   assert.equal(imported.ok, true, imported.error);
   const { records } = await storage.getLatestDealHunterDealOsImport();
   assert.deepEqual(records.map((record) => [record.askingPrice, record.yearsEstablished]),
-    [[1_600_000, 21], [1_500_000, 21], [1_600_000, 21], [1_600_000, 5], [2024, 21], [1_600_000, 21]]);
+    [[1_600_000, 21], [1_500_000, 21], [1_600_000, 21], [2_500_000, 21], [1_600_000, 21], [1_600_000, 5], [2024, 21], [1_600_000, 21]]);
 
   const { scoredDeals } = await withHealthyRequiredSheet([header, row('SHEET-1', 'Sheet Plumbing', '$1,600,000')].join('\n'),
     () => collectScoredOpportunities({ storage }));
@@ -642,6 +645,11 @@ test('a Deal OS limit cell with two amounts, or two rows that disagree, waits fo
   assert.deepEqual(judged['Range HVAC'], ['review', 'Asking price lists two amounts']);
   assert.equal(judged['Twice HVAC'][0], 'review');
   assert.ok(judged['Twice HVAC'].includes('Sources disagree on asking price'));
+  assert.deepEqual(judged['Cut HVAC'], judged['Twice HVAC']);
+  const score = (name) => scoreOpportunity(scoredDeals.find((deal) => deal.name === name)).fitScore;
+  assert.equal(score('Cut HVAC'), score('Twice HVAC'), 'the price outside the limit does not cap the score');
+  assert.deepEqual(judged['Zero HVAC'].slice(0, 2), ['review', 'Sources disagree on annual profit']);
+  assert.equal(score('Zero HVAC'), score('Twice HVAC'), 'nor does a zero in one of the rows');
   assert.deepEqual(judged['Under HVAC'], ['near-miss']);
   assert.deepEqual(judged['Copied HVAC'], ['review', 'Another copy says: lawsuit']);
   assert.deepEqual(judged['Year HVAC'], ['review', 'Asking price is not one clear amount']);

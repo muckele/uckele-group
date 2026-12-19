@@ -272,6 +272,63 @@ test('sources that disagree on a limit go to the owner when one of them is outsi
   assert.ok(implied.notes.includes('Sources disagree on profit multiple'));
 });
 
+const orders = (list) => (list.length < 2 ? [list]
+  : list.flatMap((item, at) => orders(list.toSpliced(at, 1)).map((rest) => [item, ...rest])));
+
+/** One listing that several sources carry, judged for every order its copies can arrive in. */
+function copies(...rows) {
+  return orders(rows).map((list) => {
+    const deals = dedupeDeals(list.map((row, index) => ({ ...read(row), sourceId: `sheet-${index}`, id: `sheet-${index}:1` })));
+    assert.equal(deals.length, 1, `the records describe one listing: ${JSON.stringify(list)}`);
+    return judge(deals[0]);
+  });
+}
+
+test('sources that disagree on a limit never hide a listing, whichever copy is kept', () => {
+  const cases = [
+    ['price', [{ 'Asking Price': '$2,100,000', 'Annual Profit': '$600,000' }, { 'Asking Price': '$1,900,000', 'Annual Profit': '$600,000' }]],
+    ['revenue', [{ 'Annual Revenue': '$980,000' }, { 'Annual Revenue': '$1,020,000' }]],
+    ['profit', [{ 'Annual Profit': '$340,000', 'Asking Price': '$1,200,000' }, { 'Annual Profit': '$360,000', 'Asking Price': '$1,200,000' }]],
+    ['profit', [{ 'Annual Profit': '$0' }, {}]],
+    ['age', [{ 'Years Established': '4' }, { 'Years Established': '2004' }]],
+    ['age', [{ 'Years Established': '4' }, { 'Years Established': '', '5+ Years In Business': 'Yes' }]],
+    ['age', [{ 'Years Established': '4', '5+ Years In Business': 'No' }, { 'Years Established': '', '5+ Years In Business': 'Yes' }]],
+    ['age', [{ 'Years Established': '4' }, { 'Years Established': '3 generations' }]],
+    ['age', [{ 'Years Established': '3 generations', '5+ Years In Business': 'No' }, { 'Years Established': '21' }]],
+    ['multiple', [{ 'Profit Multiple': '4.2' }, { 'Profit Multiple': '3.1' }]],
+    ['multiple', [{ 'Asking Price': '$1,900,000', 'Annual Profit': '$450,000' }, { 'Asking Price': '$1,700,000', 'Annual Profit': '$450,000' }]],
+    ['multiple', [{ 'Profit Multiple': '4.5', 'Asking Price': '' }, { 'Profit Multiple': '' }]],
+    ['price', [{ 'Asking Price': '$2,100,000', 'Annual Profit': '$600,000' }, { 'Asking Price': '$1.5M - $2.5M', 'Annual Profit': '$600,000' }]],
+    // The profit that passes makes the multiple fail, and the other copy's multiple passes.
+    ['multiple', [{ 'Asking Price': '$1,900,000', 'Annual Profit': '$1,300,000' }, { 'Asking Price': '$1,900,000', 'Annual Profit': '$450,000' }]],
+  ];
+  for (const [id, rows] of cases) {
+    for (const list of [rows, [...rows, rows[0]], [...rows, rows[1]]]) {
+      const results = copies(...list);
+      for (const result of results) {
+        const at = `${id} ${JSON.stringify(list)}: ${JSON.stringify([result.score, result.failed, result.notes])}`;
+        assert.deepEqual([result.group, result.failed], ['review', []], at);
+        assert.ok(result.mustHaves.find((entry) => entry.id === id).note, at);
+      }
+    }
+  }
+});
+
+test('a limit that every source fails stays failed', () => {
+  for (const [id, ...rows] of [
+    ['price', { 'Asking Price': '$2,100,000', 'Annual Profit': '$600,000' }, { 'Asking Price': '$2,200,000', 'Annual Profit': '$600,000' }],
+    ['price', { 'Asking Price': '$2,100,000', 'Annual Profit': '$600,000' }, { 'Asking Price': 'Call', 'Annual Profit': '$600,000' }],
+    ['revenue', { 'Annual Revenue': '$980,000' }, { 'Annual Revenue': '$970,000' }, { 'Annual Revenue': '' }],
+    ['profit', { 'Annual Profit': '$340,000', 'Asking Price': '$1,200,000' }, { 'Annual Profit': '$345,000', 'Asking Price': '$1,200,000' }],
+    ['age', { 'Years Established': '4' }, { 'Years Established': 'Under 5' }, { 'Years Established': '', '5+ Years In Business': 'No' }],
+    ['multiple', { 'Profit Multiple': '4.2' }, { 'Profit Multiple': '4.3' }],
+  ]) {
+    for (const result of copies(...rows)) {
+      assert.deepEqual([result.group, result.failed.includes(id)], ['below-review', true], `${id} ${JSON.stringify(rows)}`);
+    }
+  }
+});
+
 // Fewer filled fields, so this copy is the one that is dropped.
 const dropped = (overrides) => ({ 'Annual Revenue': '', 'Years Established': '', County: '', 'Broker Name': '', ...overrides });
 
