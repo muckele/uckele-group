@@ -148,11 +148,13 @@ test('a yes to five years counts with what stands beside it, when no age is give
   const answered = (answer) => imported({ '5+ Years In Business': answer, 'Years Established': '' });
   const strength = (answer) => scoreOpportunity(read({ '5+ Years In Business': answer, 'Years Established': '' })).strengths
     .includes('Source marks this as 5+ years in business.');
-  for (const answer of ['Yes', 'y', 'TRUE', '1', 'Yes - 21 years', 'Yes (2004)', 'Yes, since 2004', 'Yes (3 locations)', '5+', '5+ years']) {
+  for (const answer of ['Yes', 'y', 'TRUE', '1', 'Yes - 21 years', 'Yes (2004)', 'Yes, since 2004', 'Yes (3 locations)', '5+', '5+ years',
+    'Yes!', 'Yes.', 'YES - est. 1998', 'Yes, over 20 years', 'Yes (family owned since 1975)', '5+ (2004)']) {
     assert.deepEqual([answered(answer).group, strength(answer)], ['auto', true], answer);
   }
   // "Yes" beside fewer years, and anything that is not an answer, is still asked for.
-  for (const answer of ['Yes - 3 years', `Yes (${lastYear})`, 'Yes, under 5', 'Unknown', 'N/A', '1 location', '']) {
+  for (const answer of ['Yes - 3 years', `Yes (${lastYear})`, 'Yes, under 5', 'Unknown', 'N/A', '1 location', '', 'Yes, three years', 'Yes, almost',
+    'Yes in 2050', 'Yes/No', 'Yes?', 'Y/N', '5+: No', '5+ (3 yrs)', '5+ No (2 years)', '5+ employees', 'Yes, started 3 years ago']) {
     assert.deepEqual([answered(answer).group, strength(answer)], ['needs-info', false], answer);
   }
   assert.deepEqual(answered('No').failed, ['age']);

@@ -197,10 +197,10 @@ export function saysUnderFiveYears(value) {
   return isNoAnswer(text) || (Number(text) !== 1 && plainlyYoung(text, yearsUpperBound(text)?.young ? youngerThanMinimumYears : 0));
 }
 
-/** One that means yes: also "Yes - 21 years", "Yes (2004)" and "5+". "Yes - 3 years" is neither. */
+/** One that means yes: also "Yes - 21 years", "Yes (2004)" and "5+". "Yes - 3 years", "Yes/No" and "5+ employees" are neither. */
 export function saysFiveYears(value) {
-  const text = String(value ?? '').trim();
-  return (isYes(text) || /^5 ?\+/.test(text)) && !saysUnderFiveYears(text.replace(/^(?:yes|true|y)\b[\s(,:;–—-]*/i, ''));
+  const answer = /^(?:(?:yes|true|y|5 ?\+)(?![a-z0-9])|1$)(.*)$/is.exec(String(value ?? '').trim());
+  return Boolean(answer) && yearsQuestion(answer[1].replace(/^!$/, ''), acquisitionLimits.minimumYearsEstablished) === '';
 }
 
 /**
