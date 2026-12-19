@@ -225,6 +225,8 @@ const namesTimeOfYear = (words) => words.some((item, at) => seasonWords.has(item
   || (/^quarters?$/.test(item.word) && /^(?:first|second|third|fourth)$/.test(words[at - 1]?.word || ''))
   || (item.word === 'may' && /^(?:in|during|each|every|through|until|since|early|late|mid)$/.test(words[at - 1]?.word || '')));
 
+const growthWord = /^(?:grow|grows|grew|grown|growing|increase|increases|increased|increasing|risen|rose|climbed)$/;
+
 function seasonOf(words) {
   // "Which is normal" excuses a dip only when the sentence names a time of year: "dipped in
   // January, which is normal", not "dipped 12% in 2024, which is normal for a business between owners".
@@ -245,12 +247,35 @@ function seasonOf(words) {
     if (/^(?:typically|usually|normally|always)$/.test(item.word)) {
       return ends || /^(?:does|do|did|happens|happen|is|are|was|were|dips|dip|slows|slow)$/.test(next);
     }
-    return /^(?:each|every)$/.test(item.word) && (/^(?:years?|seasons?|months?)$/.test(next) || seasonWords.has(next));
+    // "Every year since" and "grew every year" count years, not seasons.
+    return /^(?:each|every)$/.test(item.word) && (/^(?:years?|seasons?|months?)$/.test(next) || seasonWords.has(next))
+      && words[at + 2]?.word !== 'since' && !growthWord.test(words[at - 1]?.word || '');
   });
   const lasting = words.some((item, at) => (/^(?:recovered|recover|rebounded|rebound)$/.test(item.word)
       && words.slice(Math.max(0, at - 3), at).some((back) => isNegator(back.word) || back.word === 'yet'))
     || (item.word === 'still' && /^(?:down|lower|below|declining|soft|weak|off)$/.test(words[at + 1]?.word || '')));
   return { normal, lasting };
+}
+
+/**
+ * True when the sentence says the same thing grew after the fall and kept growing: "dipped in 2020,
+ * then grew every year since". Not "declined in 2020 and debt has grown since", nor a later fall.
+ */
+function grewSince(words, index) {
+  // Stops at the first word that names something else, so a long text is not read again per fall.
+  let at = index + 1;
+  while (at < words.length && !growthWord.test(words[at].word)) {
+    const { word } = words[at];
+    if (isNegator(word) || !(betweenWords.has(word) || clauseWords.has(word) || /^[\d$%.,-]+[km]?$/.test(word))) return false;
+    at += 1;
+  }
+  if (at >= words.length) return false;
+  // "Increased costs since" is something else growing.
+  const next = words[at].breakAfter ? '' : words[at + 1]?.word || '';
+  if (next && next !== 'since' && !betweenWords.has(next) && !/^\d/.test(next)) return false;
+  const since = [-3, -2, -1, 1, 2, 3].some((step) => at + step > index && words[at + step]?.word === 'since'
+    && !/^\d/.test(words[at + step + 1]?.word || ''));
+  return since && !words.some((_item, position) => position > at && fallingKind(words, position));
 }
 
 function fallingMoney(words, report) {
@@ -268,7 +293,7 @@ function fallingMoney(words, report) {
     if (after) {
       if (after.kind === 'other' || rivalSubject(words, after.at)) continue;
       const denial = denialOf(words, index, after.at);
-      report(words, index, after.at, falling === 'falling' && after.kind === 'money',
+      report(words, index, after.at, falling === 'falling' && after.kind === 'money' && !grewSince(words, index),
         denial === 'denied' && comparativeAfter(words, index) ? 'unclear' : denial);
       continue;
     }
@@ -297,7 +322,8 @@ function fallingMoney(words, report) {
     // A falling noun far from its subject may be about something else.
     const direct = !noun || words.slice(before.at + 1, index)
       .every((item) => nounLead.has(item.word) || /^\d+(?:\.\d+)?%$/.test(item.word));
-    report(words, before.at, index, falling === 'falling' && before.kind === 'money' && carried && direct, denial);
+    report(words, before.at, index,
+      falling === 'falling' && before.kind === 'money' && carried && direct && !grewSince(words, index), denial);
   }
 }
 
@@ -500,6 +526,13 @@ function troubleAt(words, index) {
   const forClients = () => words.slice(0, index).some((item) => clientWords.has(item.word));
 
   // Legal trouble of the business itself, not a firm that works in litigation.
+  // "Helps clients reduce slip-and-fall lawsuits" sells a service; the owner checks whose they are.
+  if (word === 'lawsuits') {
+    const verb = [index - 1, index - 2, index - 3]
+      .find((at) => /^(?:reduce|reduces|reducing|avoid|avoids|avoiding|prevent|prevents|preventing)$/.test(words[at]?.word || ''));
+    if (verb !== undefined && words.slice(Math.max(0, verb - 6), verb).some((item) => /^(?:help|helps|helping)$/.test(item.word))
+      && !words.slice(verb + 1, index).some((item) => /^(?:the|its|our|their|these|those|this|any|open|pending|active|current|ongoing|existing)$/.test(item.word))) return unclear();
+  }
   if (/^lawsuits?$/.test(word) || word === 'sued' || word === 'suing') return { blocking: true };
   if (word === 'litigation') {
     if (serviceWords.has(next)) return null;

@@ -249,7 +249,8 @@ test('a comma ends a denied risk for the other risk words too', () => {
 
 test('reading a very long text stays fast', () => {
   const started = performance.now();
-  for (const unit of ['revenue ', 'declining ', 'no debt, ', 'not or ', 'from $3m to ', 'lawsuit ']) {
+  for (const unit of ['revenue ', 'declining ', 'no debt, ', 'not or ', 'from $3m to ', 'lawsuit ', 'revenue dipped, ',
+    'revenue dipped in 2020, then grew every year since, ', 'helps reduce slip lawsuits ']) {
     findRedFlags(unit.repeat(Math.ceil(50000 / unit.length)));
   }
   assert.ok(performance.now() - started < 3000);
@@ -538,5 +539,44 @@ test('the fifth round re-review cases read as the owner wants', () => {
       const got = found.blocking.length > 0 ? 'blocking' : found.unclear.length > 0 ? 'unclear' : 'none';
       assert.equal(got, want, `${text} -> ${JSON.stringify(found)}`);
     }
+  }
+});
+
+test('helping clients avoid lawsuits, and a fall that was followed by growth, are for the owner to judge', () => {
+  const cases = {
+    unclear: [
+      'The company helps clients reduce slip-and-fall lawsuits.',
+      'Our floor audits help property owners avoid lawsuits.',
+      'Revenue dipped in 2020, then grew every year since.',
+      'Revenue declined in 2020 but has grown every year since.',
+      'Sales fell 10% in 2020 and have since grown each year.',
+    ],
+    // The guard stays up for the business's own problems.
+    blocking: [
+      'The buyer should help reduce the open lawsuits.',
+      'The seller helps clients, and two lawsuits are pending.',
+      'Helps clients reduce a pending lawsuit.',
+      'Customers have filed lawsuits.',
+      'The company helps clients reduce slip-and-fall lawsuits. A lawsuit is pending.',
+      'Revenue grew until 2020, then dipped every year since.',
+      'Revenue has grown every year since 2015 but dipped in 2024.',
+      'Revenue dipped in 2020, then grew every year since, but declined in 2024.',
+      'Revenue dipped 20% in 2024 after growing every year.',
+      'Revenue dipped 20% in 2024 but historically grew every year.',
+      'Revenue grew every year until it dipped in 2024.',
+      'Revenue declined in 2020 and debt has grown every year since.',
+      'Revenue declined in 2020 and has not grown since.',
+      'Revenue declined in 2024 and increased costs since.',
+      'Revenue declined in 2020, then grew until 2022.',
+      'Revenue declined in 2023, then grew in 2024.',
+    ],
+    none: [
+      'Revenue dips every January and grows every year.',
+      'Revenue grows every year with a dip each winter.',
+      'Revenue dipped in December, as it does every year, and grew overall.',
+    ],
+  };
+  for (const [expected, texts] of Object.entries(cases)) {
+    for (const text of texts) assert.equal(answer(findRedFlags(text)), expected, `${text} ${JSON.stringify(findRedFlags(text))}`);
   }
 });
