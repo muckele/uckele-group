@@ -812,3 +812,22 @@ test('a broker who answered before messages were logged stays answered', async (
   assert.equal(run.sentInitial, 0, JSON.stringify(run));
   assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
 });
+
+test('a deal the owner closed in the tracker is not emailed, even while its stop keeps failing', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800)]);
+  const { opportunityId } = w.campaigns.a;
+  w.database.prepare(`INSERT INTO deal_hunter_pursuit_stage_events (id, idempotency_key, request_digest, opportunity_id,
+    previous_event_id, kind, from_stage, stage, actor, policy_version, created_at)
+    VALUES ('passed-1', 'key-passed', ?, ?, 'genesis', 'stage-move', 'cim-requested', 'passed', 'owner',
+      'pursuit-tracker-v1', ?)`).run('a'.repeat(64), opportunityId, MONDAY_0805);
+  const failing = new Proxy(w.storage, { get(target, name) {
+    if (name === 'appendCimTerminalEvent') return async () => { throw new Error('synthetic failure'); };
+    return typeof target[name] === 'function' ? target[name].bind(target) : target[name];
+  } });
+  const held = await w.run({ storage: failing });
+  assert.deepEqual([held.sentInitial, held.skipped.broker_mail_unchecked], [0, 1], JSON.stringify(held));
+  assert.deepEqual(w.sentTo(), []);
+  await w.poll();
+  assert.deepEqual(w.ended('a'), ['stopped', 'campaign_stopped']);
+  await nothingMoreTo(w);
+});

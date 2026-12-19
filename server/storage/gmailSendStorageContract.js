@@ -424,15 +424,28 @@ export function emailAddressesIn(value) {
 }
 
 /**
+ * Whether a tracker event (`stage-move` or `reply-type`) is the owner saying this broker answered:
+ * "Broker replied", or which kind of reply came. "Not available" ends that deal alone.
+ */
+export function trackerSaysBrokerReplied(event) {
+  return event.kind === 'reply-type' ? event.reply_type !== 'not-available'
+    : event.kind === 'stage-move' && event.stage === 'broker-replied';
+}
+
+/**
  * What brokers wrote outside the owner's Gmail, as `{ id, address, at }`: every inbound CRM email,
  * whoever recorded it (the Resend webhook, or the owner by hand), and every CIM request marked
  * responded. The Resend webhook can't tell an out-of-office from an answer, so each email counts.
  * It counts for every address in its sender, the saved one and what the owner typed
  * (`typed_sender`). With no address there at all, only a name or nothing, it counts for its CRM
- * record's broker (`broker_email`). A phone call is not an email.
+ * record's broker (`broker_email`). A phone call is not an email. So does the owner saying in the
+ * tracker that the broker replied (trackerSaysBrokerReplied), for the deal's broker
+ * (`broker_address`), also once the deal is moved to another stage.
  */
-export function brokerOtherAnswers({ communications = [], cimRequests = [] } = {}) {
+export function brokerOtherAnswers({ communications = [], cimRequests = [], stageEvents = [] } = {}) {
   return [
+    ...stageEvents.filter(trackerSaysBrokerReplied).flatMap((row) => emailAddressesIn(row.broker_address)
+      .map((address) => ({ id: `tracker-event:${row.id}`, address, at: optionalInstant(row.created_at) }))),
     ...communications.filter((row) => row.direction === 'inbound' && row.channel === 'email').flatMap((row) => {
       const senders = emailAddressesIn(`${row.from_address ?? ''} ${row.typed_sender ?? ''}`);
       const addresses = senders.length > 0 ? senders : emailAddressesIn(row.broker_email);
@@ -527,6 +540,8 @@ function byInstant(left, right, instantKey, idKey) {
  * - `answers`: recorded broker messages (reply or stop), oldest first. A message answers for the
  *   conversation it was recorded on and for the address it came from, so a broker who writes from
  *   a second address the app has also emailed has answered for both;
+ * - `openCampaigns`: the campaigns still running, with `closedBy`: the tracker event, as
+ *   `{ id, at }`, by which the owner moved the deal past "SIM requested" since pursuing it, or null;
  * - `otherAnswers`: what the broker wrote outside the owner's Gmail (brokerOtherAnswers), as
  *   `{ id, at }`, oldest first;
  * - `responded`: a conversation or campaign to the address already ended because the broker
@@ -543,7 +558,18 @@ function byInstant(left, right, instantKey, idKey) {
  * conversation still gets a contact when a recorded answer came from it.
  */
 export function groupBrokerContacts({ conversations = [], campaigns = [], transmissions = [],
-  replies = [], otherAnswers = [], priorEmails = [], address: askedAddress = null }) {
+  replies = [], otherAnswers = [], stageEvents = [], priorEmails = [], address: askedAddress = null }) {
+  // Where the owner last put each deal in the tracker.
+  const lastMove = new Map();
+  for (const event of [...stageEvents].sort((left, right) => byInstant(left, right, 'created_at', 'id'))) {
+    lastMove.set(event.opportunity_id, event);
+  }
+  const closedBy = (campaign) => {
+    const event = lastMove.get(campaign.opportunity_id);
+    return event && event.stage !== 'cim-requested'
+      && Date.parse(event.created_at) >= Date.parse(campaign.enrollment_created_at ?? campaign.created_at)
+      ? { id: `tracker-event:${event.id}`, at: optionalInstant(event.created_at) } : null;
+  };
   const contacts = new Map();
   const ofConversation = new Map();
   const ofFingerprint = new Map();
@@ -576,7 +602,8 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
     contact.starts.push(row.created_at, row.enrollment_created_at);
     contact.openCampaigns.push({ campaignId: row.id, conversationId: row.conversation_id,
       opportunityId: row.opportunity_id, state: row.state,
-      terminalRevision: Number(row.terminal_revision), rowVersion: Number(row.row_version) });
+      terminalRevision: Number(row.terminal_revision), rowVersion: Number(row.row_version),
+      closedBy: closedBy(row) });
   }
   for (const row of transmissions) {
     const contact = ofConversation.get(row.conversation_id);

@@ -240,6 +240,28 @@ describe('Pursued deals tab', () => {
     });
   });
 
+  test.each([
+    ['broker', "Saved. The app won't email this broker again, about this deal or any other.", 'status'],
+    ['unmatched', 'Saved. This deal had no emails running. If its broker has other deals here, press Stop SIM requests on those.', 'status'],
+    ['deal', "Saved. Emails about this deal have stopped. The broker's other deals aren't affected.", 'status'],
+    ['failed', "Saved, but the emails haven't stopped yet. Press Stop SIM requests.", 'alert'],
+    [null, '', 'status'],
+  ])('a stage move that stops emails (%s) says so', async (emailsStopped, text, role) => {
+    const fetchMock = stubFetch({
+      [`GET ${LIST}`]: () => jsonResponse(page([dealRow()])),
+      'POST /api/admin/deal-hunter/pursuing/opp-1/stage': () => jsonResponse({ success: true, emailsStopped,
+        row: dealRow({ stage: 'passed', stageLabel: 'Passed', latestEventId: 'evt-2' }) }),
+    });
+    renderTab();
+    fireEvent.change(await screen.findByRole('combobox', { name: /^Move to…/ }), { target: { value: 'passed' } });
+    await waitFor(() => expect(postsTo(fetchMock, '/stage')).toHaveLength(1));
+    if (text) expect(await screen.findByRole(role)).toHaveTextContent(text);
+    else {
+      await waitFor(() => expect(screen.getByRole('combobox', { name: /^Move to…/ })).toBeEnabled());
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    }
+  });
+
   test('a bounce shows its band with Mark handled, which acknowledges the reply', async () => {
     const bounced = dealRow({
       needsAction: { reason: 'bounce', at: '2026-11-03T15:00:00.000Z', replyId: 'bounce-1', classification: 'bounce' },

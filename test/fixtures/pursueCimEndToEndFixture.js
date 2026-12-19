@@ -602,6 +602,18 @@ async function ownerLogs(world, opportunityId, input) {
   assert.equal(logged.ok, true, JSON.stringify(logged));
 }
 
+/** The owner sets a deal's stage, or what kind of reply came, in the Pursued deals tracker. */
+async function ownerSaysInTracker(world, opportunityId, input) {
+  const now = world.clock.peek();
+  const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin', now });
+  const said = await recordPursuitOwnerEvent({ storage: world.storage, config: world.config, opportunityId,
+    kind: input.replyType ? 'reply-type' : 'stage-move', actor: OWNER, role: 'admin', now,
+    input: { idempotencyKey: randomUUID(),
+      expectedLatestEventId: rows.find((row) => row.opportunityId === opportunityId).latestEventId, ...input } });
+  assert.equal(said.ok, true, JSON.stringify(said));
+  return said;
+}
+
 /** The owner edits the broker's email on a listing's CRM record. */
 async function ownerEditsBroker(world, opportunityId, brokerEmail) {
   const { crm_submission_id: id } = await world.campaignFor(opportunityId);
@@ -638,6 +650,15 @@ const ANSWERS_OUTSIDE_GMAIL = [
   // The form's From is optional: without it, the email counts as from the record's broker.
   ['an email the owner logs in the CRM without its sender', (world, opportunityId) =>
     ownerLogs(world, opportunityId, { fromAddress: '' })],
+  ['"Broker replied", set by the owner in the tracker,', async (world, opportunityId) => {
+    const said = await ownerSaysInTracker(world, opportunityId, { stage: 'broker-replied' });
+    assert.equal(said.emailsStopped, 'broker');
+    // At once, not at the next reply check.
+    const campaign = await world.campaignFor(opportunityId);
+    assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+    // Setting it back changes nothing about the broker having answered.
+    assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
+  }],
 ];
 
 /** An answer that never reaches the owner's Gmail ends every listing of that broker too. */
@@ -716,6 +737,36 @@ async function loggedSenderOutlivesBrokerEdit(t, createBackend) {
     criteriaGroup: 'review', brokerEmail: 'kim@otherfirm.test' });
   assert.equal((await ownerRequestsSim(world, kims)).enrollment.state, 'campaign-created');
   assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentInitial, 1);
+}
+
+/** The owner closing one deal in the tracker ends that deal's emails at once, and no others. */
+function trackerEndsItsOwnDeal(input) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, other)).enrollment.state, 'campaign-created');
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const said = await ownerSaysInTracker(world, opportunityId, input);
+    assert.equal(said.emailsStopped, 'deal');
+    assert.equal(said.row.release.canStop, false);
+    const ended = async () => {
+      const campaign = await world.campaignFor(opportunityId);
+      assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'campaign_stopped']);
+      assert.deepEqual(await world.scheduled(campaign), []);
+    };
+    await ended();
+
+    // The broker's other deal goes on: its first email the next day, then two follow-ups.
+    assert.equal((await sendAt(world, pacific('2030-01-08', '08:05'))).sentInitial, 1);
+    // Moved back, a stopped campaign stays stopped.
+    assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
+    await ended();
+    const { gmail_thread_id: thread } = await world.conversation((await world.campaignFor(opportunityId)).conversation_id);
+    for (const day of ['2030-01-09', '2030-01-10', '2030-01-11', '2030-01-14']) await sendAt(world, pacific(day, '08:05'));
+    assert.equal(world.mailProvider.sent.filter((message) => message.threadId === thread).length, 1);
+    assert.equal(world.mailProvider.sent.length, 4);
+  };
 }
 
 /** A logged phone call is not an email: it holds the listing it is logged on, and no other. */
@@ -1316,6 +1367,9 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     stopOutlivesItsRecord],
   ["an email logged without its sender stays the old broker's when the record's broker changes",
     loggedSenderOutlivesBrokerEdit],
+  ...[['Passed', { stage: 'passed' }], ['Not available', { replyType: 'not-available' }], ['NDA', { stage: 'nda-sent' }]]
+    .map(([name, input]) => [`"${name}", set by the owner in the tracker, ends that deal's emails and no others`,
+      trackerEndsItsOwnDeal(input)]),
   ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],
   ['Live sending off mid-campaign stops the next follow-up; on again resumes it', liveSendingOffAndOn],

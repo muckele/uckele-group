@@ -373,7 +373,8 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
  * mailbox is asked about that broker alone, from firstContactAt, what it finds is recorded and
  * applied, and every listing of a broker who has answered stops. Returns true when the broker's
  * mail was read completely and every new message recorded, false otherwise (the caller then holds
- * the email). Also false when the records show no listing of theirs being emailed: then nobody's
+ * the email). Also false while a deal of theirs the owner closed in the tracker could not be
+ * stopped. Also false when the records show no listing of theirs being emailed: then nobody's
  * mail was asked for. Throws when the records or the mailbox cannot be read.
  */
 export async function checkPursueBrokerMail({ storage, mailProvider, now, config, address } = {}) {
@@ -389,7 +390,9 @@ export async function checkPursueBrokerMail({ storage, mailProvider, now, config
   await messageRecorder({ storage, connection, now, summary }).readBrokerMail({ provider, contacts,
     uncheckedBrokers: unchecked });
   await stopAnsweredBrokerCampaigns({ storage, now: instantOf(now), actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
-  return unchecked.size === 0 && summary.failed === 0;
+  const closedStillRunning = (await storage.listPursueBrokerContacts({ recipientAddress: address }))
+    .some((contact) => contact.openCampaigns.some((campaign) => campaign.closedBy));
+  return unchecked.size === 0 && summary.failed === 0 && !closedStillRunning;
 }
 
 function emptySummary() {

@@ -6,7 +6,9 @@
 // so a restart, a replay or an email sent from another listing never gets past them.
 import { createHash, randomUUID } from 'node:crypto';
 
-import { BROKER_REPLIED_ELSEWHERE, normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
+import {
+  BROKER_REPLIED_ELSEWHERE, normalizeBrokerAddress, trackerSaysBrokerReplied,
+} from '../storage/gmailSendStorageContract.js';
 
 // The sender's skip code for an email that waits for another day.
 export const BROKER_DAILY_LIMIT = 'recipient_daily_limit';
@@ -94,15 +96,35 @@ export async function claimBrokerSendDay({ storage, address, at, timezone, actor
 /**
  * Stops every open campaign of every broker who has emailed the owner, except a listing they
  * answered in its own thread: that one becomes `responded` through the inbound path, at once or
- * as soon as its ambiguous email is settled. Each stop goes through the ordinary terminal event,
+ * as soon as its ambiguous email is settled. Also stops the one campaign of a deal the owner has
+ * closed in the tracker (`closedBy`). Each stop goes through the ordinary terminal event,
  * which cancels scheduled touches and emails prepared but never authorized. The event id derives
  * from the campaign and the evidence, so running this again changes nothing; a campaign that
  * moved meanwhile is stopped by the next run. Returns how many campaigns it stopped.
  */
 export async function stopAnsweredBrokerCampaigns({ storage, now, actor } = {}) {
   let stopped = 0;
+  const stop = async (campaign, { key, evidenceId, observedAt, ...command }) => {
+    const digest = createHash('sha256').update(JSON.stringify([key, campaign.campaignId, evidenceId])).digest('hex');
+    try {
+      const result = await storage.appendCimTerminalEvent({
+        eventId: digest, scope: 'campaign', scopeId: campaign.campaignId,
+        expectedRevision: campaign.terminalRevision, expectedRowVersion: campaign.rowVersion,
+        nextState: 'stopped', evidenceId: evidenceId.slice(0, 240), metadataDigest: digest, actor,
+        source: 'pursue-broker-contact', observedAt: observedAt ?? now, now, ...command });
+      if (result?.applied) stopped += 1;
+    } catch {
+      // One campaign never keeps the others running, and the sender refuses this broker anyway.
+    }
+  };
   for (const contact of await storage.listPursueBrokerContacts()) {
-    if (!brokerAnswered(contact)) continue;
+    if (!brokerAnswered(contact)) {
+      for (const campaign of contact.openCampaigns.filter(({ closedBy }) => closedBy)) {
+        await stop(campaign, { key: 'pursue-tracker-closed-v1', reasonCode: 'campaign_stopped',
+          evidenceType: 'pursuit-stage-event', evidenceId: campaign.closedBy.id, observedAt: campaign.closedBy.at });
+      }
+      continue;
+    }
     const threads = new Map(contact.conversations
       .map((conversation) => [conversation.conversationId, conversation.gmailThreadId]));
     const answeredInThread = new Set(contact.answers
@@ -116,22 +138,37 @@ export async function stopAnsweredBrokerCampaigns({ storage, now, actor } = {}) 
         ?.conversationId ?? contact.conversations[0].conversationId}`;
     for (const campaign of contact.openCampaigns) {
       if (answeredInThread.has(campaign.conversationId)) continue;
-      const evidence = JSON.stringify(['pursue-broker-replied-elsewhere-v1', campaign.campaignId,
-        evidenceId]);
-      const digest = createHash('sha256').update(evidence).digest('hex');
-      try {
-        const result = await storage.appendCimTerminalEvent({
-          eventId: digest, scope: 'campaign', scopeId: campaign.campaignId,
-          expectedRevision: campaign.terminalRevision, expectedRowVersion: campaign.rowVersion,
-          nextState: 'stopped', reasonCode: BROKER_REPLIED_ELSEWHERE,
-          evidenceType: other ? 'recorded-broker-answer' : 'gmail-broker-answer',
-          evidenceId: evidenceId.slice(0, 240), metadataDigest: digest, actor,
-          source: 'pursue-broker-contact', observedAt: answer?.messageAt ?? other?.at ?? now, now });
-        if (result?.applied) stopped += 1;
-      } catch {
-        // One campaign never keeps the others running, and the sender refuses this broker anyway.
-      }
+      await stop(campaign, { key: 'pursue-broker-replied-elsewhere-v1', reasonCode: BROKER_REPLIED_ELSEWHERE,
+        evidenceType: other ? 'recorded-broker-answer' : 'gmail-broker-answer', evidenceId,
+        observedAt: answer?.messageAt ?? other?.at });
     }
   }
   return stopped;
+}
+
+/**
+ * Acts at once on what the owner just said about a deal in the tracker (`event`), and returns what
+ * became of the emails: 'broker' (every one to this broker stopped, for good), 'unmatched' (the
+ * broker replied, but the app has emailed no one about this deal), 'deal' (this deal's stopped),
+ * 'failed' (still running; the next reply check tries again), or null when nothing was running.
+ */
+export async function stopEmailsAfterTrackerEvent({ storage, event, now, actor } = {}) {
+  const campaignsOfDeal = (contacts) => contacts.flatMap((contact) => contact.openCampaigns)
+    .filter((campaign) => campaign.opportunityId === event.opportunityId);
+  try {
+    const before = campaignsOfDeal(await storage.listPursueBrokerContacts());
+    await stopAnsweredBrokerCampaigns({ storage, now, actor });
+    const contacts = await storage.listPursueBrokerContacts();
+    if (trackerSaysBrokerReplied({ kind: event.kind, reply_type: event.replyType, stage: event.stage })) {
+      const broker = contacts.find((contact) => contact.otherAnswers
+        .some((answer) => answer.id === `tracker-event:${event.id}`));
+      if (!broker) return 'unmatched';
+      return broker.openCampaigns.length > 0 ? 'failed' : 'broker';
+    }
+    const after = campaignsOfDeal(contacts);
+    if (after.some((campaign) => campaign.closedBy)) return 'failed';
+    return before.length > after.length ? 'deal' : null;
+  } catch {
+    return 'failed';
+  }
 }

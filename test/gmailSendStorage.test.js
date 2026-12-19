@@ -629,9 +629,9 @@ test('broker contacts group every listing by address, the same from both adapter
     { conversationId: 'conversation-b', gmailThreadId: null, state: 'provider-ambiguous' }]);
   assert.deepEqual(jo.openCampaigns, [
     { campaignId: 'campaign-a', conversationId: 'conversation-a', opportunityId: 'opportunity-a',
-      state: 'active-follow-up', terminalRevision: 0, rowVersion: 1 },
+      state: 'active-follow-up', terminalRevision: 0, rowVersion: 1, closedBy: null },
     { campaignId: 'campaign-b', conversationId: 'conversation-b', opportunityId: 'opportunity-b',
-      state: 'provider-ambiguous', terminalRevision: 0, rowVersion: 1 }]);
+      state: 'provider-ambiguous', terminalRevision: 0, rowVersion: 1, closedBy: null }]);
   // Only what the broker may have received counts, at the instant it was handed over.
   assert.deepEqual(jo.sends.map((item) => [item.transmissionId, item.at]), [
     ['t-ambiguous', '2026-11-03T15:10:00.000Z'], ['t-pending', '2026-11-03T15:20:00.000Z'],
@@ -868,6 +868,63 @@ test('a sender typed by hand is read in full, the same from both adapters', asyn
     'second@firm.test': ['crm-communication:two'], 'record@firm.test': ['crm-communication:name-only'],
     'quiet@firm.test': [],
   });
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  for (const contact of all) {
+    assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+    assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+  }
+});
+
+test('what the owner says in the tracker counts, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  database.exec('PRAGMA foreign_keys = OFF');
+  for (const suffix of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) seedConversation(database, suffix);
+  // Two pursued deals without a campaign: one whose CRM record names broker f, one without a record.
+  const opportunity = database.prepare(`INSERT INTO deal_hunter_opportunities (opportunity_id, created_at, updated_at,
+    canonical_name, identity_version, primary_submission_id) VALUES (?, ?, ?, 'No campaign', 'cim-identity-v1', ?)`);
+  opportunity.run('opportunity-recorded', at, at, 'submission-f');
+  opportunity.run('opportunity-unknown', at, at, null);
+  database.prepare(`INSERT INTO contact_submissions (id, created_at, updated_at, status, delivery_provider,
+    delivery_status, crm_status, source, ip_hash, name, email, message, broker_email) VALUES ('submission-f',
+    ?, ?, 'new', 'none', 'none', 'none', 'test', 'x', 'Listing', 'x@firm.test', '', 'Broker F <broker-f@example.test>')`)
+    .run(at, at);
+  const minutes = (count) => new Date(Date.parse(at) + count * 60_000).toISOString();
+  const insert = database.prepare(`INSERT INTO deal_hunter_pursuit_stage_events (id, idempotency_key, request_digest,
+    opportunity_id, previous_event_id, kind, reply_type, from_stage, stage, acknowledged_reply_id,
+    acknowledged_processed_at, actor, policy_version, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'cim-requested', ?, ?, ?, 'owner', 'pursuit-tracker-v1', ?)`);
+  const previous = new Map();
+  const says = (id, deal, kind, value, after) => {
+    insert.run(id, `key-${id}`, hex(id), `opportunity-${deal}`, previous.get(deal) ?? 'genesis', kind,
+      kind === 'reply-type' ? value : null,
+      { 'reply-type': value === 'not-available' ? 'passed' : 'broker-replied', acknowledge: 'cim-requested' }[kind] ?? value,
+      kind === 'acknowledge' ? value : null, kind === 'acknowledge' ? at : null, minutes(after));
+    previous.set(deal, id);
+  };
+  // "Broker replied" is their answer for good, also once the deal is moved back.
+  says('a-1', 'a', 'stage-move', 'broker-replied', 1);
+  says('a-2', 'a', 'stage-move', 'cim-requested', 2);
+  // "Passed" and "Not available" are about that deal alone, until it is moved back.
+  says('b-1', 'b', 'reply-type', 'not-available', 1);
+  says('c-1', 'c', 'stage-move', 'passed', 1);
+  says('c-2', 'c', 'acknowledge', 'm-1', 2);
+  says('d-1', 'd', 'stage-move', 'passed', 1);
+  says('d-2', 'd', 'stage-move', 'cim-requested', 2);
+  // Said before the owner pursued the deal again.
+  says('e-1', 'e', 'stage-move', 'passed', -1);
+  says('recorded-1', 'recorded', 'reply-type', 'question', 1);
+  says('unknown-1', 'unknown', 'stage-move', 'broker-replied', 1);
+
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => [contact.address.slice(7, 8), contact.otherAnswers,
+    contact.openCampaigns[0].closedBy]), [
+    ['a', [{ id: 'tracker-event:a-1', at: minutes(1) }], null],
+    ['b', [], { id: 'tracker-event:b-1', at: minutes(1) }],
+    ['c', [], { id: 'tracker-event:c-1', at: minutes(1) }],
+    ['d', [], null], ['e', [], null],
+    ['f', [{ id: 'tracker-event:recorded-1', at: minutes(1) }], null], ['g', [], null]]);
   assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
   for (const contact of all) {
     assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);

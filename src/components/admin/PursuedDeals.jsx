@@ -42,6 +42,14 @@ function adjustCounts(counts, before, after) {
   return { needsAction, byStage };
 }
 
+// What became of the emails after the owner moved a deal (the server's `emailsStopped`).
+const EMAILS_STOPPED_COPY = Object.freeze({
+  broker: 'Saved. The app won\'t email this broker again, about this deal or any other.',
+  unmatched: 'Saved. This deal had no emails running. If its broker has other deals here, press Stop SIM requests on those.',
+  deal: 'Saved. Emails about this deal have stopped. The broker\'s other deals aren\'t affected.',
+  failed: 'Saved, but the emails haven\'t stopped yet. Press Stop SIM requests.',
+});
+
 function DealHunterNav() {
   return (
     <nav aria-label="Deal Hunter views" className="flex rounded-full border border-line bg-fog/70 p-1">
@@ -69,7 +77,10 @@ function PursuedRow({ row, readOnly, onRowChange, onReload }) {
     const result = await runWrite(JSON.stringify(['stage', stage, row.latestEventId, acknowledgedReplyId ?? null]),
       (idempotencyKey) => moveStage({ opportunityId: row.opportunityId, stage, expectedLatestEventId: row.latestEventId,
         acknowledgedReplyId, idempotencyKey }), trackerWrite);
-    if (result) onRowChange(result.row);
+    if (!result) return;
+    onRowChange(result.row);
+    const text = EMAILS_STOPPED_COPY[result.emailsStopped];
+    if (text) setMessage({ tone: result.emailsStopped === 'failed' ? 'error' : 'ok', text });
   }
 
   async function markHandled() {

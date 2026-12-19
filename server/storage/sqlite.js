@@ -11851,7 +11851,19 @@ ${cimCapacityConsumeTriggerSql}
           const parameters = recipientAddress === null ? {} : { address: recipientAddress,
             domain: domains[0], otherDomain: domains.at(-1) };
           const read = (sql) => database.prepare(sql).all(parameters);
+          // What the owner said in the tracker, with the deal's broker: the address its campaign
+          // writes to, else the one on its CRM record.
+          const stageEvents = database.prepare(`SELECT e.id, e.opportunity_id, e.kind, e.reply_type, e.stage,
+              e.created_at, COALESCE((SELECT v.recipient_address FROM deal_hunter_cim_campaigns c
+                JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
+                WHERE c.opportunity_id = e.opportunity_id ORDER BY c.generation DESC LIMIT 1),
+                s.broker_email) AS broker_address
+            FROM deal_hunter_pursuit_stage_events e
+            LEFT JOIN deal_hunter_opportunities o ON o.opportunity_id = e.opportunity_id
+            LEFT JOIN contact_submissions s ON s.id = o.primary_submission_id
+            WHERE e.kind IN ('stage-move', 'reply-type')`).all();
           return groupBrokerContacts({
+            stageEvents,
             conversations: read(`SELECT v.id, v.recipient_address, v.gmail_thread_id, v.state
               FROM deal_hunter_broker_conversations v${scope}`),
             campaigns: read(`SELECT c.id, c.conversation_id, c.opportunity_id, c.state, c.reason_code,
@@ -11868,6 +11880,7 @@ ${cimCapacityConsumeTriggerSql}
             replies: database.prepare(`SELECT * FROM deal_hunter_gmail_reply_messages
               WHERE classification IN ('reply', 'stop')`).all(),
             otherAnswers: brokerOtherAnswers({
+              stageEvents,
               // For one broker: every email logged by hand, whose typed sender is read in full, and
               // the others from that domain.
               communications: read(`SELECT c.id, c.direction, c.channel, c.from_address, c.occurred_at,
