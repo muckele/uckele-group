@@ -115,13 +115,19 @@ test('a loss, or a number from long ago, goes to the owner', () => {
 });
 
 test('a Franchise cell that is not a plain yes or no is the owner\'s to decide', () => {
-  for (const text of ['Servpro', 'Existing', 'Resale', 'Licensed brand', 'X', 'Unknown', 'Independently owned and operated']) {
+  for (const text of ['Servpro', 'Existing', 'Resale', 'Licensed brand', 'X', 'Unknown', 'Not disclosed', 'None disclosed', 'TBD', '?', 'Independently owned and operated',
+    'Independent Servpro', 'Not applicable - Servpro', 'Former franchise']) {
     const result = imported({ Franchise: text });
     assert.deepEqual([result.group, result.notes], ['review', [`The Franchise column says "${text}"`]], text);
   }
-  for (const text of ['', 'No', 'no', 'N', 'FALSE', '0', 'No - independent', 'N/A', 'None', '-', 'Not a franchise', 'Non-franchise', 'No franchise']) {
+  for (const text of ['', 'No', 'no', 'N', 'FALSE', '0', 'No - independent', 'N/A', 'None', '-', 'Not a franchise', 'Non-franchise', 'No franchise',
+    'Independent', 'independent', 'Independent business', 'Independently owned', 'Not applicable', 'Not Applicable.', 'Non-franchise business', 'Non franchise',
+    'Non franchise business', 'Non-franchised', 'Not a franchised business', 'Independent (not a franchise)', 'Independent / Non-Franchise']) {
     assert.deepEqual([imported({ Franchise: text }).group, imported({ Franchise: text }).notes], ['auto', []], text);
   }
+  for (const text of ['Franchise', 'Independent franchise', 'Independent franchisee']) assert.equal(imported({ Franchise: text }).group, 'review', text);
+  // Only the cell is an answer: "No" beside a description that names a franchise is still asked.
+  assert.equal(imported({ Franchise: 'No', Description: `${strong} Franchise consulting available.` }).group, 'review');
   for (const text of ['Yes', 'Y', '1', 'Yes - resale']) assert.ok(imported({ Franchise: text }).score <= 34, text);
   // The dropped copy's cell counts too.
   assert.deepEqual(merged({ Franchise: 'No' }, dropped({ Franchise: 'Servpro' })).notes, ['The Franchise column says "Servpro"']);

@@ -1091,9 +1091,15 @@ const notFranchise = /(^|[^a-z])(?:non-?franchised?|not a franchise|no franchise
 // the "independently owned and operated" disclaimer. A franchise the business serves is only a mention.
 const franchiseStated = /(^|[^a-z])(?:franchise resale|resale of an? (?:existing )?franchise|(?:business|company) is an? (?:[a-z-]+ )?franchise|this is an? (?:[a-z-]+ )?franchise|operates? as an? (?:[a-z-]+ )?franchise|royalt(?:y|ies)(?: fees?)? (?:paid )?to (?:the )?franchisor)(?![a-z])(?! (?:consult|develop|law|attorney|marketing|broker|sales|services))/i;
 
+/** "Independent", "N/A", "Non-franchise business" or a dash in the Franchise column: no, with nothing else beside it. */
+function saysNotFranchise(flag) {
+  const rest = flag.replace(/\b(?:n\/?a|none|not applicable|independent(?:ly owned)?|(?:no|non|not)[ -]?(?:a )?franchised?)(?: (?:business|company))?(?![a-z])/gi, '');
+  return /^[\s.,;/()–—-]*$/.test(rest);
+}
+
 /** The question for a Franchise cell such as "Servpro" or "Resale", which is neither a yes nor a no. */
 function franchiseQuestion(flag) {
-  const plain = flag === '' || isYes(flag) || isNoAnswer(flag) || /^(?:n\/?a|none|[-–—]+|(?:no|non|not)[ -]?(?:a )?franchised?)$/i.test(flag);
+  const plain = isYes(flag) || isNoAnswer(flag) || saysNotFranchise(flag);
   return plain ? '' : `The Franchise column says "${flag.slice(0, 60)}"`;
 }
 
@@ -1103,7 +1109,10 @@ function franchiseEvidence(deal) {
   if (isYes(deal.franchiseFlag) || (franchiseWord.test(identity) && !notFranchise.test(identity))) return 'named';
   const text = categoryText(deal);
   if (franchiseStated.test(text)) return 'named';
-  return franchiseWord.test(text) && !notFranchise.test(text) ? 'mentioned' : '';
+  // "Non franchise" and "Not a franchised business" in the cell are read like "Not a franchise".
+  const flag = deal.franchiseFlag || '';
+  const denied = notFranchise.test(text) || (franchiseWord.test(flag) && saysNotFranchise(flag));
+  return franchiseWord.test(text) && !denied ? 'mentioned' : '';
 }
 
 // A store or boutique in the name or industry is retail.
