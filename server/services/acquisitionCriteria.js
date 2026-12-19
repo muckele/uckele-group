@@ -44,12 +44,19 @@ const specificTradeTerms = Object.freeze([
 const broadIndustryTerms = Object.freeze([
   'electric', 'pet', 'veterinary', 'healthcare service', 'health care service', 'professional service', 'home service',
 ]);
+// The broadest of them cover physical therapy, architects and pet shops: the owner decides.
+const ownerDecidesTerms = Object.freeze(broadIndustryTerms.filter((term) => !['electric', 'home service'].includes(term)));
 export const targetIndustryTerms = Object.freeze([...specificTradeTerms, ...broadIndustryTerms]);
 
 const termsPattern = (terms, flags = 'i') => new RegExp(
   `(?<![a-z0-9])(?:${terms.map((term) => term.replace(/\s+/g, '\\s+')).join('|')})(?:s|es)?(?![a-z0-9])`, flags);
 const specificTradePattern = termsPattern(specificTradeTerms);
 const targetIndustryPattern = termsPattern(targetIndustryTerms);
+const settledIndustryPattern = termsPattern(targetIndustryTerms.filter((term) => !ownerDecidesTerms.includes(term)));
+const healthPattern = termsPattern(healthTerms, 'gi');
+// Marketplaces list these under "Home Care" too. Within one line: the name "Senior Care" beside
+// the industry "Home Care" is not a care home.
+const careHomeOrDaycare = /\brcfes?\b|\b(?:\d+|four|five|six)[ -]*beds?\b|\bcare +homes?\b|\bboard +and +care\b|\bday[ -]*care\b|\bchild[ -]*care\b|\bpre-?schools?\b/i;
 const cleaningPattern = termsPattern(cleaningTerms, 'gi');
 
 // Businesses that share a word or a marketplace category with a target industry: a dry cleaner under
@@ -58,14 +65,15 @@ const cleaningPattern = termsPattern(cleaningTerms, 'gi');
 const lookalikes = [
   { named: /dry[\s-]*clean|laundr|\bwash\s*(?:&|and)\s*fold\b|\bsalons?\b/i, words: cleaningPattern },
   { named: /\bpharmac|\bdrug\s*stores?\b|\bassisted\s+living\b|\bresidential\s+care\b|\bboard\s+and\s+care\b|\bmemory\s+care\b|\bnursing\s+homes?\b|\bsenior\s+living\b|\bsalons?\b/i,
-    words: termsPattern(healthTerms, 'gi') },
+    words: healthPattern },
+  { named: careHomeOrDaycare, words: healthPattern },
   { named: /\b(?:heating|fuel)\s+(?:oil|fuel)|\boil\s+(?:heat|dealer|delivery)|\bfuels?\b|\bpropane\b/i, words: /\bheating\b/gi },
 ];
 
 function withoutLookalikes(text) {
   // "Health Care & Fitness" is a marketplace category that is mostly gyms and salons.
   let kept = String(text || '').replace(/health\s*care\s*(?:&|and)\s*fitness/gi, ' ');
-  for (const { named, words } of lookalikes) if (named.test(kept)) kept = kept.replace(words, ' ');
+  for (const { named, words } of lookalikes) if (named.test(kept)) kept = kept.replace(words, ' / ');
   // "Elite Cleaners" under "Cleaning Services" is most likely a dry cleaner; "House Cleaners" is not.
   return /\bcleaners?\b/i.test(kept.replace(cleaningPattern, ' ')) ? kept.replace(cleaningPattern, ' ') : kept;
 }
@@ -73,6 +81,15 @@ function withoutLookalikes(text) {
 /** True when the text names a target industry, singular or plural. */
 export function namesTargetIndustry(text = '') {
   return targetIndustryPattern.test(withoutLookalikes(text));
+}
+
+/**
+ * True when a target industry is named only by a word too broad to say what the business does, or
+ * by "home care" while the description names a care home or a daycare.
+ */
+export function targetIndustryIsUnclear(text = '', description = '') {
+  const kept = withoutLookalikes(text);
+  return !settledIndustryPattern.test(careHomeOrDaycare.test(description) ? kept.replace(healthPattern, ' / ') : kept);
 }
 
 /**

@@ -171,7 +171,8 @@ test('the approved industries pass in singular and plural', () => {
     'Tree Services', 'Cleaning Services', 'House Cleaners', 'Residential Cleaning', 'Carpet Cleaning', 'Office Cleaning Company',
     'Heating and Cooling', 'Heating Contractor', 'Plumbing & Heating', 'Home Healthcare', 'Non-Medical Home Care']) {
     assert.equal(namesTargetIndustry(industry), true, industry);
-    assert.equal(judge({ industry }).group, 'auto', industry);
+    const broad = ['Healthcare Services', 'Professional Services', 'Health Care Services', 'Veterinary', 'Pet Care'].includes(industry);
+    assert.equal(judge({ industry }).group, broad ? 'review' : 'auto', industry);
   }
   for (const industry of ['Carpet Store', 'Petroleum', 'Wasted Youth Apparel', 'Health Care & Fitness', '']) {
     assert.equal(namesTargetIndustry(industry), false, industry);
@@ -265,4 +266,39 @@ test('language that only sounds like a red flag is not one', () => {
     'Cost of sales decreased.', 'Sales price with 10% down payment.']) {
     assert.equal(judge(withText(text)).group, 'auto', text);
   }
+});
+
+test('an industry that is only broad is the owner\'s to decide, and a trade beside it settles it', () => {
+  for (const [name, industry] of [
+    ['ABA Therapy Clinic', 'Healthcare Services'], ['Physical Therapy Center', 'Health Care Services'],
+    ['Architects Collaborative', 'Professional Services'], ['Perfect Paws Boarding', 'Pet Services'],
+    ['Vet Supply Direct', 'Veterinary Supplies'],
+  ]) {
+    const result = judge({ name, industry });
+    const entry = result.mustHaves.find((item) => item.id === 'industry');
+    assert.deepEqual([result.group, entry.outcome, entry.ownerDecides], ['review', 'pass', true], name);
+    assert.equal(entry.note, `"${industry}" does not say what the business does`, name);
+  }
+  for (const [name, industry] of [
+    ['Home Health Agency', 'Healthcare Services'], ['Medical Equipment Repair', 'Healthcare Services'],
+    ['Bookkeeping & Tax Practice', 'Professional Services'], ['Pet Waste Removal', 'Pet Services'],
+    ['Established Company', 'Electric'], ['Established Company', 'Home Services'], ['In-Home Senior Care', 'Home Care'],
+  ]) {
+    assert.equal(judge({ name, industry }).group, 'auto', `${name} / ${industry}`);
+  }
+});
+
+test('home care is not a daycare or a residential care home', () => {
+  for (const [name, industry] of [
+    ['Little Stars Home Daycare', 'Home Care'], ['Sunny Hills RCFE', 'Home Care'], ['Day Care Center', 'Home Care'],
+    ['Bright Start Child Care', 'Home Care'], ['Six Bed Elder Care Home', 'Home Health Care'],
+  ]) {
+    assert.deepEqual(judge({ name, industry }).failed, ['industry'], name);
+  }
+  // Only the description says so: the owner decides.
+  for (const text of ['Two licensed six-bed elder care homes.', 'A licensed RCFE with long-term residents.', 'A home daycare with 12 children.']) {
+    assert.equal(judge({ name: 'Sunny Hills', industry: 'Home Care', ...withText(text) }).group, 'review', text);
+  }
+  const agency = withText('Caregivers visit clients at home and in assisted living communities.');
+  assert.equal(judge({ name: 'Sunny Hills', industry: 'Home Care', ...agency }).group, 'auto');
 });

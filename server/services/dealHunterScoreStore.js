@@ -181,6 +181,7 @@ function machineScoreRow(deal, result) {
   const criteria = evaluateDealCriteria({
     name: deal.name,
     industry: deal.industry,
+    description: deal.scoringDescription ?? deal.description,
     location: deal.location,
     state: deal.state,
     annualProfit: deal.annualProfit,

@@ -1,7 +1,7 @@
 import { getConfig } from '../config.js';
 import {
   acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, otherUsStateIn,
-  targetIndustryTerms,
+  targetIndustryIsUnclear, targetIndustryTerms,
 } from './acquisitionCriteria.js';
 import { limitCellLabels, youngerThanMinimumYears } from './listingLimitCells.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
@@ -165,7 +165,11 @@ function evaluateGeography(deal, profile) {
 function evaluateIndustry(deal) {
   const observed = `${deal.name || ''} ${deal.industry || ''}`.replace(/\s+/g, ' ').trim();
   if (!observed) return { id: 'industry', outcome: 'unknown', observed: null };
-  return { id: 'industry', outcome: namesTargetIndustry(observed) ? 'pass' : 'fail', observed: boundedObserved(observed) };
+  const identity = `${deal.name || ''}\n${deal.industry || ''}`;
+  if (!namesTargetIndustry(identity)) return { id: 'industry', outcome: 'fail', observed: boundedObserved(observed) };
+  const unclear = targetIndustryIsUnclear(identity, deal.scoringDescription ?? deal.description);
+  return { id: 'industry', outcome: 'pass', observed: boundedObserved(observed), ...(unclear
+    ? { ownerDecides: true, note: `"${Array.from(deal.industry || deal.name).slice(0, 60).join('')}" does not say what the business does` } : {}) };
 }
 
 function evaluateGates(deal) {
