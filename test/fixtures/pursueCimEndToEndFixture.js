@@ -1722,6 +1722,22 @@ async function firstRequestSimStartsOnlyWhatWasSeen(t, createBackend) {
   }
 }
 
+/** One press starts a deal that was re-scored while its Request SIM waited; `change` is the listing's. */
+function oneRequestSimStartsARescoredWaitingDeal(change = async () => {}) {
+  return async (t, createBackend) => {
+    const world = await createWorld(t, createBackend, { start: START });
+    await ownerTurnsSendingOn(world);
+    const deal = await waitingDeal(world, { opportunityId: 'opp-waiting' });
+    await change(world, deal);
+    await rescored(world, deal);
+    const { enrollment, opportunity } = await ownerRequestsSim(world, deal);
+    assert.equal(enrollment.state, 'campaign-created');
+    assert.equal(opportunity.changedSinceReview, false);
+    assert.equal(opportunity.campaign.hold, undefined);
+    assert.equal((await sendAt(world, pacific('2030-01-07', '08:05'))).sentInitial, 1);
+  };
+}
+
 /** Each way a listing's facts change under a campaign. */
 const LISTING_CHANGES = [
   ['new source evidence', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_source_observations
@@ -1974,6 +1990,10 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ['automatic Pursue never approves a re-scored deal', automationApprovesNothing],
   ['Request SIM again approves only the score the owner saw', requestSimApprovesOnlyWhatWasSeen],
   ['the first Request SIM starts only the score the owner saw', firstRequestSimStartsOnlyWhatWasSeen],
+  ['one Request SIM starts a waiting deal that was re-scored', oneRequestSimStartsARescoredWaitingDeal()],
+  ['one Request SIM starts a waiting deal whose listing changed and was re-scored',
+    oneRequestSimStartsARescoredWaitingDeal((world, deal) => world.run(`UPDATE deal_hunter_opportunities
+      SET material_revision = material_revision + 1 WHERE opportunity_id = ?`, deal))],
   ['Request SIM says emails will continue only when they will, and otherwise what still holds them',
     requestSimAnswersWhatIsTrue],
   ['Request SIM again on a re-scored deal is refused once its broker answered, and approves nothing',

@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../utils/security.js';
 import { campaignFinished, campaignRunning, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
-import { scoreChangedError } from './dealHunterReviewState.js';
+import { scoreChangedError, scoreChangedSinceReview } from './dealHunterReviewState.js';
 import { freshInboxAreaIds } from './dealHunterFreshInboxPolicy.js';
 import { DEAL_CRITERIA_PROFILE_VERSION } from './dealCriteriaProfile.js';
 import { recordCrmActivity } from './activity.js';
@@ -1374,9 +1374,18 @@ export async function recordAcquisitionOwnerCommand({
     }
   }
   let enrollment = result.enrollment;
+  const waiting = action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state);
+  // A deal whose campaign never started and that was re-scored since: the store records no second
+  // decision, and nothing starts on the old review. This click approves the score it was shown.
+  if (waiting && !automatic && !result.applied && !result.replay && scoreFingerprint !== undefined
+    && scoreChangedSinceReview(await storage.getDealHunterOpportunityScore(opportunityId))) {
+    const approval = await setTriageOperatorDecision({ opportunityId, markReviewed: true,
+      expectedScoreFingerprint: scoreFingerprint, expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
+    if (!approval.ok) return approval;
+  }
   let recipientOptions = [];
   let closed = null;
-  if (action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state)) {
+  if (waiting) {
     const orchestration = await orchestratePursuitEnrollment({ storage, opportunityId,
       enrollment, decision: result.decision, recipientContactRef, actor: actor.trim() });
     enrollment = orchestration.enrollment;
