@@ -12,7 +12,9 @@
 // and no I/O.
 
 import { findRedFlags } from './dealHunterRedFlags.js';
-import { answerLeftOpen, denialOf, namesLargeClientShare, normalizeListingText, sentencesOf } from './listingSentences.js';
+import {
+  answerLeftOpen, denialOf, namesLargeClientShare, namesLargeRevenueShare, normalizeListingText, sentencesOf,
+} from './listingSentences.js';
 
 // v2 adds the red flags in dealHunterRedFlags.js, and a comma ends a denied risk: "no debt, one
 // customer is half of revenue" is a risk.
@@ -176,16 +178,23 @@ function denialReaches(text, { start, end }) {
   return false;
 }
 
-function answeredNo(text, { end }) {
+// The reason for a "no" to customer concentration beside a share of the revenue that names no client.
+// It may be one client's, so the owner checks it.
+const unexplainedShare = 'unexplained-share';
+
+/** Why the label's answer takes the risk away ('negated-risk' or `unexplainedShare`), or ''. */
+function answeredNo(text, { start, end }) {
   const after = text.slice(end, end + 160);
   // "Customer concentration: none, largest client under 5%."
   const label = /^[^\S\n]*(?:\([^()\n]{0,40}\))?[^\S\n]*[:=][^\S\n]*(?=(?:none|no|n\/a|nil|0|zero|not aware of any|unaware of any|not applicable)(?![a-z0-9]))/.exec(after);
   if (label) {
     const answer = sentencesOf(after.slice(label[0].length));
-    return !answerLeftOpen(answer[0], 0) && !answer.some(namesLargeClientShare);
+    if (answerLeftOpen(answer[0], 0) || answer.some(namesLargeClientShare)) return '';
+    return /customer|client|concentrat/.test(text.slice(start, end)) && answer.some(namesLargeRevenueShare) ? unexplainedShare : 'negated-risk';
   }
   // A dash answers only when the answer ends the line: "top customer - no written contract" is not one.
-  return /^[^\S\n]+-[^\S\n]*(?:none|no|n\/a|nil|0|zero)(?:[^\S\n]+(?:known|reported|disclosed|to [a-z' ]{0,24}knowledge|that [a-z' ]{0,30}(?:know of|aware of)))?[^\S\n]*(?:[.;]|\n|$)/.test(after);
+  return /^[^\S\n]+-[^\S\n]*(?:none|no|n\/a|nil|0|zero)(?:[^\S\n]+(?:known|reported|disclosed|to [a-z' ]{0,24}knowledge|that [a-z' ]{0,30}(?:know of|aware of)))?[^\S\n]*(?:[.;]|\n|$)/.test(after)
+    ? 'negated-risk' : '';
 }
 
 // Reasons are checked most-specific first, so the recorded explanation is the
@@ -214,7 +223,8 @@ function suppressionReasonFor({ text, occurrence, polarity, containers }) {
   }
 
   // "Customer concentration: none" answers the label with no.
-  if (polarity === 'risk' && answeredNo(text, occurrence)) return 'negated-risk';
+  const answered = polarity === 'risk' ? answeredNo(text, occurrence) : '';
+  if (answered) return answered;
 
   if (windowHasNegator(window) && (polarity === 'positive' || denialReaches(text, occurrence))) {
     return polarity === 'positive' ? 'negated-positive' : 'negated-risk';
@@ -250,7 +260,7 @@ export function matchSemanticFamily({ text, terms, polarity, containers = [] }) 
         accepted = true;
         break;
       }
-      lastReason = reason;
+      if (lastReason !== unexplainedShare) lastReason = reason;
     }
     if (accepted) matched.push(rawTerm);
     else suppressed.push({ term: rawTerm, reason: lastReason });
@@ -335,5 +345,6 @@ export function matchDealNarrative(fullText, profile) {
     (phrase) => !matches.financialRisk.some((term) => phrase.includes(term.toLowerCase())),
   ));
   for (const term of redFlags.denied) suppressed.push({ family: 'financialRisk', term, reason: 'negated-risk' });
-  return { matches, suppressed, unclearRedFlags: redFlags.unclear, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
+  const unclearRedFlags = [...redFlags.unclear, ...suppressed.filter(({ reason }) => reason === unexplainedShare).map(({ term }) => term)];
+  return { matches, suppressed, unclearRedFlags, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
 }

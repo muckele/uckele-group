@@ -142,15 +142,21 @@ const someProblems = new RegExp('\\b(?:one|two|three|four|five|[1-9])(?: (?:open
 // "No, 2 clients" is an answer and a fact; "no single client" is a denial.
 const textOf = (words) => words.map((item) => `${item.word}${item.breakAfter ? ',' : ''}`).join(' ');
 
-/**
- * True when one or a few clients have a large share ("2 clients are 70%", "60% comes from one customer"),
- * or anyone has one of the revenue ("the county provides 75% of revenue"). A line with its own label
- * ("Recurring revenue: 60% of sales") is about something else.
- */
+const namesShares = (words) => textOf(words).replace(shareOfKind, '');
+
+/** True when one or a few clients have a large share: "2 clients are 70%", "60% comes from one customer". */
 export function namesLargeClientShare(words) {
-  const text = textOf(words).replace(shareOfKind, '');
-  return (fewClients.test(text) && largeShare.test(text))
-    || (!words.some((item) => item.colonAfter) && largeShareOfRevenue.test(text.replace(noClient, '')));
+  const text = namesShares(words);
+  return fewClients.test(text) && largeShare.test(text);
+}
+
+/**
+ * True when anyone or anything has a large share of the revenue: "the county provides 75% of revenue",
+ * but also "residential work is 60% of revenue". A line with its own label ("Recurring revenue: 60% of
+ * sales") is about something else.
+ */
+export function namesLargeRevenueShare(words) {
+  return !words.some((item) => item.colonAfter) && largeShareOfRevenue.test(namesShares(words).replace(noClient, ''));
 }
 
 /**

@@ -602,20 +602,28 @@ test('an answer that is left open or taken back is not a "no"', () => {
 test('a "no" beside a client share or a number that says the opposite is not a "no"', () => {
   const profile = { customerConcentrationRiskKeywords: ['customer concentration'] };
   const risks = (text) => matchDealNarrative(text, profile).matches.concentrationRisk.length;
+  const unclear = (text) => matchDealNarrative(text, profile).unclearRedFlags;
   for (const value of ['no, 2 clients are 70%', 'none. One client is 60% of revenue', 'none, top client 45%', 'no. 35% of sales come from one customer',
     'none; largest customer is 30 percent', 'no, two accounts make up most of revenue', 'none. Serves local offices. The top 3 customers are 55%',
-    'no. Three contracts provide 80% of revenue', 'none. The county provides 75% of revenue', 'none. Kaiser is 55% of sales', 'no, one GC is most of our revenue',
-    'none. Largest customer is sixty percent', 'none. 60% of revenue comes from Kaiser', 'none. Kaiser is more than half of sales', 'none. Top client is more than 40%',
+    'none. Largest customer is sixty percent', 'none. Top client is more than 40%',
     'none. One client is two-thirds of revenue', 'none, largest client under 5%, 2 clients are 70%', 'none. Largest client is 8% and the next is 60%']) {
     assert.notEqual(risks(`Customer concentration: ${value}.`), 0, value);
+  }
+  // A large share of the revenue that names no client may be one client's, or ordinary: the owner looks.
+  for (const value of ['no. Three contracts provide 80% of revenue', 'none. The county provides 75% of revenue', 'none. Kaiser is 55% of sales',
+    'no, one GC is most of our revenue', 'none. 60% of revenue comes from Kaiser', 'none. Kaiser is more than half of sales',
+    'none. Residential work is 60% of revenue', 'none. Most of our business is word of mouth']) {
+    assert.deepEqual([risks(`Customer concentration: ${value}.`), unclear(`Customer concentration: ${value}.`)], [0, ['customer concentration']], value);
   }
   for (const value of ['none, largest client under 5%', 'none. Top client is 4%', 'no single customer over 5%', 'no one customer over 25%', 'none, largest client under 25%',
     'none. 60% residential and 40% commercial customers', 'none, top 10 clients are 30%', 'none. 1,200 customers, 80% on contract', 'none. Revenue grew 25%',
     'no, 3 active contracts', 'None, largest client under 5%, 90% repeat business', 'none. Top client is 4% and 80% of revenue is recurring',
     'none. Over 85% of revenue is under contract', 'none. Most of our revenue comes from repeat customers', 'none. No client accounts for over 25% of sales',
     'none. No customer is more than 20% of revenue', 'none, top client is no more than 25% of sales', 'none. Largest customer is never greater than 25%', 'none. Top client is lower than 25%', 'none\nRecurring revenue: 60% of sales']) {
-    assert.equal(risks(`Customer concentration: ${value}.`), 0, value);
+    assert.deepEqual([risks(`Customer concentration: ${value}.`), unclear(`Customer concentration: ${value}.`)], [0, []], value);
   }
+  // The share says nothing about another risk's "none".
+  assert.deepEqual(unclear('Pending litigation: none. Payroll is 35% of revenue.'), []);
   for (const value of ['no, 2 pending', 'none, 1 claim settled', 'no, one open lawsuit', 'none, two small liens']) {
     assert.notEqual(answer(findRedFlags(`Pending litigation: ${value}.`)), 'none', value);
   }
