@@ -338,6 +338,7 @@ test('what the dropped copy of a listing says still reaches the owner', () => {
     [{}, { Description: 'This is a franchise resale with royalties to the franchisor.' }, 'Another copy says this is a franchise'],
     [{}, { Industry: 'Restaurants' }, 'Another copy lists the industry as "Restaurants" · Another copy names restaurant'],
     [{}, { Industry: 'Manufacturing' }, 'Another copy lists the industry as "Manufacturing"'],
+    [{}, { Industry: 'Property Investment' }, 'Another copy lists the industry as "Property Investment"'],
     [{}, { Description: 'A lawsuit is pending against the company.' }, 'Another copy says: lawsuit'],
     [{}, { Description: 'Revenue is down 30% this year.' }, 'Another copy says: revenue is down'],
   ]) {
@@ -357,7 +358,8 @@ test('what the dropped copy of a listing says still reaches the owner', () => {
 
 test('a dropped copy that says nothing against the listing changes nothing', () => {
   for (const other of [{}, { Franchise: 'No' }, { Industry: '' }, { Industry: 'Other' }, { Industry: 'Service Businesses' },
-    { Industry: 'Building & Construction' }, { Industry: 'Plumbing' }, { Description: '' },
+    { Industry: 'Building & Construction' }, { Industry: 'Plumbing' }, { Description: '' }, { Industry: 'Mechanical Contractors' },
+    { Industry: 'Specialty Trade Contractors' }, { Industry: 'Property Services' }, { Industry: 'Facilities Services' }, { Industry: 'Skilled Trades' },
     { Industry: '', Description: 'Serves restaurants and retail stores.' }, { Description: 'No lawsuits. Not a franchise.' }]) {
     const result = merged({}, dropped(other));
     assert.deepEqual([result.group, result.notes], ['auto', []], JSON.stringify(other));

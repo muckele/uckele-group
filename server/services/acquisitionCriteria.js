@@ -48,15 +48,49 @@ const broadIndustryTerms = Object.freeze([
 const ownerDecidesTerms = Object.freeze(broadIndustryTerms.filter((term) => !['electric', 'home service'].includes(term)));
 export const targetIndustryTerms = Object.freeze([...specificTradeTerms, ...broadIndustryTerms]);
 
+// A body shop, a hair clinic and a paper broker use these words too. Like "cleaning", they say what
+// the business does only with a fitting word; alone, the owner decides.
+const upkeepTerms = Object.freeze(['repair', 'maintenance', 'restoration', 'field service', 'commercial service']);
+const wasteTerms = Object.freeze(['waste', 'environmental']);
+// Fitting anywhere in the name or industry: "Elevator Pros / Building Maintenance".
+const upkeepOf = Object.freeze([
+  'roof', 'roofing', 'gutter', 'siding', 'chimney', 'garage door', 'overhead door', 'concrete', 'masonry', 'stucco', 'drywall', 'insulation',
+  'flooring', 'hardwood', 'carpet', 'tile', 'grout', 'countertop', 'asphalt', 'paving', 'pavement', 'parking lot', 'elevator', 'escalator',
+  'boiler', 'furnace', 'chiller', 'water heater', 'water treatment', 'duct', 'generator', 'equipment', 'machinery', 'appliance', 'forklift',
+  'drain', 'sewer', 'septic', 'pipeline', 'grease trap', 'backflow', 'irrigation', 'sprinkler', 'fire protection', 'fire alarm', 'fire safety',
+  'playground', 'handyman', 'mold', 'disaster', 'biohazard',
+  '(?:water|fire|flood|smoke|storm)(?: (?:&|and) (?:water|fire|flood|smoke|mold))* (?:damage|loss|restoration)',
+]);
+const wasteOf = Object.freeze([
+  'septic', 'sewer', 'grease', 'portable toilet', 'portable restroom', 'dumpster', 'roll-?off', 'hauling', 'hauler', 'junk', 'trash', 'garbage',
+  'refuse', 'removal', 'disposal', 'collection', 'pick-?up', 'pumping', 'sanitation', 'hazardous', 'hazmat', 'spill', 'clean-?up',
+  'remediation', 'abatement', 'asbestos', 'mold',
+]);
+// Fitting only right beside the word: "Commercial Maintenance", but not "Commercial Truck Repair".
+const besideUpkeep = '(?:home|house|building|facility|facilities|property|grounds|commercial|residential|industrial|office|apartment|hoa|school'
+  + '|hospital|hotel|restaurant|warehouse|plant|door|window|gate|fence|deck|floor|stone|brick|foundation|kitchen|bathroom|pool|lawn|garden|yard'
+  + '|lighting|sign|solar|alarm|pump|compressor|crane|dock|pipe)s?';
+
 const termsPattern = (terms, flags = 'i') => new RegExp(
   `(?<![a-z0-9])(?:${terms.map((term) => term.replace(/\s+/g, '\\s+')).join('|')})(?:s|es)?(?![a-z0-9])`, flags);
 const specificTradePattern = termsPattern(specificTradeTerms);
+const upkeepPattern = termsPattern(upkeepTerms);
+const wastePattern = termsPattern(wasteTerms);
+const upkeepOfPattern = termsPattern(upkeepOf);
+const wasteOfPattern = termsPattern(wasteOf);
+const besideUpkeepPattern = new RegExp(`\\b${besideUpkeep}\\s+(?:(?:improvement|remodeling|renovation|construction|installation|service|cleaning)s?\\s+)?`
+  + `(?:(?:and|&)\\s+(?:${besideUpkeep}\\s+)?)?(?:repair|maintenance|restoration|field\\s+service)s?\\b`
+  + '|\\b(?:building|facility|facilities|property)\\s+services?\\s*$', 'i');
+const damageRestored = /\b(?:water|fire|flood|smoke|storm|mold)\s+(?:damage|loss|remediation)\b/i;
+const vehicles = /\b(?:auto|automotive|car|truck|trucking|vehicle|rv|boat|marine|aircraft|aviation)s?\b/i;
 const targetIndustryPattern = termsPattern(targetIndustryTerms);
-const settledIndustryPattern = termsPattern(targetIndustryTerms.filter((term) => !ownerDecidesTerms.includes(term)));
+const settledIndustryPattern = termsPattern(targetIndustryTerms
+  .filter((term) => ![...ownerDecidesTerms, ...upkeepTerms, ...wasteTerms].includes(term)));
 const healthPattern = termsPattern(healthTerms, 'gi');
 // Marketplaces list these under "Home Care" too. Within one line: the name "Senior Care" beside
 // the industry "Home Care" is not a care home.
 const careHomeOrDaycare = /\brcfes?\b|\b(?:\d+|four|five|six)[ -]*beds?\b|\bcare +homes?\b|\bboard +and +care\b|\bday[ -]*care\b|\bchild[ -]*care\b|\bpre-?schools?\b/i;
+const schoolOrClinic = /\bacadem(?:y|ies)\b|\bpa?ediatrics?\b|\btherap(?:y|ies|ists?)\b/i;
 const cleaningPattern = termsPattern(cleaningTerms, 'gi');
 
 // Businesses that share a word or a marketplace category with a target industry: a dry cleaner under
@@ -83,13 +117,24 @@ export function namesTargetIndustry(text = '') {
   return targetIndustryPattern.test(withoutLookalikes(text));
 }
 
+/** True for "Automotive Repair" or "Waste & Recycling": the work is named, but maybe not a target industry. */
+export const namesUpkeepOrWaste = (text) => upkeepPattern.test(text) || wastePattern.test(text);
+
+/** True when repair, restoration, waste and the like come with what they are done to. */
+function namesWhatIsServiced(text, description) {
+  const upkeep = upkeepPattern.test(text) && !vehicles.test(text) && (upkeepOfPattern.test(text) || besideUpkeepPattern.test(text)
+    || (/\brestoration\b/i.test(text) && damageRestored.test(description)));
+  return upkeep || (wastePattern.test(text) && wasteOfPattern.test(text));
+}
+
 /**
  * True when a target industry is named only by a word too broad to say what the business does, or
- * by "home care" while the description names a care home or a daycare.
+ * by "home care" beside a word for a school, a clinic, a care home or a daycare.
  */
 export function targetIndustryIsUnclear(text = '', description = '') {
-  const kept = withoutLookalikes(text);
-  return !settledIndustryPattern.test(careHomeOrDaycare.test(description) ? kept.replace(healthPattern, ' / ') : kept);
+  const notHomeCare = careHomeOrDaycare.test(description) || schoolOrClinic.test(text);
+  const kept = notHomeCare ? withoutLookalikes(text).replace(healthPattern, ' / ') : withoutLookalikes(text);
+  return !settledIndustryPattern.test(kept) && !namesWhatIsServiced(kept, description);
 }
 
 /**

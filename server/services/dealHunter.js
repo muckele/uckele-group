@@ -1123,7 +1123,7 @@ function excludedCategoryMatches(deal) {
 }
 
 // "Other", "Service Businesses" and "Building & Construction" do not say the listing is something else.
-const genericIndustryWords = /\b(?:other|all|general|misc(?:ellaneous)?|various|unknown|n\/?a|not|specified|services?|business(?:es)?|compan(?:y|ies)|industr(?:y|ies)|personal|consumer|home|commercial|residential|building|buildings|construction|contractors?|trades?|maintenance|repairs?|and)\b/gi;
+const genericIndustryWords = /\b(?:(?:mechanical|specialty trade) contractors?|(?:property|facilit(?:y|ies)) services?|skilled trades?|other|all|general|misc(?:ellaneous)?|various|unknown|n\/?a|not|specified|services?|business(?:es)?|compan(?:y|ies)|industr(?:y|ies)|personal|consumer|home|commercial|residential|building|buildings|construction|contractors?|trades?|maintenance|repairs?|and)\b/gi;
 
 /**
  * What a dropped copy of a listing says against it and the kept copy does not, as questions for the

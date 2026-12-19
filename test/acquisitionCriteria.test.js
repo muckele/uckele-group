@@ -288,6 +288,53 @@ test('an industry that is only broad is the owner\'s to decide, and a trade besi
   }
 });
 
+test('repair, maintenance, restoration, waste and the like need their trade beside them', () => {
+  for (const [name, industry, note] of [
+    ['Elite Auto Repair', 'Automotive Repair', '"Automotive Repair" may not be a target industry'],
+    ['Windshield Repair', 'Auto Glass', '"Auto Glass" does not say what the business does'],
+    ['Credit Repair Company', 'Financial Services', '"Financial Services" does not say what the business does'],
+    ['Hair Restoration Center', 'Healthcare Services', '"Healthcare Services" does not say what the business does'],
+    ['Waste Paper Broker', 'Waste & Recycling', '"Waste & Recycling" may not be a target industry'],
+    ['Environmental Labs', 'Environmental Testing', '"Environmental Testing" may not be a target industry'],
+    ['Shoe Repair & Alterations', 'Repair Services'], ['Commercial Truck Repair', 'Commercial Services'], ['Auto Window Repair', 'Automotive'],
+    ['Auto Repair With Building', 'Automotive'], ['Skyline Aircraft Maintenance', 'Aviation'], ['Home Computer Repair', 'Technology'],
+    ['Furniture Restoration', 'Furniture'], ['Established Company', 'Maintenance'], ['Established Company', 'Field Services'],
+    ['Established Company', 'Commercial Services'], ['Established Company', 'Waste Management'],
+  ]) {
+    const result = judge({ name, industry });
+    const entry = result.mustHaves.find((item) => item.id === 'industry');
+    assert.deepEqual([result.group, entry.outcome, entry.ownerDecides], ['review', 'pass', true], `${name} / ${industry}`);
+    if (note) assert.equal(entry.note, note);
+  }
+  for (const [name, industry] of [
+    ['Garage Door Repair & Service', 'Building Services'], ['Elevator Maintenance', 'Building Services'], ['Roof Repair Company', 'Construction'],
+    ['Fire & Water Restoration', 'Restoration Services'], ['Water Damage Restoration', 'Restoration'], ['Mold Restoration Inc', 'Restoration'],
+    ['Kitchen Equipment Repair Co', 'Repair Services'], ['Appliance Repair Pros', 'Appliance Repair'], ['Palm Property Maintenance', 'Other'],
+    ['Parking Lot Sweeping and Maintenance', 'Property Services'], ['Home Improvement & Repair', 'Construction'], ['Handyman Repair', 'Repair'],
+    ['Building and Grounds Maintenance', 'Other'], ['ABC Maintenance', 'Facilities Services'], ['Industrial Maintenance Contractor', 'Industrial'],
+    ['Septic Pumping Service', 'Environmental Services'], ['Grease Trap Service', 'Waste Services'], ['Environmental Remediation Co', 'Environmental Services'],
+    ['Waste Hauling Company', 'Waste Management'], ['Medical Waste Disposal', 'Waste Management'], ['Established Company', 'Industrial equipment repair'],
+    ['Established Company', 'Facility maintenance company'], ['Auto Shop HVAC Repair', 'HVAC'],
+  ]) {
+    const result = judge({ name, industry });
+    assert.deepEqual([result.mustHaves.find((item) => item.id === 'industry').ownerDecides, result.group], [undefined, 'auto'], `${name} / ${industry}`);
+  }
+  // "Restoration" alone is settled by a description of the damage it restores.
+  const restoration = { name: 'ABC Restoration', industry: 'Restoration' };
+  assert.equal(judge({ ...restoration, ...withText('Handles fire loss and flood damage for homeowners.') }).group, 'auto');
+  assert.equal(judge({ ...restoration, ...withText('Classic cars restored to show condition.') }).group, 'review');
+});
+
+test('"Home Care" beside an academy, a pediatric or a therapy name is the owner\'s to decide', () => {
+  for (const [name, industry] of [['Tiny Tots Academy', 'Home Care'], ['Pediatric Therapy Group', 'Home Health Care'],
+    ['Paediatric Partners', 'Home Health'], ['Speech Therapists of SD', 'Home Care']]) {
+    const result = judge({ name, industry });
+    assert.deepEqual([result.group, result.failed], ['review', []], name);
+    assert.equal(result.mustHaves.find((item) => item.id === 'industry').note, `"${industry}" does not say what the business does`);
+  }
+  assert.equal(judge({ name: 'Coastal Home Care', industry: 'Home Health Care', ...withText('Physical therapy visits and pediatric care at home.') }).group, 'auto');
+});
+
 test('home care is not a daycare or a residential care home', () => {
   for (const [name, industry] of [
     ['Little Stars Home Daycare', 'Home Care'], ['Sunny Hills RCFE', 'Home Care'], ['Day Care Center', 'Home Care'],

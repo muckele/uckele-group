@@ -1,6 +1,6 @@
 import { getConfig } from '../config.js';
 import {
-  acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, otherUsStateIn,
+  acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, namesUpkeepOrWaste, otherUsStateIn,
   targetIndustryIsUnclear, targetIndustryTerms,
 } from './acquisitionCriteria.js';
 import { asJudged, isNoAnswer, limitCellLabels, youngerThanMinimumYears } from './listingLimitCells.js';
@@ -185,9 +185,11 @@ function evaluateIndustry(deal) {
   if (!observed) return { id: 'industry', outcome: 'unknown', observed: null };
   const identity = `${deal.name || ''}\n${deal.industry || ''}`;
   if (!namesTargetIndustry(identity)) return { id: 'industry', outcome: 'fail', observed: boundedObserved(observed) };
-  const unclear = targetIndustryIsUnclear(identity, deal.scoringDescription ?? deal.description);
-  return { id: 'industry', outcome: 'pass', observed: boundedObserved(observed), ...(unclear
-    ? { ownerDecides: true, note: `"${Array.from(deal.industry || deal.name).slice(0, 60).join('')}" does not say what the business does` } : {}) };
+  const passed = { id: 'industry', outcome: 'pass', observed: boundedObserved(observed) };
+  if (!targetIndustryIsUnclear(identity, deal.scoringDescription ?? deal.description)) return passed;
+  const label = deal.industry || deal.name;
+  return { ...passed, ownerDecides: true, note: `"${Array.from(label).slice(0, 60).join('')}" ${namesUpkeepOrWaste(label)
+    ? 'may not be a target industry' : 'does not say what the business does'}` };
 }
 
 function evaluateGates(deal) {
