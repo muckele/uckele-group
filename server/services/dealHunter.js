@@ -1154,11 +1154,13 @@ function otherCopyQuestions(kept, dropped) {
   // Copies mostly carry the same description, and then there is nothing more to read.
   const sameWords = ['name', 'scoringDescription'].every((field) => other[field] === kept[field]);
   const risks = sameWords ? [] : problems(other);
+  const known = new Set(risks.length > 0 ? problems(kept) : []);
+  const newRisks = risks.filter((risk) => !known.has(risk));
   const notTarget = (industry) => /[a-z]/i.test(String(industry || '').replace(genericIndustryWords, ' ')) && !namesTargetIndustry(industry);
   const gates = [
     franchiseEvidence(other) === 'named' && franchiseEvidence(kept) !== 'named' ? 'Another copy says this is a franchise' : '',
     excluded.length > 0 && excludedCategoryMatches(kept).excluded.length === 0 ? `Another copy names ${excluded[0]}` : '',
-    risks.length > 0 && problems(kept).length === 0 ? `Another copy says: ${risks.slice(0, 3).join('; ')}` : '',
+    newRisks.length > 0 ? `Another copy says: ${newRisks.slice(0, 3).join('; ')}` : '',
   ].filter(Boolean).join(' · ');
   return {
     ...(gates ? { gates } : {}),

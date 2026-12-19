@@ -458,6 +458,19 @@ test('a question about one copy never replaces a question about another', () => 
   }
 });
 
+test("a problem of the kept copy's own does not hide another that only the dropped copy has", () => {
+  const says = (text) => ({ Description: `Commercial HVAC maintenance. ${text}` });
+  for (const [kept, other, notes] of [
+    ['Customer concentration is high.', 'A lawsuit is pending.', ['Another copy says: lawsuit']],
+    ['A lawsuit is pending.', 'A lawsuit is pending. Revenue is down 30% this year.', ['Another copy says: revenue is down']],
+    ['A lawsuit is pending.', 'Ask about the pending lawsuit.', []],
+  ]) {
+    const result = merged(says(kept), dropped(says(other)));
+    assert.deepEqual(result.notes.filter((note) => note.startsWith('Another copy')), notes, other);
+    assert.notEqual(result.group, 'auto', other);
+  }
+});
+
 test('a dropped copy that says nothing against the listing changes nothing', () => {
   for (const other of [{}, { Franchise: 'No' }, { Industry: '' }, { Industry: 'Other' }, { Industry: 'Service Businesses' },
     { Industry: 'Building & Construction' }, { Industry: 'Plumbing' }, { Description: '' }, { Industry: 'Mechanical Contractors' },
