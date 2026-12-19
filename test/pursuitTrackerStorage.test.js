@@ -48,6 +48,35 @@ test('the bundle spells the CIM document types of the materials policy', async (
   assert.deepEqual([...PURSUIT_CIM_DOCUMENT_TYPES].sort(), [...cimDocumentTypes].sort());
 });
 
+test('bundles asked for by id read only those deals', async (t) => {
+  // Every deal read is one statement's rows: a send run asks for one deal at a time, once per email.
+  const read = [];
+  const { prepare } = Database.prototype;
+  t.mock.method(Database.prototype, 'prepare', function prepareAndCount(sql) {
+    const statement = prepare.call(this, sql);
+    if (!/FROM deal_hunter_opportunities o\b/.test(sql)) return statement;
+    return { all: (...params) => { const rows = statement.all(...params); read.push(rows.length); return rows; } };
+  });
+  const { storage, run } = createSqliteBackend(t);
+  const at = '2030-01-07T16:00:00.000Z';
+  for (const id of ['opp-c', 'opp-a', 'opp-b']) {
+    await storage.upsertDealHunterOpportunity({ opportunity_id: id, created_at: at, updated_at: at,
+      canonical_name: id, canonical_recipient: null, canonical_location: null, primary_submission_id: null,
+      identity_version: 'tracker-test', status: 'active', metadata: {} });
+    await run(`INSERT INTO deal_hunter_owner_decision_events (id, idempotency_key, request_digest, opportunity_id,
+      action, actor, expected_discovery_revision, expected_material_revision, observed_discovery_revision,
+      observed_material_revision, selected_contact_reference_digest, policy_version, created_at)
+      VALUES (?, ?, ?, ?, 'pursue', 'owner', 0, 0, 0, 0, NULL, 'owner-decision-v1', ?)`,
+    `decision-${id}`, `key-${id}`, 'b'.repeat(64), id, at);
+  }
+  const ids = async (command) => (await storage.listPursuitBundles(command)).map((bundle) => bundle.opportunityId);
+  assert.deepEqual(await ids({ opportunityIds: ['opp-b'] }), ['opp-b']);
+  assert.deepEqual(await ids({ opportunityIds: ['opp-c', 'opp-a', 'opp-c', 'opp-none'] }), ['opp-a', 'opp-c']);
+  assert.deepEqual(await ids({ opportunityIds: [] }), []);
+  assert.deepEqual(await ids({}), ['opp-a', 'opp-b', 'opp-c']);
+  assert.deepEqual(read, [1, 2, 0, 3]);
+});
+
 for (const [name, scenario] of PURSUIT_TRACKER_SCENARIOS) {
   test(name, (t) => scenario(t, createSqliteBackend));
 }

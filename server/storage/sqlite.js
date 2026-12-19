@@ -86,10 +86,11 @@ function readPursuitBundles(database, opportunityIds = null) {
   const members = database.prepare(`
     SELECT o.opportunity_id, o.canonical_name AS name, o.status AS opportunity_status
     FROM deal_hunter_opportunities o
-    WHERE EXISTS (SELECT 1 FROM deal_hunter_owner_decision_events d
+    WHERE ${opportunityIds === null ? '' : 'o.opportunity_id IN (SELECT value FROM json_each(?)) AND '}EXISTS (
+      SELECT 1 FROM deal_hunter_owner_decision_events d
       WHERE d.opportunity_id = o.opportunity_id AND d.action = 'pursue')
     ORDER BY o.opportunity_id
-  `).all().filter((member) => opportunityIds === null || opportunityIds.includes(member.opportunity_id));
+  `).all(...(opportunityIds === null ? [] : [JSON.stringify(opportunityIds)]));
   const decisions = database.prepare(`
     SELECT id, action, created_at FROM deal_hunter_owner_decision_events WHERE opportunity_id = ?
     ORDER BY julianday(created_at), id`);
