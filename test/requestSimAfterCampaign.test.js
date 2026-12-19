@@ -63,6 +63,28 @@ test('Request SIM on a listing whose conclusions changed approves them, so its c
   assert.deepEqual([score.reviewed_semantic_digest, score.reviewed_by], ['conclusions-new-rules', 'fixture-owner']);
 });
 
+// The automatic writer refuses a listing that already has a decision. Should it ever answer like a
+// repeat click instead, approving the changed listing must still be the owner's act alone.
+test('automatic Pursue can never approve a listing whose conclusions changed', async (t) => {
+  const { storage, db, opportunityId } = await campaignFixture(t);
+  db.prepare(`UPDATE deal_hunter_opportunity_scores SET score_fingerprint = 'score-new-rules',
+    semantic_digest = 'conclusions-new-rules' WHERE opportunity_id = ?`).run(opportunityId);
+  const before = await storage.getDealHunterOpportunityScore(opportunityId);
+  const automatic = (writer) => recordAcquisitionOwnerCommand({ storage: writer, opportunityId, action: 'pursue',
+    idempotencyKey: randomUUID(), expectedDiscoveryRevision: 0, expectedMaterialRevision: 0,
+    actor: 'automation-auto-pursue', decisionPolicyVersion: 'auto-pursue-v1',
+    autoPursueGuard: { since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', dailyCap: 1 } });
+
+  assert.equal((await automatic(storage)).status, 409);
+  const repeat = Object.assign(Object.create(storage), {
+    recordAutoPursueDecision: async () => ({ applied: false, replay: false, decision: null, enrollment: null }) });
+  assert.equal((await automatic(repeat)).ok, true);
+
+  const score = await storage.getDealHunterOpportunityScore(opportunityId);
+  assert.deepEqual([score.reviewed_semantic_digest, score.reviewed_by], [before.reviewed_semantic_digest, before.reviewed_by]);
+  assert.equal((await loadBrokerMaterialsAuthority({ storage, opportunityId })).pursued, false);
+});
+
 test('Request SIM after Stop starts nothing, says the campaign ended, and keeps the stopped state', async (t) => {
   const { storage, db, opportunityId, campaign } = await campaignFixture(t);
   await stop(storage, opportunityId, campaign);

@@ -241,7 +241,7 @@ test('sources that disagree on a limit go to the owner when one of them is outsi
     }
   }
   // A number filled in from the other source keeps what its cell stated.
-  const filled = merged({ 'Annual Revenue': '' }, { 'Annual Revenue': '2024: $2.1M' });
+  const filled = merged({ 'Annual Revenue': '' }, dropped({ 'Annual Revenue': '2024: $2.1M' }));
   assert.deepEqual([filled.group, filled.notes], ['review', ['Annual revenue is not one clear amount']]);
   // A multiple is price over profit, so two in-limit prices can still disagree on it.
   const implied = merged({ 'Asking Price': '$1,900,000', 'Annual Profit': '$480,000' }, { 'Asking Price': '$1,980,000', 'Annual Profit': '$480,000' });
