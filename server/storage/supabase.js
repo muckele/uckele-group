@@ -4442,7 +4442,7 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         [...new Set(campaigns.map((row) => row.enrollment_id))], 'id, created_at'))
         .map((row) => [row.id, row.created_at]));
       const cimRequests = await ofAddress('deal_hunter_cim_requests', 'recipient_email',
-        'id, recipient_email, status, request_state, responded_at, created_at, updated_at, first_requested_at, first_provider_accepted_at, provider_message_id');
+        'id, recipient_email, status, request_state, responded_at, created_at, updated_at, first_requested_at, first_provider_accepted_at, provider_message_id, responded_from_own_mailbox:metadata->>respondedFromOwnMailbox');
       // Inbound CRM emails, with the CRM record's broker for those without a saved sender. For one
       // broker: every email logged by hand, whose typed sender is read in full, and the others
       // from a form of the address.

@@ -415,7 +415,8 @@ and contact your engineer. Don't go on to step 6.
     address; if you enter several, it counts for each of them. Leave it empty and it counts as from
     whoever is the CRM record's broker at that moment. Once an answer has stopped a campaign, the
     broker stays stopped even if you delete or edit that CRM record. The app can't tell an
-    out-of-office from an answer when it comes in through Resend, so that stops them too.
+    out-of-office from an answer when it comes in through Resend, so that stops them too. A message
+    from your own connected Gmail address is never the broker's answer.
   - What you say in the Pursued deals tracker counts at once. Moving a deal to **Broker replied**
     tells the app its broker wrote, so every campaign to them stops for good, and the tracker says
     so. Moving it to any later stage, **Passed** included, or marking a reply **Not available** stops

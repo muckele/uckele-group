@@ -433,14 +433,15 @@ export function trackerSaysBrokerReplied(event) {
 }
 
 /**
- * What brokers wrote outside the owner's Gmail, as `{ id, address, at }`: every inbound CRM email,
- * whoever recorded it (the Resend webhook, or the owner by hand), and every CIM request marked
- * responded. The Resend webhook can't tell an out-of-office from an answer, so each email counts.
- * It counts for every address in its sender, the saved one and what the owner typed
- * (`typed_sender`). With no address there at all, only a name or nothing, it counts for its CRM
- * record's broker (`broker_email`). A phone call is not an email. So does the owner saying in the
- * tracker that the broker replied (trackerSaysBrokerReplied), for the deal's broker
- * (`broker_address`), also once the deal is moved to another stage.
+ * What brokers wrote outside the owner's Gmail, as `{ id, address, at }`:
+ * - every inbound CRM email, whoever recorded it (the Resend webhook, which can't tell an
+ *   out-of-office from an answer, or the owner by hand). It counts for every address in its
+ *   sender, the saved one and what the owner typed (`typed_sender`). With no address there at all,
+ *   only a name or nothing, it counts for its CRM record's broker (`broker_email`). A phone call
+ *   is not an email;
+ * - every CIM request marked responded, unless by the owner's own message;
+ * - the owner saying in the tracker that the broker replied (trackerSaysBrokerReplied), for the
+ *   deal's broker (`broker_address`), also once the deal is moved to another stage.
  */
 export function brokerOtherAnswers({ communications = [], cimRequests = [], stageEvents = [] } = {}) {
   return [
@@ -452,8 +453,8 @@ export function brokerOtherAnswers({ communications = [], cimRequests = [], stag
       return [...new Set(addresses.map(normalizeBrokerAddress))].map((address) => (
         { id: `crm-communication:${row.id}`, address, at: optionalInstant(row.occurred_at) }));
     }),
-    ...cimRequests.filter((row) => row.status === 'responded' || row.request_state === 'responded'
-      || row.responded_at)
+    ...cimRequests.filter((row) => !row.responded_from_own_mailbox
+      && (row.status === 'responded' || row.request_state === 'responded' || row.responded_at))
       .map((row) => ({ id: `cim-request:${row.id}`, address: row.recipient_email,
         at: optionalInstant(row.responded_at ?? row.updated_at) })),
   ];

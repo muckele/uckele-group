@@ -11890,7 +11890,9 @@ ${cimCapacityConsumeTriggerSql}
                 WHERE c.direction = 'inbound' AND c.channel = 'email'${recipientAddress === null ? ''
     : ` AND (c.source = 'manual' OR c.from_address IS NULL OR instr(lower(c.from_address), @domain) > 0
                   OR instr(lower(c.from_address), @otherDomain) > 0)`}`),
-              cimRequests: read(`SELECT id, recipient_email, status, request_state, responded_at, updated_at
+              cimRequests: read(`SELECT id, recipient_email, status, request_state, responded_at, updated_at,
+                  CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.respondedFromOwnMailbox') END
+                    AS responded_from_own_mailbox
                 FROM deal_hunter_cim_requests
                 WHERE (status = 'responded' OR request_state = 'responded' OR responded_at IS NOT NULL)${
   recipientAddress === null ? '' : ' AND deal_hunter_broker_address_key(recipient_email) = @address'}`),

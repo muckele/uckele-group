@@ -623,8 +623,8 @@ async function ownerEditsBroker(world, opportunityId, brokerEmail) {
   assert.equal(edited?.broker_email, brokerEmail, JSON.stringify(edited));
 }
 
-/** The broker answers an older Request CIM email through its Resend reply address (the signed webhook). */
-async function brokerRepliesThroughResend(world, opportunityId) {
+/** An older Request CIM email on a listing's record; returns how mail to its Resend reply address arrives. */
+async function olderCimRequest(world, opportunityId) {
   const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
   const id = randomUUID();
   const alias = `cim-${id}@inbound.test`;
@@ -632,12 +632,22 @@ async function brokerRepliesThroughResend(world, opportunityId) {
   await world.storage.upsertDealHunterCimRequest({ id, created_at: at, updated_at: at, deal_key: 'old-deal',
     submission_id: submissionId, recipient_email: BROKER_EMAIL, status: 'sent', request_state: 'provider_accepted',
     provider_message_id: 'resend-1', first_requested_at: at, first_provider_accepted_at: at, reply_to_address: alias });
-  const received = await ingestResendReceivedEmail({ storage: world.storage, configOverride: world.config,
-    fetcher: async () => { throw new Error('offline'); },
-    event: { id: 'event-1', provider: 'resend', message_id: 'inbound-1', subject: 'Re: CIM request',
-      created_at: world.clock.peek().toISOString(),
-      metadata: { resendEmailId: 'inbound-1', fromEmail: BROKER_EMAIL, to: [alias] } } });
-  assert.equal(received.accepted, true, JSON.stringify(received));
+  let messages = 0;
+  return async (fromEmail) => {
+    messages += 1;
+    const received = await ingestResendReceivedEmail({ storage: world.storage, configOverride: world.config,
+      fetcher: async () => { throw new Error('offline'); },
+      event: { id: `event-${messages}`, provider: 'resend', message_id: `inbound-${messages}`,
+        subject: 'Re: CIM request', created_at: world.clock.peek().toISOString(),
+        metadata: { resendEmailId: `inbound-${messages}`, fromEmail, to: [alias] } } });
+    assert.equal(received.accepted, true, JSON.stringify(received));
+  };
+}
+
+/** The broker answers an older Request CIM email through its Resend reply address (the signed webhook). */
+async function brokerRepliesThroughResend(world, opportunityId) {
+  const arrives = await olderCimRequest(world, opportunityId);
+  await arrives(BROKER_EMAIL);
 }
 
 /** Each way a broker's answer is recorded outside the owner's Gmail. */
@@ -767,6 +777,32 @@ function trackerEndsItsOwnDeal(input) {
     assert.equal(world.mailProvider.sent.filter((message) => message.threadId === thread).length, 1);
     assert.equal(world.mailProvider.sent.length, 4);
   };
+}
+
+/**
+ * The owner's own message to an older CIM request's reply address is not the broker's answer. The
+ * next one there is, whatever address it comes from.
+ */
+async function ownMessageIsNoAnswer(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review' });
+  await ownerRequestsSim(world, other);
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const arrives = await olderCimRequest(world, opportunityId);
+  await arrives(`Owner <${SENDER.replace('@', '+listings@').toUpperCase()}>`);
+  // The older request's own follow-ups still stop.
+  const [request] = await world.all('SELECT request_state, next_follow_up_at FROM deal_hunter_cim_requests');
+  assert.deepEqual([request.request_state, request.next_follow_up_at], ['responded', null]);
+  assert.equal((await sendAt(world, pacific('2030-01-08', '08:05'))).sentInitial, 1);
+  assert.equal((await world.campaignFor(other)).state, 'active-follow-up');
+
+  await arrives('assistant@elsewhere.test');
+  await answeredBrokerStaysStopped(world, ['2030-01-09', '2030-01-10']);
+  for (const id of [opportunityId, other]) {
+    const campaign = await world.campaignFor(id);
+    assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+  }
 }
 
 /** A logged phone call is not an email: it holds the listing it is logged on, and no other. */
@@ -1370,6 +1406,7 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...[['Passed', { stage: 'passed' }], ['Not available', { replyType: 'not-available' }], ['NDA', { stage: 'nda-sent' }]]
     .map(([name, input]) => [`"${name}", set by the owner in the tracker, ends that deal's emails and no others`,
       trackerEndsItsOwnDeal(input)]),
+  ["the owner's own message to an older CIM request's reply address is not the broker's answer", ownMessageIsNoAnswer],
   ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],
   ['Live sending off mid-campaign stops the next follow-up; on again resumes it', liveSendingOffAndOn],
