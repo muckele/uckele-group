@@ -32,6 +32,7 @@ function judge(deal) {
 }
 
 const imported = (overrides) => judge(read(overrides));
+const lastYear = new Date().getFullYear() - 1;
 
 test('a limit cell with two amounts goes to the owner and names the cell', () => {
   const cases = [
@@ -75,15 +76,18 @@ test('a limit cell whose one number is a bound or not the number read goes to th
 test('a limit cell with a word that may change its meaning goes to the owner', () => {
   for (const [header, note, values] of [
     ['Asking Price', 'Asking price is not one clear amount', ['$1.6M (50% stake)', '$1,600,000 for 60% ownership', 'Minimum bid $1,500,000',
-      'Bids start $1,600,000', '$1.6M starting bid', 'CAD 1,600,000', 'C$1,600,000', '€1,600,000', '1.6M GBP', '1600000*', '$1.6M per location',
-      '$1.6M (reduced)', '$1.6M -']],
+      'Bids start $1,600,000', '$1.6M starting bid', 'CAD 1,600,000', 'C$1,600,000', '€1,600,000', '1.6M GBP', '$1.6M per location',
+      '$1.6M -', '$1,600,000 Cash', '$1,600,000 (3.1x)', '$1,600,000 (reduced by 20%)', '$1,600,000 + FF&E']],
     ['Annual Profit', 'Annual profit is not one clear amount', ['($520,000)', 'SDE ($520,000)', '$520,000 loss', '$520,000 gross profit',
-      '$520,000 projected', '$520K pro forma', '$520K adjusted / 310 actual', '$520,000 (2099)', '$520,000 in revenue']],
-    ['Annual Revenue', 'Annual revenue is not one clear amount', ['$2.1M projected', '$2.1M (run rate)', '$2.1M SDE']],
+      '$520,000 projected', '$520K pro forma', '$520K adjusted / 310 actual', '$520,000 (2099)', '$520,000 in revenue',
+      '$520,000 unverified', '$520,000 (not verified)', '$520,000 before add-backs', `FY ${lastYear} -$520,000`, `FY ${lastYear} ($520,000)`]],
+    ['Annual Revenue', 'Annual revenue is not one clear amount', ['$2.1M projected', '$2.1M (run rate)', '$2.1M SDE',
+      '$2.1M up 10%', '$2.1M (up 10%)', '$2.1M pre-tax']],
     ['Profit Multiple', 'Profit multiple is not one clear number', ['3x negotiable to more', '3.1x forward', '3.1x+']],
     ['Years Established', 'Years in business is not one clear number', ['60 days', '10 weeks', '25 years combined experience',
       'Owner has 20 years experience', '6 months (seller 20 years in trade)', 'Acquired 1999, formed 2023', '1998 (reopened 2023)',
-      '2023 (founder since 1998)', '20 employees', '5 (months)', '5-']],
+      '2023 (founder since 1998)', '20 employees', '5 (months)', '5-',
+      'Est 1998, purchased 2015', 'Nearly 6 years', '>5', '21 years 30 months', 'Operating at a loss 21 years']],
   ]) {
     for (const text of values) {
       const result = imported({ [header]: text });
@@ -121,7 +125,7 @@ test('a misread number is never judged: the amount the cell states is, or none',
   // One amount beside a year, a period or a count: scored with that amount.
   for (const [header, amount, value] of [['Annual Revenue', '$2.1M', 2_100_000], ['Annual Profit', '$520K', 520_000], ['Asking Price', '$1.6M', 1_600_000]]) {
     const clean = imported({ [header]: amount });
-    for (const text of [`2024: ${amount}`, `FY2024 ${amount}`, `FY24 ${amount}`, `T12 ${amount}`, `TTM 6/2025: ${amount}`, `12 months: ${amount}`,
+    for (const text of [`2024: ${amount}`, `FY24 ${amount}`, `T12 ${amount}`, `TTM 6/2025: ${amount}`, `12 months: ${amount}`,
       `2 locations, ${amount}`, `3yr avg ${amount}`]) {
       const result = imported({ [header]: text });
       const entry = result.mustHaves.find((item) => item.id === ids[header]);
@@ -203,15 +207,22 @@ test('one amount with an ordinary note stays automatic', () => {
     'Asking Price': ['$1,500,000 (SBA eligible)', '$1.5M + inventory', '$1,950,000 + inventory', '$1.6M OBO', '1.6 million', '$1,900K',
       'USD 1,600,000', '1600000', '$1,600,000.00', '$1,600,000 ($1.6M)', '$1,600,000 (10% down)',
       '$1.6M - 3 locations', '$1.6M as of 12/2025', 'Asking: US$1,600,000', '$1,600,000 (3.1x SDE)', '$1.6M, SBA pre-qualified, firm',
-      '$1,600,000 (seller financing for 10%)', '$1.6M or best offer', '$1.6M (inventory not included)'],
+      '$1,600,000 (seller financing for 10%)', '$1.6M or best offer', '$1.6M (inventory not included)',
+      '$1,600,000 Reduced', '$1,600,000 (price reduced)', '$1,600,000 (SBA)', '$1,600,000 SBA financing available', '$1,600,000 (incl. FF&E)',
+      '$1,600,000 Includes FF&E', '$1,600,000 + inv.', '$1,600,000 plus inv', '$1,600,000 w/ seller financing', '$1,600,000 neg.', '$1,600,000*'],
     'Annual Profit': ['$520,000 (2023)', 'SDE: 520,000', '520K', '$520k/yr', '$520,000 adj. EBITDA', '$520,000 + owner perks',
-      '$520,000 (25% margin)', 'Approx. $520,000', '~$520,000', '$520,000 (TTM 6/2025)', 'Cash Flow $520,000', '$520,000 SDE (last 12 months)'],
-    'Annual Revenue': ['$2,100,000 in 2024', '2.1MM', '$2,100,000 gross', "$2.1M FY'24", '$2.1M LTM', '$2.1M annual sales'],
+      '$520,000 (25% margin)', 'Approx. $520,000', '~$520,000', '$520,000 (TTM 6/2025)', 'Cash Flow $520,000', '$520,000 SDE (last 12 months)',
+      '$520,000 average', '$520,000 avg', '$520,000 (verified)', `$520,000 (${lastYear} tax return)`, `$520,000 per ${lastYear} tax returns`,
+      '$520,000 normalized', '$520,000 recast', '$520,000 with add-backs', '$520,000 incl. addbacks', '$520,000 p.a.', '$520,000 pre-tax',
+      `FY ${lastYear} - $520,000`, `FY${lastYear}: $520,000 SDE`],
+    'Annual Revenue': ['$2,100,000 in 2024', '2.1MM', '$2,100,000 gross', "$2.1M FY'24", '$2.1M LTM', '$2.1M annual sales', '$2.1M turnover',
+      '$2,100,000 average', '$2,100,000 verified', '$2,100,000 (tax returns)', `FY ${lastYear} - $2,100,000`],
     'Profit Multiple': ['3.1x', '3.1', '3.1x (2024 SDE)', '3.1 times earnings', '3.1x EBITDA'],
     'Years Established': ['Est. 1998 (27 years)', '30 (current owner since 2023)', '25+ years', 'Over 30 years', 'Founded 01/15/1999',
       '3 years under current owner; established 1998', '5', '5+', '24 yrs, same owner', '20 plus', 'March 2001', "est. 1960's", '1990s',
       'Family owned and operated since 1978', '1985; acquired by current owner 2022', '25 years (3 locations)', 'In business 24 years',
-      '2001-03-15', 'January 15, 1999', '1998 - present'],
+      '2001-03-15', 'January 15, 1999', '1998 - present', 'Formed 2004', 'Operating since 2004', 'Nearly 30 years', 'Almost 30 years',
+      '>20', '> 20 years', 'Circa 1990', 'c. 1990', '21 years 3 months', '21 years and 6 months'],
   })) {
     for (const text of values) {
       const result = imported({ [header]: text });

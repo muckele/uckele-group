@@ -35,15 +35,19 @@ const ordinary = [dates, 'usd?', 'dollars?', 'approx(?:\\.|imately)?', 'about', 
   '(?:per|an?) (?:year|yr|annum)', 'years?', 'yrs?', 'ttm', 't-?12m?', 'ltm', '(?:trailing|last|past) (?:twelve|12) months',
   'fiscal', "fy ?'?(?:\\d{4}|\\d{2})?", '\\d+ locations?', 'as of', 'in', 'for', 'of', 'the', 'is', 'and'].flat();
 const earned = ['sde', "sellers?'?s? discretionary earnings", 'ebitda', 'cash ?flow', 'adj(?:\\.|usted)?', 'earnings', 'profit'];
+const reported = ['average', 'avg\\.?', 'verified', 'normalized', 'recast', 'p\\.a\\.?', '(?:per )?(?:20\\d{2} )?tax returns?'];
+const including = '(?:with|w/|incl(?:\\.|uding|udes)?)';
 const ordinaryWords = {
-  annualProfit: words(earned, 'net', 'income', "(?:\\+ ?|plus )?owner(?:'?s'?)? (?:perks|benefits?)", '\\d+(?:\\.\\d+)?% margin', ordinary),
-  annualRevenue: words('revenues?', 'sales', 'gross', 'net', 'total', ordinary),
-  askingPrice: words('asking', 'ask', 'price', 'list(?:ed|ing)?', 'sales?', 'purchase', 'negotiable', 'firm', 'obo', 'or best offer',
-    'sba (?:eligible|pre-?qualified|pre-?approved|approved)', '(?:\\+ ?|plus |incl(?:\\.|uding|udes)? )?inventory(?: (?:not )?included| at cost)?',
-    'seller (?:financing|note)(?: available)?(?: for \\d+%)?', '\\d+% down', `\\d+(?:\\.\\d+)?x (?:${earned.join('|')})`, ordinary),
+  annualProfit: words(earned, 'net', 'income', "(?:\\+ ?|plus )?owner(?:'?s'?)? (?:perks|benefits?)", '\\d+(?:\\.\\d+)?% margin',
+    `${including} ?add-?backs`, 'pre-?tax', 'before tax(?:es)?', reported, ordinary),
+  annualRevenue: words('revenues?', 'sales', 'gross', 'net', 'total', 'turnover', reported, ordinary),
+  askingPrice: words('asking', 'ask', 'price', 'list(?:ed|ing)?', 'sales?', 'purchase', 'negotiable', 'neg\\.?', 'firm', 'obo', 'or best offer', 'reduced', '\\*',
+    'sba(?: (?:eligible|pre-?qualified|pre-?approved|approved|financing))?(?: available)?',
+    `(?:\\+ ?|plus |${including} ?)?(?:inventory|inv\\.?)(?: (?:not )?included| at cost)?`, `${including} ?ff&e`, 'ff&e included',
+    `(?:${including} ?)?seller (?:financing|note)(?: available)?(?: for \\d+%)?`, '\\d+% down', `\\d+(?:\\.\\d+)?x (?:${earned.join('|')})`, ordinary),
   profitMultiple: words(earned, 'times', 'multiple', ordinary),
-  yearsEstablished: words('in (?:business|operation)', 'established', 'est\\.?', 'founded', 'since', 'started', 'opened', 'incorporated',
-    'plus', 'over', 'more than', 'old', 'present', 'family[- ]owned(?: (?:and|&) operated)?', 'same owner(?:ship)?', ordinary),
+  yearsEstablished: words('in (?:business|operation)', 'established', 'est\\.?', 'founded', 'formed', 'since', 'operating since', 'started', 'opened',
+    'incorporated', 'circa', 'c\\.', 'plus', 'over', 'more than', 'old', 'present', 'family[- ]owned(?: (?:and|&) operated)?', 'same owner(?:ship)?', ordinary),
 };
 const hasOtherWords = (field, rest) => /[^\s.,;:()[\]/|&'"~–—-]/.test(rest.replace(/\s+/g, ' ').replace(ordinaryWords[field], ' '));
 
@@ -74,10 +78,14 @@ function moneyQuestion(field, text, stored, tokens) {
   const amounts = different(tokens.map((token) => token.amount));
   if (amounts.length > 1) return `lists ${amounts.length === 2 ? 'two' : 'several'} amounts`;
   if (amounts.length === 0) return isPlainNumber(text, stored) && !tooSmallPrice(field, stored) ? '' : 'is not one clear amount';
-  // "($520,000)" and "$520,000-" are how a loss is written.
-  const negative = tokens.every(({ start, end }) => /\(\s*$/.test(text.slice(0, start)) && /^\s*\)/.test(text.slice(end))) || /-\s*$/.test(text);
+  // "($520,000)", "$520,000-" and "FY 2024 -$520,000" are how a loss is written.
+  const negative = tokens.every(({ start, end }) => /\(\s*$/.test(text.slice(0, start)) && /^\s*\)/.test(text.slice(end))) || /-\s*$/.test(text)
+    || tokens.some(({ start }) => /\s-$/.test(text.slice(0, start)));
   const forecast = [...text.matchAll(/(?<!\d)20\d{2}(?!\d)/g)].some(([year]) => Number(year) > new Date().getFullYear());
-  return amounts[0] !== Math.round(stored) || negative || forecast || hasOtherWords(field, without(text, tokens)) ? 'is not one clear amount' : '';
+  // In "FY 2024 - $520,000" the stored number is the year, and the cell is clear all the same.
+  const fiscalYear = field !== 'askingPrice' && /^fy ?(20\d{2})\b/i.exec(text)?.[1];
+  const misread = amounts[0] !== Math.round(stored) && Number(fiscalYear) !== stored;
+  return misread || negative || forecast || hasOtherWords(field, without(text, tokens)) ? 'is not one clear amount' : '';
 }
 
 const isPlainNumber = (text, stored) => Number(text.replace(/[$,\s]/g, '')) === stored;
@@ -161,7 +169,10 @@ function yearsQuestion(cell, age) {
   const text = cell.replace(/\s+/g, ' ').replace(ownersTime, ' ')
     // Only the year of a date, and only the number of "3 locations", "1960's" or "25+".
     .replace(/\b\d{1,2}\/(?:\d{1,2}\/)?(?=\d{4}\b)|\b\d+ locations?\b|(?<=\b[a-z]{3,9}\.? )\d{1,2},(?= \d{4}\b)/gi, ' ')
-    .replace(/\b(\d{4})(?:-\d{2}-\d{2}\b|'?s\b)/g, '$1');
+    .replace(/\b(\d{4})(?:-\d{2}-\d{2}\b|'?s\b)/g, '$1')
+    // "21 years 3 months" is 21 years, and "Nearly 30" or ">20" is an age when clearly above the minimum.
+    .replace(/(?<=\d ?(?:years?|yrs?)),? (?:and )?(?:\d|1[01]) ?(?:months?|mos?)\b/gi, ' ')
+    .replace(/(?:\b(?:nearly|almost) |> ?)(?=(\d+))/gi, (bound, number) => (Number(number) > minimum + 1 ? ' ' : bound));
   if (age < minimum) return plainlyYoung(text, age) ? '' : 'is not one clear number';
   const numbers = [...text.matchAll(/(\d+(?:\.\d+)?)(?: ?(?:years?|yrs?))?(?: ?\+)?/gi)];
   const young = numbers.some(([, number]) => businessAgeYears(Number(number)) < minimum);
