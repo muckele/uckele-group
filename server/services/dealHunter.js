@@ -70,7 +70,7 @@ import { reconcileVerifiedCompleteGoogleSheetSourceSnapshot } from './dealHunter
 import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
-import { limitCellQuestions, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
+import { asJudged, readLimitCells, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
 import { limitQuestionsBetween } from './dealCriteriaProfile.js';
 import {
   buildManualFollowUpCommunicationId,
@@ -984,8 +984,9 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
     fullText,
     scoringDescription,
     scoringYearsEstablished,
-    // Why the owner must look at a limit the first number in its cell does not settle.
-    limitQuestions: limitCellQuestions({
+    // Why the owner must look at a limit the first number in its cell does not settle, and what
+    // to judge where that number is not an amount the cell states.
+    ...readLimitCells({
       annualProfit: getField(rawRow, profitHeaders), profitMultiple: getField(rawRow, multipleHeaders),
       askingPrice: getField(rawRow, priceHeaders), annualRevenue: getField(rawRow, revenueHeaders),
       yearsEstablished: yearsCell,
@@ -1154,6 +1155,9 @@ export function scoreDeal(deal, ledger = null) {
   // directly as an array callback cannot corrupt scoring.
   const record = ledger && typeof ledger.baseline === 'function' ? ledger : null;
   const completeness = dealCompleteness(deal);
+  // Not the stored numbers where the source cell states another amount (see listingLimitCells.js).
+  const { annualProfit, annualRevenue, askingPrice } = asJudged(deal);
+  const profitUnread = annualProfit === null && deal.annualProfit !== null;
   const category = excludedCategoryMatches(deal);
   const matches = {
     // Category gates keep raw substring matching. Suppressing a gate would
@@ -1200,37 +1204,40 @@ export function scoreDeal(deal, ledger = null) {
     record?.gate('gate.franchise', 'Franchise listing, which is outside the current acquisition strategy.', { field: 'franchiseFlag', value: deal.franchiseFlag });
   }
 
-  if (deal.annualProfit !== null) {
-    if (deal.annualProfit >= profile.minAnnualProfit && deal.annualProfit <= profile.maxAnnualProfit) {
+  if (annualProfit !== null) {
+    if (annualProfit >= profile.minAnnualProfit && annualProfit <= profile.maxAnnualProfit) {
       score += 18;
-      record?.adjust('profit.in-band', 18, { field: 'annualProfit', value: deal.annualProfit });
+      record?.adjust('profit.in-band', 18, { field: 'annualProfit', value: annualProfit });
       strengths.push('Annual profit is inside the target $350K-$1.25M range.');
-    } else if (deal.annualProfit >= 200000 && deal.annualProfit < profile.minAnnualProfit) {
+    } else if (annualProfit >= 200000 && annualProfit < profile.minAnnualProfit) {
       score += 2;
-      record?.adjust('profit.below-floor', 2, { field: 'annualProfit', value: deal.annualProfit });
+      record?.adjust('profit.below-floor', 2, { field: 'annualProfit', value: annualProfit });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is below the $350K target floor.', 'profit.below-floor');
-    } else if (deal.annualProfit < 200000) {
+    } else if (annualProfit < 200000) {
       score -= 22;
-      record?.adjust('profit.well-below', -22, { field: 'annualProfit', value: deal.annualProfit });
+      record?.adjust('profit.well-below', -22, { field: 'annualProfit', value: annualProfit });
       addScoreCap(scoreCaps, 52, 'Profit is well below the current acquisition target and should not qualify as a high-fit deal.', 'profit.well-below');
       concerns.push('Profit is well below the current acquisition target.');
     } else {
       score -= 12;
-      record?.adjust('profit.far-above-band', -12, { field: 'annualProfit', value: deal.annualProfit });
+      record?.adjust('profit.far-above-band', -12, { field: 'annualProfit', value: annualProfit });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Profit is above the $1.25M target maximum.', 'profit.far-above-band');
     }
+  } else if (profitUnread) {
+    record?.absent('profit.unread', { field: 'annualProfit' });
+    concerns.push('Annual profit is not one clear amount.');
   } else {
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Annual profit is missing, so the listing cannot qualify as high fit yet.', 'profit.missing');
     record?.absent('profit.missing', { field: 'annualProfit' });
     concerns.push('Annual profit is missing.');
   }
 
-  if (deal.annualRevenue) {
-    const below = deal.annualRevenue < acquisitionLimits.minimumAnnualRevenue;
-    if (below || deal.annualRevenue > acquisitionLimits.maximumAnnualRevenue) {
+  if (annualRevenue) {
+    const below = annualRevenue < acquisitionLimits.minimumAnnualRevenue;
+    if (below || annualRevenue > acquisitionLimits.maximumAnnualRevenue) {
       const ruleId = below ? 'revenue.below-band' : 'revenue.above-band';
       score -= 4;
-      record?.adjust(ruleId, -4, { field: 'annualRevenue', value: deal.annualRevenue });
+      record?.adjust(ruleId, -4, { field: 'annualRevenue', value: annualRevenue });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, `Annual revenue is ${below ? 'below' : 'above'} the $1M-$5M target range.`, ruleId);
     }
   }
@@ -1258,7 +1265,7 @@ export function scoreDeal(deal, ledger = null) {
     addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
   }
 
-  const multiple = governingMultiple(deal);
+  const multiple = governingMultiple({ profitMultiple: deal.profitMultiple, askingPrice, annualProfit });
   if (multiple?.stated) {
     if (deal.profitMultiple > 0 && deal.profitMultiple <= 3.25) {
       score += 12;
@@ -1301,18 +1308,18 @@ export function scoreDeal(deal, ledger = null) {
     }
   }
 
-  if (deal.askingPrice) {
-    if (deal.askingPrice >= 500000 && deal.askingPrice <= acquisitionLimits.maximumAskingPrice) {
+  if (askingPrice) {
+    if (askingPrice >= 500000 && askingPrice <= acquisitionLimits.maximumAskingPrice) {
       score += 7;
-      record?.adjust('asking.in-band', 7, { field: 'askingPrice', value: deal.askingPrice });
+      record?.adjust('asking.in-band', 7, { field: 'askingPrice', value: askingPrice });
       strengths.push('Asking price is within a plausible range for ROBS cash plus SBA, seller note, or investors.');
-    } else if (deal.askingPrice > acquisitionLimits.maximumAskingPrice) {
+    } else if (askingPrice > acquisitionLimits.maximumAskingPrice) {
       score -= 14;
-      record?.adjust('asking.too-large', -14, { field: 'askingPrice', value: deal.askingPrice });
+      record?.adjust('asking.too-large', -14, { field: 'askingPrice', value: askingPrice });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Asking price is above the $2M maximum.', 'asking.too-large');
-    } else if (deal.askingPrice < 250000) {
+    } else if (askingPrice < 250000) {
       score -= 5;
-      record?.adjust('asking.too-small', -5, { field: 'askingPrice', value: deal.askingPrice });
+      record?.adjust('asking.too-small', -5, { field: 'askingPrice', value: askingPrice });
       addScoreCap(scoreCaps, 66, 'Small asking price may indicate a smaller owner-operator opportunity.', 'asking.too-small');
       concerns.push('Small asking price may indicate a smaller owner-operator opportunity.');
     }
@@ -1440,7 +1447,7 @@ export function scoreDeal(deal, ledger = null) {
   score = Math.max(0, Math.min(100, Math.round(score)));
   record?.finalize({ caps: scoreCaps, score, completeness, removeReasons, semantic });
   const shouldRemove = removeReasons.length > 0 || score < 45;
-  const highFit = !shouldRemove && score >= highFitScoreThreshold && deal.annualProfit !== null;
+  const highFit = !shouldRemove && score >= highFitScoreThreshold && annualProfit !== null;
   const scoreStatus = completeness.evidenceConfidence === 'low'
     ? 'provisional'
     : highFit
@@ -1471,7 +1478,7 @@ export function scoreDeal(deal, ledger = null) {
       cimRequest: highFit && completeness.evidenceConfidence !== 'low',
       reason: highFit
         ? 'Fit score and annual-profit evidence satisfy the high-fit rule.'
-        : deal.annualProfit === null
+        : annualProfit === null
           ? 'Annual profit is required before high-fit outreach.'
           : shouldRemove
             ? 'The listing is outside the current acquisition profile.'
@@ -2585,6 +2592,7 @@ function dealOsCellsAsWritten(rawRow, deal) {
     ...(deal.scoringDescription !== deal.description ? { descriptionAsWritten: deal.scoringDescription } : {}),
     ...(years !== String(deal.yearsEstablished ?? '') ? { yearsEstablishedAsWritten: years } : {}),
     ...(Object.keys(deal.limitQuestions).length > 0 ? { limitQuestions: deal.limitQuestions } : {}),
+    ...(Object.keys(deal.scoringAmounts).length > 0 ? { scoringAmounts: deal.scoringAmounts } : {}),
   };
 }
 
@@ -2643,6 +2651,13 @@ function dealOsRecordIdentity(record = {}) {
   return listingIdentity ? `url:${listingIdentity}` : '';
 }
 
+// A number taken from another record keeps what its own cell stated.
+function inheritScoringAmount(merged, from, field) {
+  if (from.scoringAmounts?.[field] !== undefined) {
+    merged.scoringAmounts = { ...merged.scoringAmounts, [field]: from.scoringAmounts[field] };
+  }
+}
+
 function mergeCanonicalDealOsRecords(current, incoming) {
   const merged = { ...current };
   const limits = (record) => ({ ...record,
@@ -2651,11 +2666,12 @@ function mergeCanonicalDealOsRecords(current, incoming) {
   if (Object.keys(limitQuestions).length > 0) merged.limitQuestions = limitQuestions;
 
   for (const [key, value] of Object.entries(incoming)) {
-    if (['brokerContacts', 'limitQuestions'].includes(key) || key.endsWith('AsWritten')) continue;
+    if (['brokerContacts', 'limitQuestions', 'scoringAmounts'].includes(key) || key.endsWith('AsWritten')) continue;
     if ((merged[key] === '' || merged[key] === null || merged[key] === undefined) && value !== '' && value !== null && value !== undefined) {
       merged[key] = value;
       const [, cell] = dealOsWrittenCells.find(([field]) => field === key) || [];
       if (cell && incoming[cell]) merged[cell] = incoming[cell];
+      inheritScoringAmount(merged, incoming, key);
     }
   }
 
@@ -2717,6 +2733,7 @@ function hydrateDealOsRecord(record = {}) {
     ...deal,
     freshnessEvidence: record.freshnessEvidence || deal.freshnessEvidence,
     limitQuestions: { ...deal.limitQuestions, ...record.limitQuestions },
+    scoringAmounts: { ...deal.scoringAmounts, ...record.scoringAmounts },
     brokerContacts,
     brokerEmail: preferred?.email || deal.brokerEmail,
     brokerName: preferred?.name || deal.brokerName,
@@ -3581,6 +3598,7 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
       // What the scorer reads follows the stored field it belongs to.
       if (field === 'description') merged.scoringDescription = duplicate.scoringDescription;
       if (field === 'yearsEstablished') merged.scoringYearsEstablished = duplicate.scoringYearsEstablished;
+      inheritScoringAmount(merged, duplicate, field);
       fieldProvenance[field] = duplicate.fieldProvenance?.[field] || fieldProvenanceEntry(duplicate, `inherited:${decision.reason}`);
     } else if (materialFieldConflict(field, merged[field], duplicate[field])) {
       const conflict = {

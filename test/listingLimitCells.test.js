@@ -28,7 +28,7 @@ function read(overrides = {}) {
 function judge(deal) {
   const scored = scoreOpportunity(deal);
   const result = evaluateDealCriteria({ ...deal, fitScore: scored.fitScore, gates: scored.gates });
-  return { ...result, notes: result.mustHaves.map((entry) => entry.note).filter(Boolean) };
+  return { ...result, score: scored.fitScore, notes: result.mustHaves.map((entry) => entry.note).filter(Boolean) };
 }
 
 const imported = (overrides) => judge(read(overrides));
@@ -72,19 +72,53 @@ test('a limit cell whose one number is a bound or not the number read goes to th
   assert.deepEqual(contradicted.notes, ['Years in business and the 5+ years answer disagree']);
 });
 
-test('a price stored as a few dollars is never automatic', () => {
-  // The score reads the stored number too, so these also score low.
-  for (const [text, stored, note] of [
-    ['$1.5-2.5M', 1.5, 'Asking price lists two amounts'],
-    ['10% down - $1,600,000', 10, 'Asking price is not one clear amount'],
-    ['1.600.000', 1.6, 'Asking price is not one clear amount'],
-    ['6 figures', 6, 'Asking price is not one clear amount'],
-  ]) {
-    assert.equal(read({ 'Asking Price': text }).askingPrice, stored, text);
-    const result = imported({ 'Asking Price': text });
-    assert.notEqual(result.group, 'auto', text);
-    assert.deepEqual(result.notes, [note], text);
+test('a misread number is never judged: the amount the cell states is, or none', () => {
+  const ids = { 'Annual Revenue': 'revenue', 'Annual Profit': 'profit', 'Asking Price': 'price' };
+  // One amount beside a year, a period or a count: scored with that amount.
+  for (const [header, amount, value] of [['Annual Revenue', '$2.1M', 2_100_000], ['Annual Profit', '$520K', 520_000], ['Asking Price', '$1.6M', 1_600_000]]) {
+    const clean = imported({ [header]: amount });
+    for (const text of [`2024: ${amount}`, `FY2024 ${amount}`, `FY24 ${amount}`, `T12 ${amount}`, `TTM 6/2025: ${amount}`, `12 months: ${amount}`,
+      `2 locations, ${amount}`, `3yr avg ${amount}`]) {
+      const result = imported({ [header]: text });
+      const entry = result.mustHaves.find((item) => item.id === ids[header]);
+      assert.deepEqual([result.group, result.score, entry.outcome, entry.observed, result.notes.length],
+        ['review', clean.score, 'pass', value, 1], `${header}: ${text}`);
+    }
   }
+  // No single amount: the limit is unknown, for the score too.
+  for (const [header, text, note] of [
+    ['Asking Price', '$1.5-2.5M', 'Asking price lists two amounts'],
+    ['Asking Price', '1.600.000', 'Asking price is not one clear amount'],
+    ['Asking Price', '6 figures', 'Asking price is not one clear amount'],
+    ['Asking Price', '1.6', 'Asking price is not one clear amount'],
+    ['Asking Price', '$2.4M reduced to $1.9M', 'Asking price lists two amounts'],
+    ['Annual Revenue', '$2.1-2.5M', 'Annual revenue lists two amounts'],
+    ['Annual Revenue', '$900K (2023), $2.1M (2024)', 'Annual revenue lists two amounts'],
+    ['Annual Revenue', '$175,000/month', 'Annual revenue is not one clear amount'],
+    ['Annual Profit', '$0.5-0.6M', 'Annual profit lists two amounts'],
+    ['Annual Profit', 'EBITDA $250K; SDE $520K', 'Annual profit lists two amounts'],
+    ['Annual Profit', '$43K monthly', 'Annual profit is not one clear amount'],
+  ]) {
+    const result = imported({ [header]: text });
+    const entry = result.mustHaves.find((item) => item.id === ids[header]);
+    assert.deepEqual([result.group, entry.outcome, entry.observed, result.notes], ['review', 'unknown', null, [note]], text);
+  }
+  assert.equal(read({ 'Asking Price': '$1.5-2.5M' }).askingPrice, 1.5, 'the stored number does not change');
+  assert.equal(read({ 'Annual Revenue': '2024: $2.1M' }).annualRevenue, 2024);
+});
+
+test('an amount the cell does state is judged as before', () => {
+  for (const [header, text, failed] of [
+    ['Asking Price', '$2.4M', ['price']], ['Asking Price', '$6,500,000 + $100K inventory', ['price']],
+    ['Annual Revenue', '$900K', ['revenue']], ['Annual Revenue', '2024: $900K', ['revenue']],
+    ['Annual Profit', '$340K', ['profit']], ['Annual Profit', '-$520,000', ['profit']], ['Annual Profit', '520', ['profit']],
+  ]) {
+    assert.ok(imported({ [header]: text }).failed.includes(failed[0]), `${header}: ${text}`);
+    assert.equal(imported({ [header]: text }).group, 'below-review', `${header}: ${text}`);
+  }
+  // "Not disclosed" is still missing information to ask for, whatever another cell says.
+  assert.equal(imported({ 'Annual Revenue': '' }).group, 'needs-info');
+  assert.equal(imported({ 'Asking Price': '', 'Annual Revenue': '$175,000/month' }).group, 'needs-info');
 });
 
 test('under five years is a fail, not a question', () => {
@@ -130,6 +164,8 @@ test('the stored number is the one the source record has always had', () => {
 test('a changed limit cell re-scores the deal even when its first number did not change', () => {
   assert.notEqual(dealScoreFingerprint(read({ 'Asking Price': '$1.5M' })),
     dealScoreFingerprint(read({ 'Asking Price': '$1.5M - $2.5M' })));
+  assert.notEqual(dealScoreFingerprint(read({ 'Annual Revenue': '2024: $2.1M' })),
+    dealScoreFingerprint(read({ 'Annual Revenue': '2024: $2.4M' })));
 });
 
 // The same listing on two sites, joined by its broker, title, place and money.
@@ -156,6 +192,9 @@ test('sources that disagree on a limit go to the owner when one of them is outsi
       assert.ok(result.notes.includes(note), `${note}: got ${result.notes}`);
     }
   }
+  // A number filled in from the other source keeps what its cell stated.
+  const filled = merged({ 'Annual Revenue': '' }, { 'Annual Revenue': '2024: $2.1M' });
+  assert.deepEqual([filled.group, filled.notes], ['review', ['Annual revenue is not one clear amount']]);
   // A multiple is price over profit, so two in-limit prices can still disagree on it.
   const implied = merged({ 'Asking Price': '$1,900,000', 'Annual Profit': '$480,000' }, { 'Asking Price': '$1,980,000', 'Annual Profit': '$480,000' });
   assert.notEqual(implied.group, 'auto');

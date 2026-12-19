@@ -3,7 +3,7 @@ import {
   acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, otherUsStateIn,
   targetIndustryIsUnclear, targetIndustryTerms,
 } from './acquisitionCriteria.js';
-import { limitCellLabels, youngerThanMinimumYears } from './listingLimitCells.js';
+import { asJudged, limitCellLabels, youngerThanMinimumYears } from './listingLimitCells.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
 
 export { stateNameCodes, targetStatesIn };
@@ -110,11 +110,14 @@ const limitChecks = Object.freeze([
   ['yearsEstablished', evaluateAge],
 ]);
 
-// A limit whose cell or sources do not settle it is the owner's to decide (see limitCellQuestions).
+// A limit whose cell or sources do not settle it is the owner's to decide (see readLimitCells).
 function evaluateLimit([field, evaluate], deal, profile) {
-  const result = evaluate(deal, profile);
+  const result = evaluate(asJudged(deal), profile);
   const note = deal.limitQuestions?.[field];
-  return note && result.outcome !== 'unknown' ? { ...result, ownerDecides: true, note } : result;
+  if (note) return { ...result, ownerDecides: true, note };
+  // Unknown only because a cell it is worked out from could not be read, not because nothing was said.
+  const unread = result.outcome === 'unknown' && deal.scoringAmounts && evaluate(deal, profile).outcome !== 'unknown';
+  return unread ? { ...result, ownerDecides: true } : result;
 }
 
 /**
@@ -124,9 +127,10 @@ function evaluateLimit([field, evaluate], deal, profile) {
 export function limitQuestionsBetween(deal = {}, other = {}) {
   const profile = getDealCriteriaProfile();
   const years = (record) => record.scoringYearsEstablished ?? record.yearsEstablished ?? null;
-  const own = { ...deal, scoringYearsEstablished: years(deal) };
+  const own = { ...asJudged(deal), scoringYearsEstablished: years(deal) };
+  const { annualProfit, annualRevenue, askingPrice } = asJudged(other);
   const theirs = Object.entries({
-    annualProfit: other.annualProfit, annualRevenue: other.annualRevenue, askingPrice: other.askingPrice,
+    annualProfit, annualRevenue, askingPrice,
     profitMultiple: other.profitMultiple, scoringYearsEstablished: years(other), fiveYearsFlag: other.fiveYearsFlag,
   }).filter(([, value]) => value !== null && value !== undefined && value !== '');
   const filled = { ...Object.fromEntries(theirs), ...Object.fromEntries(Object.entries(own)
@@ -191,7 +195,8 @@ export function evaluateDealCriteria(deal = {}, { profile = getDealCriteriaProfi
   let group;
   if (score < profile.reviewFloor) group = 'below-review';
   else if (failed.length > 0) group = 'near-miss';
-  else if (unknown.length > 0) group = 'needs-info';
+  // Something the source did not say is asked for; a cell that says it unclearly is the owner's to read.
+  else if (mustHaves.some((entry) => entry.outcome === 'unknown' && !entry.ownerDecides)) group = 'needs-info';
   else if (score >= profile.automaticFloor && !mustHaves.some((entry) => entry.ownerDecides)) group = 'auto';
   else group = 'review';
 

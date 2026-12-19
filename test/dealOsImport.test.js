@@ -622,14 +622,14 @@ test('a Deal OS limit cell with two amounts, or two rows that disagree, waits fo
     '520000', '2100000', price, years, 'Pat Broker', `${id}@broker.example`, strong].map((value) => `"${value}"`).join(',');
   const csv = [header, row('DOS-CLEAN', 'Clean HVAC', '$1,600,000'), row('DOS-RANGE', 'Range HVAC', '$1.5M - $2.5M'),
     row('DOS-TWICE', 'Twice HVAC', '$1,600,000'), row('DOS-TWICE', 'Twice HVAC', '$2,500,000'),
-    row('DOS-UNDER', 'Under HVAC', '$1,600,000', '<5')].join('\n');
+    row('DOS-UNDER', 'Under HVAC', '$1,600,000', '<5'), row('DOS-YEAR', 'Year HVAC', '2024: $1,600,000')].join('\n');
   const storage = memoryStorage();
   const imported = await importDealOsExport({ fileBuffer: Buffer.from(csv), fileName: 'deal-os.csv', exportedAt: freshTimestamp(-1),
     scope: 'saved-search', coverageLabel: 'Limit cells', importedBy: 'owner@example.com', storage });
   assert.equal(imported.ok, true, imported.error);
   const { records } = await storage.getLatestDealHunterDealOsImport();
   assert.deepEqual(records.map((record) => [record.askingPrice, record.yearsEstablished]),
-    [[1_600_000, 21], [1_500_000, 21], [1_600_000, 21], [1_600_000, 5]]);
+    [[1_600_000, 21], [1_500_000, 21], [1_600_000, 21], [1_600_000, 5], [2024, 21]]);
 
   const { scoredDeals } = await withHealthyRequiredSheet([header, row('SHEET-1', 'Sheet Plumbing', '$1,600,000')].join('\n'),
     () => collectScoredOpportunities({ storage }));
@@ -642,6 +642,8 @@ test('a Deal OS limit cell with two amounts, or two rows that disagree, waits fo
   assert.equal(judged['Twice HVAC'][0], 'review');
   assert.ok(judged['Twice HVAC'].includes('Sources disagree on asking price'));
   assert.deepEqual(judged['Under HVAC'], ['near-miss']);
+  assert.deepEqual(judged['Year HVAC'], ['review', 'Asking price is not one clear amount']);
+  assert.deepEqual(scoredDeals.find((deal) => deal.name === 'Year HVAC').scoringAmounts, { askingPrice: 1_600_000 });
 });
 
 test('SQLite persists normalized Deal OS import provenance and records without the uploaded file', async (t) => {

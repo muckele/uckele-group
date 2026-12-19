@@ -43,6 +43,7 @@ export const dealScoreFingerprintFields = Object.freeze([
   'scoringYearsEstablished',
   'fiveYearsFlag',
   'limitQuestions',
+  'scoringAmounts',
   'remoteFlag',
   'franchiseFlag',
   'listingUrl',

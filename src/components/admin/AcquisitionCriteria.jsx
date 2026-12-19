@@ -136,7 +136,7 @@ export function criteriaLineText(row) {
   const mustHaves = row?.criteriaResult?.mustHaves;
   if (!Array.isArray(mustHaves) || mustHaves.length === 0) return '';
   // A note says why the owner must settle this rule ("Asking price lists two amounts").
-  return mustHaves.flatMap((entry) => (entry.note && entry.outcome === 'pass'
+  return mustHaves.flatMap((entry) => (entry.note && entry.outcome !== 'fail'
     ? [entry.note] : [mustHavePhrase(entry, row), entry.note])).filter(Boolean).join(' · ');
 }
 

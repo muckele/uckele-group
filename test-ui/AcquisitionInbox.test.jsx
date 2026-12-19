@@ -3069,6 +3069,7 @@ describe('Criteria-grouped Acquisition Inbox', () => {
     ['age', { outcome: 'fail', observed: null, limit: { min: 5 } }, 'Profit $420K ✓ · 3.2× ✓ · Under 5 years in business · AZ ✓ · HVAC ✓'],
     ['geography', { outcome: 'pass', observed: 'Austin | TX', ownerDecides: true }, 'Profit $420K ✓ · 3.2× ✓ · TX (outside your target states) · HVAC ✓'],
     ['price', { outcome: 'pass', observed: 1500000, ownerDecides: true, note: 'Asking price lists two amounts' }, 'Profit $420K ✓ · 3.2× ✓ · Asking price lists two amounts · AZ ✓ · HVAC ✓'],
+    ['price', { outcome: 'unknown', observed: null, ownerDecides: true, note: 'Asking price lists two amounts', limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Asking price lists two amounts · AZ ✓ · HVAC ✓'],
     ['profit', { outcome: 'pass', observed: 420000, ownerDecides: true, note: 'Sources disagree on annual profit' }, 'Sources disagree on annual profit · 3.2× ✓ · AZ ✓ · HVAC ✓'],
     ['price', { outcome: 'fail', observed: 2400000, ownerDecides: true, note: 'Asking price lists two amounts', limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Price $2.4M (max $2M) · Asking price lists two amounts · AZ ✓ · HVAC ✓'],
   ])('renders the %s rule from the limits the server sent', async (id, entry, text) => {

@@ -410,6 +410,6 @@ test('every fingerprint field is one the scorer or completeness policy reads', (
     'annualProfit', 'annualRevenue', 'askingPrice', 'brokerContact', 'brokerEmail', 'brokerName',
     'city', 'country', 'county', 'description', 'fiveYearsFlag', 'franchiseFlag', 'fullText',
     'industry', 'limitQuestions', 'listingUrl', 'location', 'name', 'profitMultiple', 'remoteFlag',
-    'scoringYearsEstablished', 'state', 'yearsEstablished',
+    'scoringAmounts', 'scoringYearsEstablished', 'state', 'yearsEstablished',
   ]);
 });

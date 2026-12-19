@@ -1,6 +1,8 @@
 // What a limit cell says besides the number that is stored. The import stores the first number it
 // finds, so "$1.5M - $2.5M" reads as $1.5M and "<5" as 5. Those numbers stay as they are (a changed
-// record is new source evidence), and the question found here sends the listing to the owner.
+// record is new source evidence), and the question found here sends the listing to the owner. Where
+// the stored number is not an amount the cell states ("2024: $2.1M" is stored as 2024), the stated
+// amount, or null when there is no single one, goes to the scorer as `scoringAmounts`.
 // Keep this module free of storage and configuration imports.
 
 import { acquisitionLimits } from './acquisitionCriteria.js';
@@ -49,17 +51,37 @@ function moneyAmounts(text) {
     .map((token) => Math.round(token.number * (token.scale || 1))));
 }
 
-function moneyQuestion(field, value, stored) {
-  if (stored === null) return '';
-  const text = String(value ?? '');
-  const amounts = moneyAmounts(text);
+function moneyQuestion(field, text, stored, amounts) {
   if (amounts.length > 1) return `lists ${amounts.length === 2 ? 'two' : 'several'} amounts`;
-  const unread = amounts.length === 0
-    ? stored >= smallestAmount || (field === 'askingPrice' && stored > 0)
-    : amounts[0] !== Math.round(stored);
-  return unread || bound.test(text) || (field === 'askingPrice' && stored > 0 && stored < smallestAmount)
-    ? 'is not one clear amount' : '';
+  const unread = amounts.length === 0 ? !isPlainNumber(text, stored) : amounts[0] !== Math.round(stored);
+  return unread || bound.test(text) || isPartOfYear(field, text) || tooSmallPrice(field, stored) ? 'is not one clear amount' : '';
 }
+
+const isPlainNumber = (text, stored) => Number(text.replace(/[$,\s]/g, '')) === stored;
+const tooSmallPrice = (field, stored) => field === 'askingPrice' && stored > 0 && stored < smallestAmount;
+// "$43K/month" is an amount, but not the annual one the limit is about.
+const partOfYear = /(?:\bper|\ba|\beach|\/)\s*(?:month|mo|week|wk|quarter|qtr|day)\b|\b(?:monthly|weekly|quarterly|daily)\b/i;
+const isPartOfYear = (field, text) => field !== 'askingPrice' && partOfYear.test(text);
+const limitOf = {
+  annualProfit: [acquisitionLimits.minimumAnnualProfit, acquisitionLimits.maximumAnnualProfit],
+  annualRevenue: [acquisitionLimits.minimumAnnualRevenue, acquisitionLimits.maximumAnnualRevenue],
+  askingPrice: [0, acquisitionLimits.maximumAskingPrice],
+};
+
+/** The amount to judge a money cell on, null when it states no single one, undefined for the stored number. */
+function statedAmount(field, text, stored, found) {
+  if (isPartOfYear(field, text)) return null;
+  const amounts = /^[\s($]*-\s*\$?\s*\d/.test(text) ? found.map((amount) => -amount) : found;
+  if (!amounts.includes(Math.round(stored)) && !isPlainNumber(text, stored)) return amounts.length === 1 ? amounts[0] : null;
+  if (tooSmallPrice(field, stored)) return null;
+  // "$2.4M reduced to $1.9M": the number read is outside the limit and a comparable one is not.
+  const [min, max] = limitOf[field];
+  const inside = (amount) => amount >= min && amount <= max;
+  return !inside(stored) && amounts.some((amount) => inside(amount) && amount >= stored / 2) ? null : undefined;
+}
+
+/** The deal with the numbers its limits are judged on in place of the stored ones. */
+export const asJudged = (deal) => (deal?.scoringAmounts ? { ...deal, ...deal.scoringAmounts } : deal);
 
 function multipleQuestion(value, stored) {
   if (stored === null) return '';
@@ -106,17 +128,23 @@ function yearsQuestion(value, age) {
 }
 
 /**
- * Why the owner must look at a limit cell, per field: { askingPrice: 'Asking price lists two
- * amounts' }. `cells` holds each cell as text, `deal` the numbers read from them, `age` the years.
+ * `limitQuestions`: why the owner must look at a limit cell, per field ({ askingPrice: 'Asking price
+ * lists two amounts' }). `scoringAmounts`: what to judge instead of a stored number the cell does not
+ * state. `cells` holds each cell as text, `deal` the numbers read from them, `age` the years.
  */
-export function limitCellQuestions(cells, deal, age) {
-  const found = {
-    annualProfit: moneyQuestion('annualProfit', cells.annualProfit, deal.annualProfit),
-    profitMultiple: multipleQuestion(cells.profitMultiple, deal.profitMultiple),
-    askingPrice: moneyQuestion('askingPrice', cells.askingPrice, deal.askingPrice),
-    annualRevenue: moneyQuestion('annualRevenue', cells.annualRevenue, deal.annualRevenue),
-    yearsEstablished: yearsQuestion(cells.yearsEstablished, age),
-  };
-  return Object.fromEntries(Object.entries(found).filter(([, question]) => question)
-    .map(([field, question]) => [field, `${limitCellLabels[field]} ${question}`]));
+export function readLimitCells(cells, deal, age) {
+  const found = { profitMultiple: multipleQuestion(cells.profitMultiple, deal.profitMultiple),
+    yearsEstablished: yearsQuestion(cells.yearsEstablished, age) };
+  const scoringAmounts = {};
+  for (const field of Object.keys(limitOf)) {
+    const stored = deal[field];
+    if (stored === null) continue;
+    const text = String(cells[field] ?? '');
+    const amounts = moneyAmounts(text);
+    found[field] = moneyQuestion(field, text, stored, amounts);
+    const amount = statedAmount(field, text, stored, amounts);
+    if (amount !== undefined) scoringAmounts[field] = amount;
+  }
+  return { scoringAmounts, limitQuestions: Object.fromEntries(Object.keys(limitCellLabels).filter((field) => found[field])
+    .map((field) => [field, `${limitCellLabels[field]} ${found[field]}`])) };
 }

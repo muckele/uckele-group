@@ -96,6 +96,7 @@ export const dealScoreRules = Object.freeze({
   // Not produced since v3; kept so stored v2 scores still have a label.
   'profit.above-band': { dimension: 'financial-fit', label: 'Annual profit above the target band', evidenceClass: 'observed' },
   'profit.missing': { dimension: 'financial-fit', label: 'Annual profit not disclosed', evidenceClass: 'missing' },
+  'profit.unread': { dimension: 'financial-fit', label: 'Annual profit is not one clear amount', evidenceClass: 'missing' },
   'multiple.financeable': { dimension: 'financial-fit', label: 'Profit multiple is financeable', evidenceClass: 'observed' },
   'multiple.workable': { dimension: 'financial-fit', label: 'Profit multiple may be workable', evidenceClass: 'observed' },
   'multiple.above-preferred': { dimension: 'financial-fit', label: 'Profit multiple above the preferred range', evidenceClass: 'observed' },
