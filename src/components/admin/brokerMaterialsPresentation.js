@@ -1,6 +1,5 @@
 import { campaignOnHold, heldCampaignPresentation, stoppedCampaignPresentation, UNSEARCHABLE_BROKER } from './campaignPresentation.js';
 
-// A broker whose address the inbox search can't take: the app won't email them.
 function formatDateTime(value) {
   if (!value || !Number.isFinite(Date.parse(value))) return 'Not supplied';
   return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
