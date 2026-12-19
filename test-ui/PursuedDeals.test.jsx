@@ -328,6 +328,15 @@ describe('Pursued deals tab', () => {
     expect(screen.queryByText('Gmail thread not available yet.')).not.toBeInTheDocument();
   });
 
+  test('a deal whose campaign is held reads On hold, not its last email status', async () => {
+    stubFetch({
+      [`GET ${LIST}`]: () => jsonResponse(page([dealRow({ release: release({ onHold: true }) })], { needsAction: 0 })),
+    });
+    renderTab();
+    expect(await screen.findByText('On hold')).toBeVisible();
+    expect(screen.queryByText(/active follow up/i)).not.toBeInTheDocument();
+  });
+
   test('Stop SIM requests posts the release campaign id, row version and terminal revision to cim-release/stop', async () => {
     const fetchMock = stubFetch({
       [`GET ${LIST}`]: () => jsonResponse(page([dealRow({

@@ -1,11 +1,40 @@
 import { sha256, stableCanonicalJson } from '../utils/security.js';
+import { readCimCurrentAuthority } from './cimCampaignSafety.js';
 import { cimSearchableAddress } from './cimMailProvider.js';
+import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { isContactRuleCampaign } from './pursueCimContactPolicy.js';
 
 const terminalCampaignStates = new Set([
   'responded', 'materials-received', 'stopped', 'expired',
 ]);
 const runningCampaignStates = new Set(['initial-pending', 'active-follow-up']);
+const listingChangeBlockers = new Set(['campaign-source-authority-changed',
+  'campaign-material-authority-changed', 'campaign-discovery-authority-changed']);
+
+/**
+ * Why every run skips a running campaign until the owner acts, read from the authorities the
+ * final gate reads. A changed listing stands alone: a campaign is bound to the facts it started
+ * from, so nothing clears it. Display only: an unreadable authority shows no hold, and the gate
+ * still decides every send.
+ */
+async function campaignHold({ storage, opportunityId, now }) {
+  try {
+    const [current, { preparationBlockers, score }] = await Promise.all([
+      readCimCurrentAuthority({ storage, opportunityId, readSourceHealth: async () => null }),
+      loadBrokerMaterialsAuthority({ opportunityId, storage, now }),
+    ]);
+    if (current.blockers.some((code) => listingChangeBlockers.has(code))) return ['listing-changed'];
+    const blockers = new Set(preparationBlockers.map(({ code }) => code));
+    if (blockers.has('opportunity_passed')) return ['passed'];
+    if (!blockers.has('pursue_not_current') && !blockers.has('not_pursued')) return [];
+    return [
+      ...(blockers.has('pursue_not_current') || !score.reviewed_at ? ['review-out-of-date'] : []),
+      ...(score.operator_priority !== 'high' ? ['priority-not-high'] : []),
+    ];
+  } catch {
+    return [];
+  }
+}
 
 async function defaultGetPauseStatus({ storage }) {
   const { readCentralPause } = await import('./pursueEmailSending.js');
@@ -192,6 +221,9 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
     throw new Error('Pursue CIM release report authorization binding mismatch');
   }
   const status = releaseStatus({ decision, enrollment, campaign, transmission, projectedAt });
+  const hold = runningCampaignStates.has(campaign?.state)
+    && !['expired', 'provider_pending', 'provider_ambiguous'].includes(status.code)
+    ? await campaignHold({ storage, opportunityId, now: projectedAt }) : [];
   const activation = authority?.activation || null;
   const timezone = authority?.timezone || null;
   const canStop = Boolean(campaign && status.code !== 'expired'
@@ -210,6 +242,7 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
       state: boundedText(opportunity?.status, 80),
     },
     status,
+    hold,
     decision: decision ? {
       action: boundedText(decision.action, 40),
       decidedAt: boundedText(decision.created_at, 80),

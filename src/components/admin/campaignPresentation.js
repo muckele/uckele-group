@@ -5,13 +5,19 @@ function label(value) {
   return String(value || '').replace(/[-_]/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
+/** True when every run skips the running campaign until the owner acts (the report's `hold`). */
+export function campaignOnHold(cimRelease) {
+  return Boolean(cimRelease?.hold?.length);
+}
+
 /**
  * The campaign the listing shows: the release report when it has loaded (it carries the
- * expiry projection), else the summary the queue row or detail carried.
+ * expiry projection and any hold), else the summary the queue row or detail carried.
  */
 export function listingCampaign({ cimRelease = null, opportunity = null } = {}) {
   if (cimRelease?.campaign) {
-    return { state: cimRelease.status?.code === 'expired' ? 'expired' : cimRelease.campaign.state,
+    return { state: cimRelease.status?.code === 'expired' ? 'expired'
+      : campaignOnHold(cimRelease) ? 'on-hold' : cimRelease.campaign.state,
       reasonCode: cimRelease.campaign.reasonCode || '' };
   }
   return opportunity?.campaign || null;
@@ -34,7 +40,30 @@ export function automaticRepliesNote(cimRelease) {
   if (count < 1 || !campaignRunning(cimRelease) || cimRelease.recipientAuthority?.searchable === false) return '';
   const arrived = count === 1 ? "1 automatic reply arrived, like an out-of-office. It doesn't stop this campaign"
     : `${count} automatic replies arrived, like an out-of-office. They don't stop this campaign`;
-  return `${arrived}${cimRelease.pause?.paused ? '' : ', so emails continue'}.`;
+  return `${arrived}${cimRelease.pause?.paused || campaignOnHold(cimRelease) ? '' : ', so emails continue'}.`;
+}
+
+/**
+ * The next-action card for a held campaign: what changed and what the owner can do. Only an
+ * out-of-date review or a lowered priority can be put right; pressing Pursue again clears nothing.
+ */
+export function heldCampaignPresentation({ hold }) {
+  const card = (title, action) => ({ kind: 'Campaign on hold', title,
+    detail: `Nothing is being sent to the broker. ${action}` });
+  if (hold.includes('listing-changed')) {
+    return card('The listing changed after this campaign started',
+      "This campaign can't start again. Press Stop CIM campaign, then write to the broker yourself if you're still interested.");
+  }
+  if (hold.includes('passed')) return card('You passed on this deal', 'Press Stop CIM campaign to end the campaign.');
+  const findDeal = 'To send again, open Operations, find the deal in Opportunity triage';
+  if (!hold.includes('priority-not-high')) {
+    return card('The deal changed since you last reviewed it', `${findDeal} and press Mark reviewed.`);
+  }
+  if (!hold.includes('review-out-of-date')) {
+    return card("The deal's priority is no longer high", `${findDeal} and set its priority to high.`);
+  }
+  return card('The deal changed, and its priority is no longer high',
+    `${findDeal}, press Mark reviewed and set its priority to high.`);
 }
 
 const ownerStopReasons = new Set(['campaign_stopped', 'watch-selected', 'pass-selected']);

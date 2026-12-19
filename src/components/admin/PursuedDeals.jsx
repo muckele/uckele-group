@@ -128,7 +128,7 @@ function PursuedRow({ row, readOnly, onRowChange, onReload }) {
             <span className="text-xs text-ink/58">since {formatDate(row.stageSince)}</span>
           </div>
           <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-ink/62">
-            <span>{row.releaseUnavailable || !release?.status ? 'Status unavailable' : formatLabel(release.status.code)}</span>
+            <span>{row.releaseUnavailable || !release?.status ? 'Status unavailable' : release.onHold ? 'On hold' : formatLabel(release.status.code)}</span>
             {row.lastReplyAt ? <span>Replied {formatDate(row.lastReplyAt)}</span> : null}
           </p>
           {row.passedInDealHunter ? <p className="mt-1 text-xs font-semibold text-ink/70">Passed in Deal Hunter</p> : null}

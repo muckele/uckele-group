@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink, X } from 'lucide-react';
 import BrokerMaterialsCard, { BrokerMaterialsAttachmentStatus } from './BrokerMaterialsCard.jsx';
 import PursueNextAction from './PursueNextAction.jsx';
-import { campaignWorkflowLabel, listingCampaign } from './campaignPresentation.js';
+import { campaignOnHold, campaignWorkflowLabel, listingCampaign } from './campaignPresentation.js';
 import { NearMissConfirmPanel, isNearMiss } from './AcquisitionCriteria.jsx';
 import { earningsPresentation } from '../../utils/earningsPresentation.js';
 import { financialFactFields, financialFactCurrencies, financialFactPeriods, financialFactMetrics,
@@ -279,14 +279,14 @@ function CimReleaseCard({ error = '', loading = false, onStop, onTimezoneSet, op
     <section aria-label="Pursue CIM canary" className="rounded-xl border border-sky-200 bg-sky-50/70 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div><h4 className="text-sm font-semibold text-sky-950">Pursue CIM canary</h4><p className="mt-1 text-xs leading-5 text-sky-900">Read-only release evidence from the persisted campaign and transmission. No preview is recomputed here.</p></div>
-        {release?.status?.code ? <span className="rounded-full bg-white px-2 py-1 text-xs font-semibold text-sky-900">{formatLabel(release.status.code)}</span> : null}
+        {release?.status?.code ? <span className="rounded-full bg-white px-2 py-1 text-xs font-semibold text-sky-900">{campaignOnHold(release) ? 'On Hold' : formatLabel(release.status.code)}</span> : null}
       </div>
       {loading ? <p className="mt-3 text-sm text-sky-900" role="status">Loading durable canary state…</p> : null}
       {error ? <p className="mt-3 rounded-lg border border-red-200 bg-white p-3 text-sm text-red-800" role="alert">{error}</p> : null}
       {release ? <>
         <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
           <div><dt className="font-semibold text-sky-950">Campaign</dt><dd className="break-all text-sky-900">{release.campaign?.id || 'Not allocated'}{release.campaign ? ` · generation ${release.campaign.generation}` : ''}</dd></div>
-          <div><dt className="font-semibold text-sky-950">Campaign state</dt><dd className="text-sky-900">{formatLabel(release.campaign?.state || release.enrollment?.state || release.status?.code)}{release.status?.reason ? ` · ${formatLabel(release.status.reason)}` : ''}</dd></div>
+          <div><dt className="font-semibold text-sky-950">Campaign state</dt><dd className="text-sky-900">{campaignOnHold(release) ? 'On Hold' : formatLabel(release.campaign?.state || release.enrollment?.state || release.status?.code)}{release.status?.reason ? ` · ${formatLabel(release.status.reason)}` : ''}</dd></div>
           <div><dt className="font-semibold text-sky-950">Timezone authority</dt><dd className="text-sky-900">{release.timezoneAuthority?.ianaTimezone || formatLabel(release.timezoneAuthority?.state || 'unavailable')}{release.timezoneAuthority?.revision !== null && release.timezoneAuthority?.revision !== undefined ? ` · revision ${release.timezoneAuthority.revision}` : ''}</dd></div>
           <div><dt className="font-semibold text-sky-950">Gmail sending pause</dt><dd className="text-sky-900">{release.pause?.paused ? 'Paused' : 'Not paused'}{release.pause?.source ? ` · ${formatLabel(release.pause.source)}` : ''}</dd></div>
           {release.activation ? <div><dt className="font-semibold text-sky-950">Permission activation</dt><dd className="break-all text-sky-900">{release.activation.id} · {formatLabel(release.activation.mode)}{release.activation.expiresAt ? ` · expires ${formatDate(release.activation.expiresAt)}` : ''}</dd></div> : null}

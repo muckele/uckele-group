@@ -31,10 +31,11 @@ async function mapWithConcurrency(items, limit, fn) {
   return results;
 }
 
-// The three inputs the stop route needs, from a release report.
+// The status and the three inputs the stop route needs, from a release report.
 function releaseOf(report) {
   return {
     status: report.status,
+    onHold: report.hold.length > 0,
     canStop: report.actions.canStop,
     campaign: report.campaign ? { id: report.campaign.id, state: report.campaign.state,
       rowVersion: report.campaign.rowVersion, terminalRevision: report.campaign.terminalRevision } : null,
@@ -42,7 +43,7 @@ function releaseOf(report) {
 }
 
 /**
- * One tracker row. `release` is `{ status, canStop, campaign }`, or null when its report could
+ * One tracker row. `release` is `{ status, onHold, canStop, campaign }`, or null when its report could
  * not be read. Only an admin gets `gmailThreadUrl` and `needsAction.replyId`.
  */
 export function buildPursuedDealRow({ bundle, projection, release, role, gmailAddress }) {

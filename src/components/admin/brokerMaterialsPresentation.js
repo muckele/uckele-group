@@ -1,4 +1,4 @@
-import { stoppedCampaignPresentation } from './campaignPresentation.js';
+import { campaignOnHold, heldCampaignPresentation, stoppedCampaignPresentation } from './campaignPresentation.js';
 
 // A broker whose address the inbox search can't take: the app won't email them.
 const UNSEARCHABLE_BROKER = Object.freeze({ kind: 'Next action', title: "The app can't check this broker's mail",
@@ -69,6 +69,7 @@ export function pursueNextActionPresentation({ brokerMaterials = {}, cimRelease 
     && cimRelease.recipientAuthority?.searchable === false && cimRelease.status?.code !== 'expired') {
     return UNSEARCHABLE_BROKER;
   }
+  if (campaignOnHold(cimRelease)) return heldCampaignPresentation(cimRelease);
   if (cimRelease?.campaign && cimRelease.status?.actionRequired) {
     return { kind: 'Next action', title: 'Review the durable CIM campaign status',
       detail: 'The campaign owns this opportunity. Use its persisted status and stop controls; do not start a duplicate manual request.' };

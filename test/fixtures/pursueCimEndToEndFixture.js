@@ -29,11 +29,12 @@ import { Readable } from 'node:stream';
 import { getSourceHealth } from '../../server/services/acquisitionCommandCenter.js';
 import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../../server/services/autoPursue.js';
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
-import { recordAcquisitionOwnerCommand } from '../../server/services/dealHunterTriage.js';
+import { passTriageOpportunity, recordAcquisitionOwnerCommand, setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
 import { buildGmailConnectUrl, completeGmailConnect, disconnectGmail } from '../../server/services/gmailConnection.js';
 import { listPursuedDeals, recordPursuitOwnerEvent } from '../../server/services/pursuedDeals.js';
 import { receivePursuitSimUpload } from '../../server/services/pursuedDealsSimUpload.js';
+import { getPursueCimReleaseReport, stopPursueCimCampaign } from '../../server/services/pursueCimRelease.js';
 import { runPursueCimReplyPoll } from '../../server/services/pursueCimReplyPoller.js';
 import { startPursueCimReplyPollerScheduler } from '../../server/services/pursueCimReplyPollerScheduler.js';
 import { readPursueCimProviderReadiness } from '../../server/services/pursueCimReadiness.js';
@@ -922,6 +923,135 @@ async function pursuedDealLiveCampaignSimUpload(t, createBackend) {
   }
 }
 
+/** The owner sets a deal's priority or marks it reviewed in Operations (POST …/triage/:id/decision). */
+async function ownerDecides(world, opportunityId, decision) {
+  const result = await setTriageOperatorDecision({ opportunityId, ...decision, actor: OWNER,
+    storage: world.storage, getCachedSourceHealth: getSourceHealth });
+  assert.equal(result.ok, true, JSON.stringify(result));
+}
+
+/** What the listing's card says holds its campaign, and what the Pursued deals tracker says. */
+async function shownHold(world, opportunityId) {
+  const now = world.clock.peek();
+  const { hold } = await getPursueCimReleaseReport({ storage: world.storage, opportunityId, now });
+  const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin', now });
+  assert.equal(rows.find((row) => row.opportunityId === opportunityId).release.onHold, hold.length > 0);
+  return hold;
+}
+
+/** A running campaign with its first email still ahead, or already sent with follow-up 1 ahead. */
+async function runningCampaign(t, createBackend, { firstEmailSent }) {
+  const world = await createWorld(t, createBackend, { start: START });
+  await ownerTurnsSendingOn(world);
+  const opportunityId = await seedDeal(world, { opportunityId: 'opp-held', name: 'Acme Plumbing',
+    fitScore: 80, criteriaGroup: 'near' });
+  await ownerRequestsSim(world, opportunityId);
+  if (firstEmailSent) {
+    const initial = await sendAt(world, pacific('2030-01-07', '08:05'));
+    assert.equal(initial.sentInitial, 1, JSON.stringify(initial));
+  }
+  assert.deepEqual(await shownHold(world, opportunityId), []);
+  return { world, opportunityId };
+}
+
+// Three days of runs with an email due, and nothing goes out.
+async function nothingGoesOut(world, days = ['2030-01-09', '2030-01-10', '2030-01-11']) {
+  const attempts = world.mailProvider.attempts.length;
+  for (const day of days) {
+    const run = await sendAt(world, pacific(day, '08:05'));
+    assert.deepEqual([run.sentInitial, run.sentFollowUps], [0, 0], JSON.stringify(run));
+  }
+  assert.equal(world.mailProvider.attempts.length, attempts);
+}
+
+const rescored = (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
+  SET semantic_digest = 'sd-rescored', score_fingerprint = 'fp-rescored' WHERE opportunity_id = ?`, opportunityId);
+
+/** Each way the owner's Pursue stops being current, what the card says, and the clicks it names. */
+const RESUMABLE_HOLDS = [
+  { change: rescored, hold: ['review-out-of-date'], clicks: [{ markReviewed: true }] },
+  { change: (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'normal' }),
+    hold: ['priority-not-high'], clicks: [{ priority: 'high' }] },
+  { change: async (world, opportunityId) => {
+    await ownerDecides(world, opportunityId, { priority: 'watch' });
+    await rescored(world, opportunityId);
+  }, hold: ['review-out-of-date', 'priority-not-high'], clicks: [{ markReviewed: true }, { priority: 'high' }] },
+];
+
+function heldUntilTheOwnerActs({ change, hold, clicks, firstEmailSent }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    await change(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+    await nothingGoesOut(world);
+
+    // Request SIM again changes nothing: the campaign exists, so nothing new is recorded.
+    const again = await ownerRequestsSim(world, opportunityId);
+    assert.equal(again.notice?.code, 'campaign_running');
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+    await nothingGoesOut(world, ['2030-01-14']);
+
+    // Every click the card names is needed; after the last one emails go out again (an overdue
+    // follow-up waits for the next weekday's 08:00 window).
+    for (const [index, click] of clicks.entries()) {
+      assert.deepEqual(await shownHold(world, opportunityId), hold.slice(index));
+      await ownerDecides(world, opportunityId, click);
+    }
+    assert.deepEqual(await shownHold(world, opportunityId), []);
+    const resumed = await sendAt(world, pacific('2030-01-15', '08:05'));
+    assert.deepEqual([resumed.sentInitial, resumed.sentFollowUps], firstEmailSent ? [0, 1] : [1, 0],
+      JSON.stringify(resumed));
+  };
+}
+
+/** Each way a listing's facts change under a campaign. */
+const LISTING_CHANGES = [
+  ['new source evidence', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_source_observations
+    SET accepted_at = ? WHERE opportunity_id = ? AND field = 'name'`, world.clock.peek().toISOString(), opportunityId)],
+  ['a new material revision', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunities
+    SET material_revision = material_revision + 1 WHERE opportunity_id = ?`, opportunityId)],
+  ['a new discovery revision', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunities
+    SET discovery_revision = discovery_revision + 1 WHERE opportunity_id = ?`, opportunityId)],
+];
+
+/** The older Pass (POST /api/admin/deal-hunter/dispositions) leaves the campaign running, but held. */
+async function heldByOlderPass(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const passed = await passTriageOpportunity({ opportunityId, reason: 'not-a-fit', actor: OWNER,
+    storage: world.storage, getCachedSourceHealth: getSourceHealth });
+  assert.equal(passed.ok, true, JSON.stringify(passed));
+  assert.deepEqual(await shownHold(world, opportunityId), ['passed']);
+  await nothingGoesOut(world);
+}
+
+/** Nothing the owner can press restarts it, so the card only offers Stop. */
+function heldForGoodByListingChange(change) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    await change(world, opportunityId);
+    // A re-scored deal is out of date too, but only the change that can't be cleared is shown.
+    await rescored(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
+    await nothingGoesOut(world);
+
+    await ownerRequestsSim(world, opportunityId);
+    await ownerDecides(world, opportunityId, { markReviewed: true });
+    await ownerDecides(world, opportunityId, { priority: 'high' });
+    assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
+    await nothingGoesOut(world, ['2030-01-14']);
+
+    const campaign = await world.campaignFor(opportunityId);
+    const stopped = await stopPursueCimCampaign({ storage: world.storage, opportunityId, campaignId: campaign.id,
+      expectedRowVersion: Number(campaign.row_version), expectedTerminalRevision: Number(campaign.terminal_revision),
+      idempotencyKey: randomUUID(), actor: OWNER, now: world.clock.peek() });
+    assert.equal(stopped.ok, true, JSON.stringify(stopped));
+    assert.deepEqual(await shownHold(world, opportunityId), []);
+  };
+}
+
 /** The scenarios by their spec test names, each `(t, createBackend) => Promise`. */
 export const END_TO_END_SCENARIOS = Object.freeze([
   ['90+ deal → auto-Pursue active → initial sent in window → 2 follow-ups → broker reply → campaign responded, no more sends',
@@ -946,4 +1076,11 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     pursuedDealSendsNothing],
   ['pursued deal: live campaign → SIM upload → materials-received, and no follow-up is sent',
     pursuedDealLiveCampaignSimUpload],
+  ...RESUMABLE_HOLDS.flatMap((reason) => [false, true].map((firstEmailSent) => [
+    `a campaign held for ${reason.hold.join(' and ')} shows it and sends ${firstEmailSent ? 'its follow-up' : 'its first email'} only after the owner does what the card says`,
+    heldUntilTheOwnerActs({ ...reason, firstEmailSent })])),
+  ...LISTING_CHANGES.map(([name, change]) => [
+    `a campaign whose listing changed (${name}) shows on hold, and nothing but Stop is left`,
+    heldForGoodByListingChange(change)]),
+  ['a campaign whose listing the older Pass dismissed shows on hold and sends nothing', heldByOlderPass],
 ]);

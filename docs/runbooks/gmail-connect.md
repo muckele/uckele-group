@@ -435,6 +435,15 @@ and contact your engineer. Don't go on to step 6.
   starts nothing and says: "The app can't check your inbox for mail from this broker's address,
   so it won't email them. Write to them yourself." A campaign to such an address that was already
   running shows **The app can't check this broker's mail** and sends nothing.
+- **A campaign can be on hold.** Every run skips it, and the listing shows **On Hold**, what changed
+  and what to do. The Pursued deals tracker says **On hold** too; the Inbox list doesn't.
+  - If the deal changed since you reviewed it, or its priority is no longer high, the hold clears
+    when you put that right: **Operations** → **Opportunity triage** → **All scored**, search for
+    the deal, then press **Mark reviewed** or set its priority back to **high**. A follow-up that
+    came due meanwhile goes out the next weekday morning.
+  - If the listing's own facts changed after the campaign started, nothing restarts it. Press
+    **Stop CIM campaign** and write to the broker yourself if you're still interested.
+  - Pursuing the deal again clears neither kind: the app says a campaign is already running.
 - **The app checks before it sends.** Besides the check every 5 minutes, the sender looks for new
   broker email itself whenever something is due, and again for that one broker right before each
   email goes out.

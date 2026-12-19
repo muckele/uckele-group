@@ -497,6 +497,33 @@ describe('Opportunity drawer', () => {
     expect(screen.queryByText(/automatic repl/)).not.toBeInTheDocument();
   });
 
+  test.each([
+    [['review-out-of-date'], 'The deal changed since you last reviewed it',
+      'To send again, open Operations, find the deal in Opportunity triage and press Mark reviewed.'],
+    [['priority-not-high'], "The deal's priority is no longer high",
+      'To send again, open Operations, find the deal in Opportunity triage and set its priority to high.'],
+    [['review-out-of-date', 'priority-not-high'], "The deal changed, and its priority is no longer high",
+      'To send again, open Operations, find the deal in Opportunity triage, press Mark reviewed and set its priority to high.'],
+    [['listing-changed'], 'The listing changed after this campaign started',
+      "This campaign can't start again. Press Stop CIM campaign, then write to the broker yourself if you're still interested."],
+    [['passed'], 'You passed on this deal', 'Press Stop CIM campaign to end the campaign.'],
+  ])('shows a campaign held for %j as on hold, not active, with what the owner can do', (hold, title, action) => {
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture({ hold, automaticReplies: 1, pause: { paused: false },
+      status: { code: 'provider_accepted', reason: '', actionRequired: false },
+      campaign: { ...cimReleaseFixture().campaign, state: 'active-follow-up' },
+    })} detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    const region = within(screen.getByRole('region', { name: 'Pursue next action' }));
+    expect(region.getByText('Campaign on hold')).toBeVisible();
+    expect(region.getByText(title)).toBeVisible();
+    expect(region.getByText(`Nothing is being sent to the broker. ${action}`)).toBeVisible();
+    expect(region.queryByText(/emails continue/)).not.toBeInTheDocument();
+    expect(screen.getByText(/CIM: Campaign On Hold/)).toBeVisible();
+    const card = within(screen.getByRole('region', { name: 'Pursue CIM canary' }));
+    expect(card.getAllByText('On Hold')).toHaveLength(2);
+    expect(card.queryByText(/Active Follow Up|Provider Accepted/)).not.toBeInTheDocument();
+  });
+
   test('does not say emails continue while all sending is paused', () => {
     render(<OpportunityDrawer cimRelease={cimReleaseFixture({ automaticReplies: 2 })}
       detail={detailFixture()} onAction={vi.fn()} onClose={vi.fn()} />);
