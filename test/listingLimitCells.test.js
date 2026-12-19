@@ -416,6 +416,28 @@ test('what the dropped copy of a listing says still reaches the owner', () => {
   assert.deepEqual(judge(deal).notes, ['Another copy says this is a franchise']);
 });
 
+test('a question about one copy never replaces a question about another', () => {
+  const law = { Description: 'A lawsuit is pending against the company.' };
+  const cell = (text) => `The Franchise column says "${text}"`;
+  for (const [rows, notes] of [
+    [[{ Franchise: 'Unknown' }, dropped({ ...law, Franchise: 'Unknown' })], [cell('Unknown'), 'Another copy says: lawsuit']],
+    [[{}, dropped({ ...law, Franchise: 'TBD' })], [cell('TBD'), 'Another copy says: lawsuit']],
+    [[{ Franchise: 'Unknown' }, dropped({ Franchise: 'Yes' })], [cell('Unknown'), 'Another copy says this is a franchise']],
+    [[{ Franchise: 'Unknown' }, dropped({ Franchise: 'TBD' })], [cell('Unknown'), cell('TBD')]],
+    [[{ Franchise: 'Unknown' }, { Franchise: 'Unknown' }], [cell('Unknown')]],
+    [[{ Franchise: 'No' }, dropped({ ...law, Franchise: 'No' }), dropped({ Franchise: 'Yes' })], ['Another copy says: lawsuit', 'Another copy says this is a franchise']],
+    [[{}, dropped(law), dropped({ ...law, Franchise: 'TBD' })], ['Another copy says: lawsuit', cell('TBD')]],
+    [[{}, dropped({ Industry: 'Manufacturing' }), dropped({ Industry: 'Property Investment' })],
+      ['Another copy lists the industry as "Manufacturing"', 'Another copy lists the industry as "Property Investment"']],
+    [[{ 'Asking Price': '$1.6M plus $200K inventory' }, { 'Asking Price': '$1,600,000*' }], ['Asking price lists two amounts', 'Asking price is not one clear amount']],
+  ]) {
+    for (const result of copies(...rows)) {
+      assert.equal(result.group, 'review', JSON.stringify(rows));
+      assert.deepEqual(result.notes.flatMap((note) => note.split(' · ')).sort(), [...notes].sort(), JSON.stringify(rows));
+    }
+  }
+});
+
 test('a dropped copy that says nothing against the listing changes nothing', () => {
   for (const other of [{}, { Franchise: 'No' }, { Industry: '' }, { Industry: 'Other' }, { Industry: 'Service Businesses' },
     { Industry: 'Building & Construction' }, { Industry: 'Plumbing' }, { Description: '' }, { Industry: 'Mechanical Contractors' },

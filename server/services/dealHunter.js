@@ -71,7 +71,7 @@ import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
 import { asJudged, isNoAnswer, readLimitCells, saysUnderFiveYears, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
-import { mergedLimits } from './dealCriteriaProfile.js';
+import { joinQuestions, mergedLimits } from './dealCriteriaProfile.js';
 import {
   buildManualFollowUpCommunicationId,
   isOperatorApprovedFollowUpRequest,
@@ -2724,7 +2724,7 @@ function mergeCanonicalDealOsRecords(current, incoming) {
     return { ...deal, fullText: textToScore(deal) };
   };
   const { limitQuestions, scoringAmounts } = mergedLimits(limits(current), limits(incoming), limits(merged));
-  const questions = { ...otherCopyQuestions(toRead(merged), toRead(incoming)), ...limitQuestions };
+  const questions = joinQuestions(limitQuestions, otherCopyQuestions(toRead(merged), toRead(incoming)));
   if (Object.keys(questions).length > 0) merged.limitQuestions = questions;
   if (Object.keys(scoringAmounts).length > 0) merged.scoringAmounts = scoringAmounts;
 
@@ -3671,7 +3671,7 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
 
   merged.fullText = textToScore(merged);
   const limits = mergedLimits(canonical, duplicate, merged);
-  const limitQuestions = { ...otherCopyQuestions(merged, duplicate), ...limits.limitQuestions };
+  const limitQuestions = joinQuestions(limits.limitQuestions, otherCopyQuestions(merged, duplicate));
   const canonicalListingIdentity = normalizeListingIdentity(canonical.listingUrl);
   const contacts = normalizeBrokerContacts([
     ...(canonical.brokerContacts || []).map((contact) => contactWithProvenance(contact, canonical, {

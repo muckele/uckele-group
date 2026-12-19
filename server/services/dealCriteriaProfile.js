@@ -117,6 +117,15 @@ function evaluateLimit(evaluate, deal, profile) {
   return unread ? { ...result, ownerDecides: true } : result;
 }
 
+/** The questions of both, field by field. Where both ask about the same field, the owner sees both. */
+export function joinQuestions(first, second) {
+  const joined = { ...first };
+  for (const [field, text] of Object.entries(second ?? {})) {
+    joined[field] = [...new Set([joined[field], text].filter(Boolean).flatMap((question) => question.split(' · ')))].join(' · ');
+  }
+  return joined;
+}
+
 /**
  * The limits of one listing found in two source records, where `merged` is the record kept for both:
  * { limitQuestions, scoringAmounts }. The questions are those of both records, and every limit the
@@ -134,7 +143,7 @@ export function mergedLimits(deal = {}, other = {}, merged = deal) {
     .filter(([, value]) => value !== null && value !== undefined && value !== '')) };
   const allTheirs = { ...filled, ...Object.fromEntries(theirs) };
   const readings = [filled, ...theirs.map(([field, value]) => ({ ...filled, [field]: value })), allTheirs];
-  const limitQuestions = { ...other.limitQuestions, ...deal.limitQuestions };
+  const limitQuestions = joinQuestions(deal.limitQuestions, other.limitQuestions);
   const disagree = (field) => `Sources disagree on ${limitCellLabels[field].toLowerCase()}`;
   for (const [field, evaluate] of limitChecks) {
     if (limitQuestions[field]) continue;
