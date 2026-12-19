@@ -74,14 +74,14 @@ async function seedAuto(storage, opportunityId, {
   return opportunityId;
 }
 
-async function seedWarmup(storage, { auto = 30, autoChanged = 0, other = 0 } = {}) {
+async function seedWarmup(storage, { auto = 30, autoChanged = 0, other = 0, version = 'uckele-criteria-v2' } = {}) {
   let index = 0;
   const add = async (criteriaGroup, action, unchanged) => {
     index += 1;
     await storage.insertAutoPursueDecisionEvidence({
       decision_event_id: `warmup-event-${index}`, opportunity_id: `warmup-opp-${index}`, action,
       policy_version: 'owner-decision-v1', criteria_group: criteriaGroup,
-      criteria_profile_version: 'uckele-criteria-v2', recipient_unchanged: unchanged,
+      criteria_profile_version: version, recipient_unchanged: unchanged,
       created_at: new Date(Date.UTC(2026, 9, 1, 0, 0, index)).toISOString(),
     });
   };
@@ -830,6 +830,7 @@ test('warm-up thresholds', async () => {
   const rows = [];
   const add = (opportunityId, criteriaGroup, action, unchanged, createdAt = '2026-10-01T00:00:00.000Z') => {
     rows.push({ decision_event_id: `e-${rows.length}`, opportunity_id: opportunityId, action,
+      criteria_profile_version: 'uckele-criteria-v2',
       criteria_group: criteriaGroup, recipient_unchanged: unchanged ? 1 : 0, created_at: createdAt });
   };
   for (let i = 0; i < 14; i += 1) add(`r-${i}`, 'review', 'pass', true);
@@ -853,13 +854,14 @@ test('warm-up thresholds', async () => {
   for (let i = 0; i < 5; i += 1) ready.push({ ...rows[0], decision_event_id: `p-${i}`, opportunity_id: `p-${i}` });
   for (let i = 0; i < 20; i += 1) {
     ready.push({ decision_event_id: `q-${i}`, opportunity_id: `q-${i}`, action: 'pursue', criteria_group: 'auto',
-      recipient_unchanged: 1, created_at: '2026-10-01T00:00:00.000Z' });
+      criteria_profile_version: 'uckele-criteria-v2', recipient_unchanged: 1, created_at: '2026-10-01T00:00:00.000Z' });
   }
   assert.deepEqual(summarizeAutoPursueWarmup(ready),
     { totalDecisions: 25, autoDecisions: 20, autoUnchangedRate: 1, ready: true });
   // An auto Pass counts against the rate.
   const withPass = [...ready, { decision_event_id: 'pass-auto', opportunity_id: 'pass-auto', action: 'pass',
-    criteria_group: 'auto', recipient_unchanged: 1, created_at: '2026-10-01T00:00:00.000Z' }];
+    criteria_profile_version: 'uckele-criteria-v2', criteria_group: 'auto', recipient_unchanged: 1,
+    created_at: '2026-10-01T00:00:00.000Z' }];
   assert.equal(summarizeAutoPursueWarmup(withPass).autoUnchangedRate, 20 / 21);
   assert.equal(summarizeAutoPursueWarmup(withPass).ready, true);
 });
@@ -874,7 +876,7 @@ test('warm-up counts each opportunity once by its latest evidence row', async ()
       recipient_unchanged: 1, created_at: '2026-10-03T00:00:00.000Z' },
     { decision_event_id: 'd', opportunity_id: 'o2', action: 'pursue', criteria_group: 'auto',
       recipient_unchanged: 0, created_at: '2026-10-03T00:00:00.000Z' },
-  ];
+  ].map((row) => ({ ...row, criteria_profile_version: 'uckele-criteria-v2' }));
   assert.deepEqual(summarizeAutoPursueWarmup(rows),
     { totalDecisions: 2, autoDecisions: 2, autoUnchangedRate: 0.5, ready: false });
   const storage = freshStorage();
@@ -887,6 +889,37 @@ test('warm-up counts each opportunity once by its latest evidence row', async ()
     return rows;
   } };
   assert.equal((await getAutoPursueWarmup({ storage: fake })).totalDecisions, 2);
+});
+
+test('decisions made under earlier criteria do not count toward warm-up', async () => {
+  for (const version of ['uckele-criteria-v1', null]) {
+    const storage = freshStorage();
+    await seedWarmup(storage, { auto: 30, other: 10, version });
+    assert.deepEqual(await getAutoPursueWarmup({ storage }),
+      { totalDecisions: 0, autoDecisions: 0, autoUnchangedRate: 0, ready: false }, String(version));
+    const refused = await setAutoPursueMode({ mode: 'canary', confirmation: AUTO_PURSUE_CONFIRMATIONS.canary,
+      actor: owner, reason: 'test', storage });
+    assert.equal(refused.code, 'warmup_not_ready');
+    storage.close();
+  }
+  // An older decision on the same deal is not a reason to leave out the current one, or the reverse.
+  const row = (id, version, createdAt) => ({ decision_event_id: id, opportunity_id: 'o1', action: 'pursue', criteria_group: 'auto',
+    criteria_profile_version: version, recipient_unchanged: 1, created_at: createdAt });
+  assert.equal(summarizeAutoPursueWarmup([row('a', 'uckele-criteria-v2', '2026-12-18T00:00:00.000Z'),
+    row('b', 'uckele-criteria-v1', '2026-12-19T00:00:00.000Z')]).totalDecisions, 1);
+});
+
+test('Supabase adapter: warm-up rows carry the criteria version the summary filters on', async () => {
+  const { createSupabaseStorage } = await import('../server/storage/supabase.js');
+  const row = (index, version) => ({ decision_event_id: `e-${index}`, opportunity_id: `o-${index}`, action: 'pursue',
+    policy_version: 'owner-decision-v1', criteria_group: 'auto', criteria_profile_version: version,
+    recipient_unchanged: true, created_at: '2026-12-18T00:00:00+00:00' });
+  const rows = [...Array.from({ length: 30 }, (_, index) => row(index, 'uckele-criteria-v1')), row(30, 'uckele-criteria-v2')];
+  const query = new Proxy({}, { get: (_target, key) => (key === 'then'
+    ? (resolve) => resolve({ data: rows, error: null }) : () => query) });
+  const storage = createSupabaseStorage({ storage: { supabaseUrl: '', supabaseServiceRoleKey: '' } }, { client: { from: () => query } });
+  assert.deepEqual(await getAutoPursueWarmup({ storage }),
+    { totalDecisions: 1, autoDecisions: 1, autoUnchangedRate: 1, ready: false });
 });
 
 test('wrong confirmation is rejected', async () => {

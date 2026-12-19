@@ -92,14 +92,15 @@ export function autoPursueIdempotencyKey(businessDate, opportunityId) {
 }
 
 /**
- * Warm-up from owner-decision-v1 evidence. Each opportunity counts once, by its latest
- * evidence row, so a retried Pursue cannot inflate the thresholds.
+ * Warm-up from owner-decision-v1 evidence recorded under the current criteria: agreeing with
+ * earlier ones says nothing about these. Each opportunity counts once, by its latest evidence
+ * row, so a retried Pursue cannot inflate the thresholds.
  */
 export function summarizeAutoPursueWarmup(rows = []) {
   const latest = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {
     const id = String(row?.opportunity_id || '');
-    if (!id) continue;
+    if (!id || row.criteria_profile_version !== DEAL_CRITERIA_PROFILE_VERSION) continue;
     const prior = latest.get(id);
     const at = Date.parse(row.created_at);
     const key = [Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY, String(row.decision_event_id || '')];
