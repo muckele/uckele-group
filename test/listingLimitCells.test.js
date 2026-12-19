@@ -167,7 +167,7 @@ test('a misread number is never judged: the amount the cell states is, or none',
   // One amount beside a year, a period or a count: scored with that amount.
   for (const [header, amount, value] of [['Annual Revenue', '$2.1M', 2_100_000], ['Annual Profit', '$520K', 520_000], ['Asking Price', '$1.6M', 1_600_000]]) {
     const clean = imported({ [header]: amount });
-    for (const text of [`2024: ${amount}`, `FY24 ${amount}`, `T12 ${amount}`, `TTM 6/2025: ${amount}`, `12 months: ${amount}`,
+    for (const text of [`2024: ${amount}`, `FY 2024 - ${amount}`, `FY2024: ${amount}`, `FY24 ${amount}`, `T12 ${amount}`, `TTM 6/2025: ${amount}`, `12 months: ${amount}`,
       `2 locations, ${amount}`, `3yr avg ${amount}`]) {
       const result = imported({ [header]: text });
       const entry = result.mustHaves.find((item) => item.id === ids[header]);
@@ -251,14 +251,13 @@ test('one amount with an ordinary note stays automatic', () => {
       '$1.6M - 3 locations', `$1.6M as of 12/${lastYear}`, 'Asking: US$1,600,000', '$1,600,000 (3.1x SDE)', '$1.6M, SBA pre-qualified, firm',
       '$1,600,000 (seller financing for 10%)', '$1.6M or best offer', '$1.6M (inventory not included)',
       '$1,600,000 Reduced', '$1,600,000 (price reduced)', '$1,600,000 (SBA)', '$1,600,000 SBA financing available', '$1,600,000 (incl. FF&E)',
-      '$1,600,000 Includes FF&E', '$1,600,000 + inv.', '$1,600,000 plus inv', '$1,600,000 w/ seller financing', '$1,600,000 neg.', '$1,600,000*'],
+      '$1,600,000 Includes FF&E', '$1,600,000 + inv.', '$1,600,000 plus inv', '$1,600,000 w/ seller financing', '$1,600,000 neg.'],
     'Annual Profit': [`$520,000 (${lastYear - 2})`, 'SDE: 520,000', '520K', '$520k/yr', '$520,000 adj. EBITDA', '$520,000 + owner perks',
       '$520,000 (25% margin)', 'Approx. $520,000', '~$520,000', `$520,000 (TTM 6/${lastYear})`, 'Cash Flow $520,000', '$520,000 SDE (last 12 months)',
       '$520,000 average', '$520,000 avg', '$520,000 (verified)', `$520,000 (${lastYear} tax return)`, `$520,000 per ${lastYear} tax returns`,
-      '$520,000 normalized', '$520,000 recast', '$520,000 with add-backs', '$520,000 incl. addbacks', '$520,000 p.a.', '$520,000 pre-tax',
-      `FY ${lastYear} - $520,000`, `FY${lastYear}: $520,000 SDE`],
+      '$520,000 normalized', '$520,000 recast', '$520,000 with add-backs', '$520,000 incl. addbacks', '$520,000 p.a.', '$520,000 pre-tax'],
     'Annual Revenue': [`$2,100,000 in ${lastYear}`, '2.1MM', '$2,100,000 gross', `$2.1M FY'${String(lastYear).slice(2)}`, '$2.1M LTM', '$2.1M annual sales', '$2.1M turnover',
-      '$2,100,000 average', '$2,100,000 verified', '$2,100,000 (tax returns)', `FY ${lastYear} - $2,100,000`],
+      '$2,100,000 average', '$2,100,000 verified', '$2,100,000 (tax returns)'],
     'Profit Multiple': ['3.1x', '3.1', '3.1x (2024 SDE)', '3.1 times earnings', '3.1x EBITDA'],
     'Years Established': ['Est. 1998 (27 years)', '30 (current owner since 2023)', '25+ years', 'Over 30 years', 'Founded 01/15/1999',
       '3 years under current owner; established 1998', '5', '5+', '24 yrs, same owner', '20 plus', 'March 2001', "est. 1960's", '1990s',
@@ -270,6 +269,14 @@ test('one amount with an ordinary note stays automatic', () => {
       const result = imported({ [header]: text });
       assert.deepEqual([result.group, result.notes], ['auto', []], `${header}: ${text}`);
     }
+  }
+});
+
+test('an asterisk points to a footnote, so the owner decides', () => {
+  for (const [header, text] of [['Asking Price', '$1,600,000*'], ['Asking Price', '1600000 *'], ['Annual Profit', '$520,000*'],
+    ['Annual Revenue', '*$2.1M'], ['Profit Multiple', '3.1x*'], ['Years Established', '21*'], ['Years Established', '4*']]) {
+    const result = imported({ [header]: text });
+    assert.deepEqual([result.group, result.notes.length], ['review', 1], `${header}: ${text}`);
   }
 });
 

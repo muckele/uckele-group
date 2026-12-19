@@ -41,7 +41,7 @@ const ordinaryWords = {
   annualProfit: words(earned, 'net', 'income', "(?:\\+ ?|plus )?owner(?:'?s'?)? (?:perks|benefits?)", '\\d+(?:\\.\\d+)?% margin',
     `${including} ?add-?backs`, 'pre-?tax', 'before tax(?:es)?', reported, ordinary),
   annualRevenue: words('revenues?', 'sales', 'gross', 'net', 'total', 'turnover', reported, ordinary),
-  askingPrice: words('asking', 'ask', 'price', 'list(?:ed|ing)?', 'sales?', 'purchase', 'negotiable', 'neg\\.?', 'firm', 'obo', 'or best offer', 'reduced', '\\*',
+  askingPrice: words('asking', 'ask', 'price', 'list(?:ed|ing)?', 'sales?', 'purchase', 'negotiable', 'neg\\.?', 'firm', 'obo', 'or best offer', 'reduced',
     'sba(?: (?:eligible|pre-?qualified|pre-?approved|approved|financing))?(?: available)?',
     `(?:\\+ ?|plus |${including} ?)?(?:inventory|inv\\.?)(?: (?:not )?included| at cost)?`, `${including} ?ff&e`, 'ff&e included',
     `(?:${including} ?)?seller (?:financing|note)(?: available)?(?: for \\d+%)?`, '\\d+% down', `\\d+(?:\\.\\d+)?x (?:${earned.join('|')})`, ordinary),
@@ -89,10 +89,8 @@ function moneyQuestion(field, text, stored, tokens) {
   // "($520,000)", "$520,000-" and "FY 2024 -$520,000" are how a loss is written.
   const negative = tokens.every(({ start, end }) => /\(\s*$/.test(text.slice(0, start)) && /^\s*\)/.test(text.slice(end))) || /[-–−]\s*$/.test(text)
     || tokens.some(({ start }) => /\s[-–−]$/.test(text.slice(0, start)));
-  // In "FY 2024 - $520,000" the stored number is the year, and the cell is clear all the same.
-  const fiscalYear = field !== 'askingPrice' && /^fy ?(20\d{2})\b/i.exec(text)?.[1];
-  const misread = amounts[0] !== Math.round(stored) && Number(fiscalYear) !== stored;
-  return misread || negative || notRecent(without(text, tokens)) || hasOtherWords(field, without(text, tokens)) ? 'is not one clear amount' : '';
+  // The screen shows the stored number, so a cell stored as something else ("FY 2024 - $520,000" as 2024) is never clear.
+  return amounts[0] !== Math.round(stored) || negative || notRecent(without(text, tokens)) || hasOtherWords(field, without(text, tokens)) ? 'is not one clear amount' : '';
 }
 
 const isPlainNumber = (text, stored) => Number(text.replace(/[$,\s]/g, '')) === stored;
