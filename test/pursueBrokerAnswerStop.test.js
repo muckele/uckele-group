@@ -10,7 +10,7 @@ import { createGmailCimProvider } from '../server/services/gmailCimProvider.js';
 import { encryptRefreshToken } from '../server/services/gmailTokenCrypto.js';
 import { getPursueCimReleaseReport } from '../server/services/pursueCimRelease.js';
 import { replyFromAddress } from '../server/services/pursueCimReplyClassifier.js';
-import { runPursueCimReplyPoll } from '../server/services/pursueCimReplyPoller.js';
+import { checkPursueBrokerMail, runPursueCimReplyPoll } from '../server/services/pursueCimReplyPoller.js';
 import { createSenderFixture } from './fixtures/pursueCimSenderFixture.js';
 import { BROKER, SENDER } from './fixtures/pursueCimGmailGateFixture.js';
 
@@ -586,6 +586,53 @@ test('when one broker\'s mail cannot be checked, only that broker\'s email waits
   const next = await w.run();
   assert.equal(next.sentFollowUps, 1, JSON.stringify(next));
   assert.equal(w.sentTo().at(-1), BROKER);
+});
+
+for (const [name, contactsFor] of [
+  ['finds no broker at all', () => []],
+  ['finds the broker without the listing being emailed', (contacts) =>
+    contacts.map((contact) => ({ ...contact, openCampaigns: [] }))],
+]) {
+  test(`when the check right before authorization ${name}, that broker's email waits`, async (t) => {
+    const w = await world(t, [listing('a', '2030-10-28T14:59:00.000Z'), listing('c', MONDAY_0800, OTHER)]);
+    // Only the check's own read is wrong: it is the second read of this broker after preparation
+    // (the sender's records read comes first).
+    let reads = null;
+    const storage = new Proxy(intercepting(w.storage, 'prepareCimTransmission', (call) => {
+      if (call === 1) reads = 0;
+    }), { get(target, method) {
+      const value = target[method];
+      if (method !== 'listPursueBrokerContacts') return value;
+      return async (command) => {
+        const contacts = await value(command);
+        if (reads === null || command?.recipientAddress !== BROKER) return contacts;
+        reads += 1;
+        return reads === 2 ? contactsFor(contacts) : contacts;
+      };
+    } });
+    const run = await w.run({ storage });
+    assert.equal(reads >= 2, true);
+    assert.deepEqual(w.sentTo(), [OTHER], JSON.stringify(run));
+    assert.equal(run.skipped.broker_mail_unchecked, 1, JSON.stringify(run));
+    // Last runs says how many brokers were not emailed because of this.
+    assert.equal(run.brokersUnchecked, 1, JSON.stringify(run));
+    w.clock.set('2030-10-28T15:20:00.000Z');
+    assert.equal((await w.run()).sentInitial, 1);
+    assert.deepEqual(w.sentTo(), [OTHER, BROKER]);
+  });
+}
+
+test('a broker the app has no listing for is not "checked"; one who already answered is', async (t) => {
+  const w = await world(t, [listing('a', MONDAY_0800)]);
+  const check = (address) => checkPursueBrokerMail({ storage: w.storage, mailProvider: w.mailProvider,
+    now: () => w.clock.peek(), config: w.config, address });
+  assert.equal(await check('nobody@example.test'), false);
+  assert.equal(await check(BROKER), true);
+  w.writes('It is under LOI.');
+  assert.equal(await check(BROKER), true);
+  assert.deepEqual(w.ended('a'), ['stopped', 'broker_replied_elsewhere']);
+  // Nothing is left to ask about, and the records already refuse this broker (broker_already_replied).
+  assert.equal(await check(BROKER), true);
 });
 
 test('an address the mailbox search cannot take is never emailed, and holds no one else', async (t) => {

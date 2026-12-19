@@ -373,17 +373,20 @@ export async function runPursueCimReplyPoll({ storage, mailProvider, now, config
  * mailbox is asked about that broker alone, from firstContactAt, what it finds is recorded and
  * applied, and every listing of a broker who has answered stops. Returns true when the broker's
  * mail was read completely and every new message recorded, false otherwise (the caller then holds
- * the email). Throws when the records or the mailbox cannot be read.
+ * the email). Also false when the records show no listing of theirs being emailed: then nobody's
+ * mail was asked for. Throws when the records or the mailbox cannot be read.
  */
 export async function checkPursueBrokerMail({ storage, mailProvider, now, config, address } = {}) {
   if (!storage) throw new Error('Pursue reply poller storage is unavailable');
   const connection = await storage.getGmailConnection();
   if (!connection) return false;
   const provider = mailProvider || createGmailCimProvider({ storage, config: config || getConfig() });
+  const contacts = await storage.listPursueBrokerContacts({ recipientAddress: address });
+  // (A broker who has answered is not asked about again; their records refuse them every email.)
+  if (!contacts.some((contact) => brokerAnswered(contact) || contact.openCampaigns.length > 0)) return false;
   const summary = emptySummary();
   const unchecked = new Set();
-  await messageRecorder({ storage, connection, now, summary }).readBrokerMail({ provider,
-    contacts: await storage.listPursueBrokerContacts({ recipientAddress: address }),
+  await messageRecorder({ storage, connection, now, summary }).readBrokerMail({ provider, contacts,
     uncheckedBrokers: unchecked });
   await stopAnsweredBrokerCampaigns({ storage, now: instantOf(now), actor: PURSUE_CIM_REPLY_POLLER_ACTOR });
   return unchecked.size === 0 && summary.failed === 0;
