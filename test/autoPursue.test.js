@@ -520,6 +520,35 @@ test('a criteria group is stale when facts changed after scoring or current fact
   assert.equal(autoPursueCriteriaStale({ ...base, gates: [{ ruleId: 'franchise' }] }), true, 'a gate now applies');
 });
 
+test('a limit the owner must settle, or one source outside a limit, makes a stored auto group stale', () => {
+  const base = { name: 'HVAC Services', state: 'AZ', fit_score: 93, gates: [], annual_profit: '500000', asking_price: '1600000' };
+  const passing = { mustHaves: [{ id: 'price', outcome: 'pass' }], failed: [], unknown: [] };
+  const question = { ...passing, mustHaves: [{ id: 'price', outcome: 'pass', ownerDecides: true, note: 'Asking price lists two amounts' }] };
+  assert.equal(autoPursueCriteriaStale({ ...base, criteria_result: passing }), false);
+  assert.equal(autoPursueCriteriaStale({ ...base, criteria_result: question }), true);
+  assert.equal(autoPursueCriteriaStale({ ...base, criteria_result: JSON.stringify(question) }), true, 'SQLite text');
+  const observed = (...values) => ({ ...base, limit_observations: values.map(([field, value]) => ({ field, value })) });
+  assert.equal(autoPursueCriteriaStale(observed(['asking_price', '1600000'], ['asking_price', '1700000'])), false);
+  assert.equal(autoPursueCriteriaStale(observed(['asking_price', '1600000'], ['asking_price', '2000001'])), true);
+  assert.equal(autoPursueCriteriaStale(observed(['annual_revenue', '2100000'], ['annual_revenue', '900000'])), true);
+  assert.equal(autoPursueCriteriaStale(observed(['annual_profit', '500000'], ['annual_profit', '390000'])), true, '1.6M over 390K is 4.1x');
+  assert.equal(autoPursueCriteriaStale({ ...observed(), limit_observations: JSON.stringify([{ field: 'profit_multiple', value: '4.5' }]) }), true);
+});
+
+test('the runner sees every source\'s current numbers, not only the latest', async () => {
+  const storage = await readyStorage('canary');
+  await seedAuto(storage, 'opp-two-prices');
+  for (const [sourceId, value, at] of [['sheet-0', '1600000', '2026-10-30T09:00:00.000Z'], ['sheet-1', '2500000', '2026-10-29T09:00:00.000Z']]) {
+    await storage.upsertDealHunterOpportunitySourceObservation({ id: `two-prices-${sourceId}`, opportunity_id: 'opp-two-prices',
+      source_id: sourceId, source_name: sourceId, source_record_id: `row-${sourceId}`, field: 'asking_price', value,
+      observed_at: at, created_at: at, updated_at: at });
+  }
+  const result = await runAutoPursue({ storage });
+  assert.equal(reasonFor(result, 'opp-two-prices'), 'criteria_stale');
+  assert.equal(result.commands, 0);
+  storage.close();
+});
+
 test('the runner blocks a stale criteria group as criteria_stale and still pursues a fresh one', async () => {
   const storage = await readyStorage('active', { dailyCap: 10 });
   await seedAuto(storage, 'opp-stale-facts');
@@ -1228,4 +1257,31 @@ test('blocker is not rewritten when unchanged', async () => {
   assert.deepEqual(writes[0].map((entry) => [entry.opportunityId, entry.blocker]).sort(), [
     ['opp-rewrite-old', 'criteria_out_of_date'], ['opp-rewrite-stale', 'criteria_stale'],
   ]);
+});
+
+test('Supabase adapter: the runner\'s inbox rows carry every source\'s limit numbers', async () => {
+  const { createSupabaseStorage } = await import('../server/storage/supabase.js');
+  const queries = [];
+  const client = {
+    rpc: async () => ({ data: { asOf: '2026-12-19T15:30:00.000Z', areas: [{ id: 'auto-pursue', total: 2, revision: 'r1',
+      rows: [{ opportunity_id: 'opp-a', name: 'A' }, { opportunity_id: 'opp-b', name: 'B' }] }] }, error: null }),
+    from(table) {
+      const steps = [];
+      const query = new Proxy({}, { get: (_target, key) => (key === 'then'
+        ? (resolve) => { queries.push({ table, steps }); resolve({ error: null, data: [
+          { opportunity_id: 'opp-a', field: 'asking_price', value: '1600000' },
+          { opportunity_id: 'opp-a', field: 'asking_price', value: '2500000' }] }); }
+        : (...args) => { steps.push([key, ...args]); return query; }) });
+      return query;
+    },
+  };
+  const storage = createSupabaseStorage({ storage: { supabaseUrl: '', supabaseServiceRoleKey: '' } }, { client });
+  const read = async (extra) => (await storage.listDealHunterFreshInbox({ area: 'auto-pursue', limit: 100, ...extra })).areas[0].rows;
+  assert.equal((await read({}))[0].limit_observations, undefined);
+  assert.equal(queries.length, 0, 'the inbox page itself needs no extra query');
+  const rows = await read({ autoPursueOnly: true });
+  assert.deepEqual(rows.map((row) => row.limit_observations), [
+    [{ field: 'asking_price', value: '1600000' }, { field: 'asking_price', value: '2500000' }], []]);
+  assert.equal(queries[0].table, 'deal_hunter_opportunity_source_observations');
+  assert.deepEqual(queries[0].steps.filter(([step]) => step === 'in').map(([, column]) => column), ['opportunity_id', 'field']);
 });

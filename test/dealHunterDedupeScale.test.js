@@ -47,7 +47,9 @@ test('dedupeDeals output is byte-identical to the pre-cache implementation on th
   const deduped = dedupeDeals(deals);
 
   assert.deepEqual(clusterSizeHistogram(deduped), goldenClusterSizes);
-  assert.equal(createHash('sha256').update(JSON.stringify(deduped)).digest('hex'), goldenSha256);
+  // limitQuestions (sources that disagree on a limit) is newer than the golden and not part of it.
+  const asBefore = deduped.map(({ limitQuestions: _limitQuestions, ...deal }) => deal);
+  assert.equal(createHash('sha256').update(JSON.stringify(asBefore)).digest('hex'), goldenSha256);
 
   // Guard against a vacuous golden: every automatic reason must fire.
   const reasonCounts = Object.fromEntries(automaticReasons.map((reason) => [reason, 0]));

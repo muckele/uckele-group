@@ -611,6 +611,39 @@ test('a Deal OS listing is scored from its cells as written, while its record st
   assert.ok(score('Young HVAC') < 75, 'eighteen months is not eighteen years');
 });
 
+test('a Deal OS limit cell with two amounts, or two rows that disagree, waits for the owner', async () => {
+  const { evaluateDealCriteria } = await import('../server/services/dealCriteriaProfile.js');
+  const { collectScoredOpportunities } = await import('../server/services/dealHunter.js');
+  const strong = 'Recurring maintenance contracts and service agreements with commercial customers. '
+    + 'Field technicians, trained staff and a general manager in place.';
+  const header = 'Listing ID,Business Name,View Listing URL,Date Added,Industry,State,SDE,Revenue,Asking Price,'
+    + 'Years Established,Broker Name,Broker Email,Description';
+  const row = (id, name, price, years = '21') => [id, name, `https://broker.example/${id}`, freshTimestamp(-2), 'HVAC', 'CA',
+    '520000', '2100000', price, years, 'Pat Broker', `${id}@broker.example`, strong].map((value) => `"${value}"`).join(',');
+  const csv = [header, row('DOS-CLEAN', 'Clean HVAC', '$1,600,000'), row('DOS-RANGE', 'Range HVAC', '$1.5M - $2.5M'),
+    row('DOS-TWICE', 'Twice HVAC', '$1,600,000'), row('DOS-TWICE', 'Twice HVAC', '$2,500,000'),
+    row('DOS-UNDER', 'Under HVAC', '$1,600,000', '<5')].join('\n');
+  const storage = memoryStorage();
+  const imported = await importDealOsExport({ fileBuffer: Buffer.from(csv), fileName: 'deal-os.csv', exportedAt: freshTimestamp(-1),
+    scope: 'saved-search', coverageLabel: 'Limit cells', importedBy: 'owner@example.com', storage });
+  assert.equal(imported.ok, true, imported.error);
+  const { records } = await storage.getLatestDealHunterDealOsImport();
+  assert.deepEqual(records.map((record) => [record.askingPrice, record.yearsEstablished]),
+    [[1_600_000, 21], [1_500_000, 21], [1_600_000, 21], [1_600_000, 5]]);
+
+  const { scoredDeals } = await withHealthyRequiredSheet([header, row('SHEET-1', 'Sheet Plumbing', '$1,600,000')].join('\n'),
+    () => collectScoredOpportunities({ storage }));
+  const judged = Object.fromEntries(scoredDeals.map((deal) => {
+    const result = evaluateDealCriteria({ ...deal, fitScore: 95, gates: [] });
+    return [deal.name, [result.group, ...result.mustHaves.map((entry) => entry.note).filter(Boolean)]];
+  }));
+  assert.deepEqual(judged['Clean HVAC'], ['auto']);
+  assert.deepEqual(judged['Range HVAC'], ['review', 'Asking price lists two amounts']);
+  assert.equal(judged['Twice HVAC'][0], 'review');
+  assert.ok(judged['Twice HVAC'].includes('Sources disagree on asking price'));
+  assert.deepEqual(judged['Under HVAC'], ['near-miss']);
+});
+
 test('SQLite persists normalized Deal OS import provenance and records without the uploaded file', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-deal-os-import-'));
   const storage = createSqliteStorage({ storage: { sqlitePath: path.join(directory, 'deal-os.sqlite') } });

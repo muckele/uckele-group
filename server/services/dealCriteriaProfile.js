@@ -3,6 +3,7 @@ import {
   acquisitionLimits, businessAgeYears, foreignPlaceIn, governingMultiple, namesTargetIndustry, otherUsStateIn,
   targetIndustryTerms,
 } from './acquisitionCriteria.js';
+import { limitCellLabels, youngerThanMinimumYears } from './listingLimitCells.js';
 import { stateNameCodes, targetStatesIn, trustedTargetStates } from './targetStates.js';
 
 export { stateNameCodes, targetStatesIn };
@@ -89,13 +90,59 @@ function evaluateRevenue(deal, profile) {
 function evaluateAge(deal, profile) {
   const observed = businessAgeYears(finiteNumber(deal.scoringYearsEstablished ?? deal.yearsEstablished));
   const limit = { min: profile.minimumYearsEstablished };
+  const flag = String(deal.fiveYearsFlag ?? '').trim();
+  const flaggedYoung = /^(no|false|n|0)$/i.test(flag);
   if (observed !== null) {
-    return { id: 'age', outcome: observed >= limit.min ? 'pass' : 'fail', observed, limit };
+    const pass = observed >= limit.min;
+    return { id: 'age', outcome: pass ? 'pass' : 'fail', observed: observed === youngerThanMinimumYears ? null : observed, limit,
+      ...(pass && flaggedYoung ? { ownerDecides: true, note: 'Years in business and the 5+ years answer disagree' } : {}) };
   }
   // Some sources only answer "5+ years?" yes or no.
-  const flag = String(deal.fiveYearsFlag ?? '').trim();
   if (/^(yes|true|y|1)$/i.test(flag)) return { id: 'age', outcome: 'pass', observed: null, limit };
-  return { id: 'age', outcome: /^(no|false|n|0)$/i.test(flag) ? 'fail' : 'unknown', observed: null, limit };
+  return { id: 'age', outcome: flaggedYoung ? 'fail' : 'unknown', observed: null, limit };
+}
+
+const limitChecks = Object.freeze([
+  ['annualProfit', evaluateProfit],
+  ['profitMultiple', evaluateMultiple],
+  ['askingPrice', evaluatePrice],
+  ['annualRevenue', evaluateRevenue],
+  ['yearsEstablished', evaluateAge],
+]);
+
+// A limit whose cell or sources do not settle it is the owner's to decide (see limitCellQuestions).
+function evaluateLimit([field, evaluate], deal, profile) {
+  const result = evaluate(deal, profile);
+  const note = deal.limitQuestions?.[field];
+  return note && result.outcome !== 'unknown' ? { ...result, ownerDecides: true, note } : result;
+}
+
+/**
+ * The limit questions of one listing found in two source records: those of both, and every limit
+ * the records disagree on where the other record's number is on the other side of it.
+ */
+export function limitQuestionsBetween(deal = {}, other = {}) {
+  const profile = getDealCriteriaProfile();
+  const years = (record) => record.scoringYearsEstablished ?? record.yearsEstablished ?? null;
+  const own = { ...deal, scoringYearsEstablished: years(deal) };
+  const theirs = Object.entries({
+    annualProfit: other.annualProfit, annualRevenue: other.annualRevenue, askingPrice: other.askingPrice,
+    profitMultiple: other.profitMultiple, scoringYearsEstablished: years(other), fiveYearsFlag: other.fiveYearsFlag,
+  }).filter(([, value]) => value !== null && value !== undefined && value !== '');
+  const filled = { ...Object.fromEntries(theirs), ...Object.fromEntries(Object.entries(own)
+    .filter(([, value]) => value !== null && value !== undefined && value !== '')) };
+  const readings = [filled, ...theirs.map(([field, value]) => ({ ...filled, [field]: value })),
+    { ...filled, ...Object.fromEntries(theirs) }];
+  const questions = {};
+  for (const [field, evaluate] of limitChecks) {
+    const results = readings.map((reading) => evaluate(reading, profile));
+    const disagree = results.some((result) => result.outcome === 'pass')
+      && results.some((result) => result.outcome === 'fail' || result.ownerDecides);
+    const note = deal.limitQuestions?.[field] || other.limitQuestions?.[field]
+      || (disagree ? `Sources disagree on ${limitCellLabels[field].toLowerCase()}` : '');
+    if (note) questions[field] = note;
+  }
+  return questions;
 }
 
 function evaluateGeography(deal, profile) {
@@ -128,11 +175,7 @@ function evaluateGates(deal) {
 
 export function evaluateDealCriteria(deal = {}, { profile = getDealCriteriaProfile() } = {}) {
   const mustHaves = [
-    evaluateProfit(deal, profile),
-    evaluateMultiple(deal, profile),
-    evaluatePrice(deal, profile),
-    evaluateRevenue(deal, profile),
-    evaluateAge(deal, profile),
+    ...limitChecks.map((check) => evaluateLimit(check, deal, profile)),
     evaluateGeography(deal, profile),
     evaluateIndustry(deal),
     evaluateGates(deal),

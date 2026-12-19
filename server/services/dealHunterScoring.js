@@ -42,6 +42,7 @@ export const dealScoreFingerprintFields = Object.freeze([
   'yearsEstablished',
   'scoringYearsEstablished',
   'fiveYearsFlag',
+  'limitQuestions',
   'remoteFlag',
   'franchiseFlag',
   'listingUrl',
@@ -58,6 +59,7 @@ function normalizeValue(value) {
   if (value === null || value === undefined) return null;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'boolean') return value;
+  if (typeof value === 'object') return JSON.stringify(value);
   return String(value).replace(/\s+/g, ' ').trim();
 }
 

@@ -135,13 +135,15 @@ function mustHavePhrase(entry, row) {
 export function criteriaLineText(row) {
   const mustHaves = row?.criteriaResult?.mustHaves;
   if (!Array.isArray(mustHaves) || mustHaves.length === 0) return '';
-  return mustHaves.map((entry) => mustHavePhrase(entry, row)).filter(Boolean).join(' · ');
+  // A note says why the owner must settle this rule ("Asking price lists two amounts").
+  return mustHaves.flatMap((entry) => (entry.note && entry.outcome === 'pass'
+    ? [entry.note] : [mustHavePhrase(entry, row), entry.note])).filter(Boolean).join(' · ');
 }
 
 export function CriteriaLine({ row }) {
   const text = criteriaLineText(row);
   if (!text) return null;
-  const clean = row.criteriaResult.mustHaves.every((entry) => entry.outcome === 'pass');
+  const clean = row.criteriaResult.mustHaves.every((entry) => entry.outcome === 'pass' && !entry.note);
   return <p className={`mt-1 text-sm font-medium ${clean ? 'text-moss' : 'text-amber-800'}`}>{text}</p>;
 }
 

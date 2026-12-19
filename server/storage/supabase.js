@@ -4660,7 +4660,7 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
 
     async listDealHunterFreshInbox({ area = 'inbox', cursor = null, limit = null,
       search = '', confidence = '', priority = '', state = '', sort = 'acquisition-priority',
-      asOf = new Date().toISOString() } = {}) {
+      asOf = new Date().toISOString(), autoPursueOnly = false } = {}) {
       if (area !== 'inbox' && !freshInboxAreaIds.includes(area)) {
         throw new Error('Unknown Acquisition Inbox area.');
       }
@@ -4692,6 +4692,18 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
           nextCursor: item.nextOffset ? { area: item.id, revision: item.revision,
             businessDate, filtersKey, lastOrdinal: item.nextOffset, lastId: item.lastId } : null };
       });
+      // The automatic Pursue runner also checks what every source says now. It filters the rows
+      // itself, so unlike SQLite this reads the whole area.
+      const pageRows = autoPursueOnly ? areas.flatMap((item) => item.rows) : [];
+      if (pageRows.length > 0) {
+        const observations = await collectPagedRows(() => client.from('deal_hunter_opportunity_source_observations')
+          .select('opportunity_id, field, value').in('opportunity_id', pageRows.map((row) => row.opportunity_id))
+          .in('field', ['annual_profit', 'annual_revenue', 'asking_price', 'profit_multiple']).order('id'), 100000);
+        for (const row of pageRows) {
+          row.limit_observations = observations.filter((item) => item.opportunity_id === row.opportunity_id)
+            .map(({ field, value }) => ({ field, value }));
+        }
+      }
       return { asOf: data?.asOf || asOf, businessDate, areas, counts: data?.counts || {} };
     },
 

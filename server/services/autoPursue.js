@@ -319,12 +319,14 @@ function timestampOf(value) {
  *   revenue, geography, industry, or a gate) or move it to a state the owner decides on. A
  *   rule is re-read only from a current source observation (industry, location, profit,
  *   multiple, asking price, revenue); the score's own
- *   name and state only accompany those, so a missing observation never blocks here.
+ *   name and state only accompany those, so a missing observation never blocks here;
+ * - the score left a limit to the owner, or any source's current number is outside a limit.
  * latest_accepted_observation_at is deliberately not compared: it advances on every
  * accepted import even when no value changed, and the score refresh skips (and does
  * not re-stamp) an unchanged score, so it would block every re-imported deal.
  */
 export function autoPursueCriteriaStale(row = {}) {
+  if (storedJson(row.criteria_result)?.mustHaves?.some?.((entry) => entry.ownerDecides)) return true;
   const changedAt = timestampOf(row.last_material_change_at);
   if (changedAt !== null || Number(row.material_revision) > 0) {
     const scoredAt = timestampOf(row.scored_at);
@@ -336,13 +338,25 @@ export function autoPursueCriteriaStale(row = {}) {
   const location = observed(row.location) ? row.location : '';
   const namesState = targetStatesIn(location).length > 0 || otherUsStateIn({ location }) !== ''
     || foreignPlaceIn({ location }) !== '';
-  const current = evaluateDealCriteria({
-    name: observed(row.industry) ? row.name : '', industry: row.industry,
-    location, state: location && !namesState ? row.state : '',
-    annualProfit: row.annual_profit, profitMultiple: row.profit_multiple, askingPrice: row.asking_price,
-    annualRevenue: row.annual_revenue, fitScore: row.fit_score, gates: row.gates,
-  });
-  return current.failed.length > 0 || current.mustHaves.some((entry) => entry.ownerDecides);
+  const breaksCriteria = (facts) => {
+    const current = evaluateDealCriteria({
+      name: observed(row.industry) ? row.name : '', industry: row.industry,
+      location, state: location && !namesState ? row.state : '',
+      annualProfit: facts.annual_profit, profitMultiple: facts.profit_multiple, askingPrice: facts.asking_price,
+      annualRevenue: facts.annual_revenue, fitScore: row.fit_score, gates: row.gates,
+    });
+    return current.failed.length > 0 || current.mustHaves.some((entry) => entry.ownerDecides);
+  };
+  if (breaksCriteria(row)) return true;
+  // The row carries each field's latest value; another source may still state one outside a limit.
+  return (storedJson(row.limit_observations) || []).some(({ field, value }) => (
+    value !== row[field] && breaksCriteria({ ...row, [field]: value })));
+}
+
+/** A JSON column: text from SQLite, already parsed from Postgres. */
+function storedJson(value) {
+  if (typeof value !== 'string') return value || null;
+  try { return JSON.parse(value); } catch { return null; }
 }
 
 /** True when the caller supplied a fingerprint map (possibly empty) from a refresh just run. */

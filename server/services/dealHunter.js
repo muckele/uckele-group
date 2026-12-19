@@ -70,6 +70,8 @@ import { reconcileVerifiedCompleteGoogleSheetSourceSnapshot } from './dealHunter
 import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
 import { scoreChangedSinceReview } from './dealHunterReviewState.js';
+import { limitCellQuestions, yearsUpperBound, youngerThanMinimumYears } from './listingLimitCells.js';
+import { limitQuestionsBetween } from './dealCriteriaProfile.js';
 import {
   buildManualFollowUpCommunicationId,
   isOperatorApprovedFollowUpRequest,
@@ -560,6 +562,9 @@ function parseYearsEstablished(value, thisYear = new Date().getFullYear()) {
   const founded = /\b(?:established|founded|est\.?|started|opened|incorporated|since)\s*(?:in\s+)?'?(1[7-9]\d{2}|20\d{2})(?!\d)/.exec(text);
   const ownerSince = founded && /\b(?:owner|owners|ownership|owned|acquired|purchased|bought)\b[^;(),]{0,12}$/.test(text.slice(0, founded.index));
   if (founded && !ownerSince && Number(founded[1]) <= thisYear) return Number(founded[1]);
+  // "Under 5 years" holds the number 5 but means younger, unless the cell gives an age as well.
+  const under = yearsUpperBound(text);
+  if (under?.young) return Math.max(parseYearsEstablished(under.rest, thisYear) ?? 0, youngerThanMinimumYears);
   // "30 (current owner since 2023)" is 30 years; "3/1/2023" is a date.
   const leading = /^\s*(\d+(?:\.\d+)?)(?![\d/.-])/.exec(text);
   if (leading && Number(leading[1]) <= 250 && !/^\s*\d+(?:\.\d+)?\s*(?:months?|mos?)\b/.test(text)) return Number(leading[1]);
@@ -874,6 +879,10 @@ function formatLocation({ city, county, state, country }) {
 
 const descriptionHeaders = ['Description', 'Summary', 'Listing Description', 'Business Description', 'Notes'];
 const yearsHeaders = ['Years Established', 'Years In Business', 'Business Age', 'Age'];
+const profitHeaders = ['Annual Profit', 'Cash Flow', 'SDE', 'EBITDA', 'TTM EBITDA', 'Earnings', 'Profit'];
+const revenueHeaders = ['Annual Revenue', 'Revenue', 'TTM Revenue', 'Sales', 'Gross Revenue'];
+const priceHeaders = ['Asking Price', 'Price', 'Purchase Price', 'List Price'];
+const multipleHeaders = ['Profit Multiple', 'SDE Multiple', 'EBITDA Multiple', 'Multiple'];
 
 function normalizeDealRecord(rawRow = {}, source = {}) {
   const freshnessEvidence = {
@@ -890,10 +899,10 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const country = normalizeText(getField(rawRow, ['Country']), 40);
   const industry = normalizeText(getField(rawRow, ['Industry', 'Industries', 'Category', 'Business Type', 'Sector']), 500);
   const description = normalizeText(getField(rawRow, descriptionHeaders), 5000);
-  const annualProfit = parseNumber(getField(rawRow, ['Annual Profit', 'Cash Flow', 'SDE', 'EBITDA', 'TTM EBITDA', 'Earnings', 'Profit']));
-  const annualRevenue = parseNumber(getField(rawRow, ['Annual Revenue', 'Revenue', 'TTM Revenue', 'Sales', 'Gross Revenue']));
-  const askingPrice = parseNumber(getField(rawRow, ['Asking Price', 'Price', 'Purchase Price', 'List Price']));
-  const profitMultiple = parseNumber(getField(rawRow, ['Profit Multiple', 'SDE Multiple', 'EBITDA Multiple', 'Multiple']));
+  const annualProfit = parseNumber(getField(rawRow, profitHeaders));
+  const annualRevenue = parseNumber(getField(rawRow, revenueHeaders));
+  const askingPrice = parseNumber(getField(rawRow, priceHeaders));
+  const profitMultiple = parseNumber(getField(rawRow, multipleHeaders));
   const netMargin = parseNumber(getField(rawRow, ['Net Margin', 'Profit Margin', 'EBITDA Margin', 'SDE Margin', 'Margin %', 'Margin']));
   const yearsEstablished = parseNumber(getField(rawRow, yearsHeaders));
   const remoteFlag = normalizeText(getField(rawRow, ['Remote/Relocatable/Absentee-Run', 'Remote', 'Relocatable', 'Absentee', 'Absentee Run']), 100);
@@ -926,6 +935,8 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const brokerName = sourceBrokerName || preferredBrokerContact?.name || '';
   const written = rowAsWritten(rawRow);
   const scoringDescription = normalizeMultilineText(getField(written, descriptionHeaders), scoringTextMaxLength);
+  const yearsCell = normalizeText(getField(written, yearsHeaders), 200);
+  const scoringYearsEstablished = parseYearsEstablished(yearsCell);
   // One field per line: a name such as "Owner Not Involved" never runs into the description.
   const fullText = normalizeMultilineText([name, industry, scoringDescription, city, county, state, remoteFlag, franchiseFlag]
     .filter(Boolean).join('\n'), 24000);
@@ -972,7 +983,13 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
     // For the scorer only, never stored (see cellsAsWritten).
     fullText,
     scoringDescription,
-    scoringYearsEstablished: parseYearsEstablished(getField(written, yearsHeaders)),
+    scoringYearsEstablished,
+    // Why the owner must look at a limit the first number in its cell does not settle.
+    limitQuestions: limitCellQuestions({
+      annualProfit: getField(rawRow, profitHeaders), profitMultiple: getField(rawRow, multipleHeaders),
+      askingPrice: getField(rawRow, priceHeaders), annualRevenue: getField(rawRow, revenueHeaders),
+      yearsEstablished: yearsCell,
+    }, { annualProfit, profitMultiple, askingPrice, annualRevenue }, businessAgeYears(scoringYearsEstablished)),
     freshnessEvidence,
     raw: rawRow,
   };
@@ -1227,7 +1244,8 @@ export function scoreDeal(deal, ledger = null) {
       strengths.push('Business age clears the 5+ year preference.');
     } else {
       score -= 8;
-      record?.adjust('age.young', -8, { field: 'yearsEstablished', value: yearsEstablished });
+      record?.adjust('age.young', -8, { field: 'yearsEstablished',
+        value: yearsEstablished === youngerThanMinimumYears ? 'Under 5' : yearsEstablished });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
     }
   } else if (isYes(deal.fiveYearsFlag)) {
@@ -2566,6 +2584,7 @@ function dealOsCellsAsWritten(rawRow, deal) {
   return {
     ...(deal.scoringDescription !== deal.description ? { descriptionAsWritten: deal.scoringDescription } : {}),
     ...(years !== String(deal.yearsEstablished ?? '') ? { yearsEstablishedAsWritten: years } : {}),
+    ...(Object.keys(deal.limitQuestions).length > 0 ? { limitQuestions: deal.limitQuestions } : {}),
   };
 }
 
@@ -2626,9 +2645,13 @@ function dealOsRecordIdentity(record = {}) {
 
 function mergeCanonicalDealOsRecords(current, incoming) {
   const merged = { ...current };
+  const limits = (record) => ({ ...record,
+    scoringYearsEstablished: parseYearsEstablished(record.yearsEstablishedAsWritten ?? record.yearsEstablished) });
+  const limitQuestions = limitQuestionsBetween(limits(current), limits(incoming));
+  if (Object.keys(limitQuestions).length > 0) merged.limitQuestions = limitQuestions;
 
   for (const [key, value] of Object.entries(incoming)) {
-    if (key === 'brokerContacts' || key.endsWith('AsWritten')) continue;
+    if (['brokerContacts', 'limitQuestions'].includes(key) || key.endsWith('AsWritten')) continue;
     if ((merged[key] === '' || merged[key] === null || merged[key] === undefined) && value !== '' && value !== null && value !== undefined) {
       merged[key] = value;
       const [, cell] = dealOsWrittenCells.find(([field]) => field === key) || [];
@@ -2693,6 +2716,7 @@ function hydrateDealOsRecord(record = {}) {
   return {
     ...deal,
     freshnessEvidence: record.freshnessEvidence || deal.freshnessEvidence,
+    limitQuestions: { ...deal.limitQuestions, ...record.limitQuestions },
     brokerContacts,
     brokerEmail: preferred?.email || deal.brokerEmail,
     brokerName: preferred?.name || deal.brokerName,
@@ -3574,6 +3598,7 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
     }
   }
 
+  const limitQuestions = limitQuestionsBetween(canonical, duplicate);
   const canonicalListingIdentity = normalizeListingIdentity(canonical.listingUrl);
   const contacts = normalizeBrokerContacts([
     ...(canonical.brokerContacts || []).map((contact) => contactWithProvenance(contact, canonical, {
@@ -3589,6 +3614,7 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
 
   return {
     ...merged,
+    ...(Object.keys(limitQuestions).length > 0 ? { limitQuestions } : {}),
     brokerContacts: contacts,
     brokerEmail: canonical.brokerEmail || duplicate.brokerEmail || preferredContact?.email || '',
     brokerName: canonical.brokerName || duplicate.brokerName || preferredContact?.name || '',

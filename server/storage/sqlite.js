@@ -12612,6 +12612,11 @@ ${cimCapacityConsumeTriggerSql}
             (SELECT source.value FROM deal_hunter_opportunity_source_observations AS source
               WHERE source.opportunity_id = scores.opportunity_id AND source.field = 'profit_multiple'
               ORDER BY source.observed_at DESC, source.id LIMIT 1) AS profit_multiple,
+            ${autoPursueOnly ? `(SELECT json_group_array(json_object('field', source.field, 'value', source.value))
+              FROM deal_hunter_opportunity_source_observations AS source
+              WHERE source.opportunity_id = scores.opportunity_id
+                AND source.field IN ('annual_profit', 'annual_revenue', 'asking_price', 'profit_multiple'))
+              AS limit_observations,` : ''}
             COALESCE((SELECT MAX(source.observed_at)
               FROM deal_hunter_opportunity_source_observations AS source
               WHERE source.opportunity_id = scores.opportunity_id), scores.scored_at)

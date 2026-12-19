@@ -190,6 +190,7 @@ function machineScoreRow(deal, result) {
     yearsEstablished: deal.yearsEstablished,
     scoringYearsEstablished: deal.scoringYearsEstablished,
     fiveYearsFlag: deal.fiveYearsFlag,
+    limitQuestions: deal.limitQuestions,
     fitScore: result.fitScore,
     gates: result.gates,
   });
