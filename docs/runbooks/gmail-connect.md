@@ -432,6 +432,10 @@ and contact your engineer. Don't go on to step 6.
     deal's emails stop. Your latest word wins: move the deal back to **SIM requested** in the tracker
     before that check and they go on. A stage that was already on the record when you pressed
     **Request SIM** stops nothing, although the tracker still shows it.
+  - A request can still be waiting (for example, while the CRM records can't be read in full) when you
+    move its deal past **SIM requested**. It then starts nothing, and pressing **Request SIM** again
+    says which stage the deal is in. Move it back to **SIM requested** in the tracker first; if the
+    stage is on its CRM record, change it there.
   - A phone call you log is not an email: it holds the listing you log it on, and no other.
   - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
     under LOI" their system sends, even one stamped as an automatic reply, or their newsletter. An

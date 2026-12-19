@@ -49,6 +49,7 @@ import {
   BROKER_ALREADY_REPLIED_MESSAGE,
 } from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
+import { STAGE_LABELS } from './pursuitTracker.js';
 
 export const triageViews = Object.freeze([
   'needs-review',
@@ -1325,11 +1326,13 @@ export async function recordAcquisitionOwnerCommand({
   }
   let enrollment = result.enrollment;
   let recipientOptions = [];
+  let closed = null;
   if (action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state)) {
     const orchestration = await orchestratePursuitEnrollment({ storage, opportunityId,
       enrollment, decision: result.decision, recipientContactRef, actor: actor.trim() });
     enrollment = orchestration.enrollment;
     recipientOptions = orchestration.recipientOptions;
+    closed = orchestration.closed ?? null;
   }
   const score = await storage.getDealHunterOpportunityScore(opportunityId);
   if (result.applied && !result.replay && ['pursue', 'pass'].includes(action)) {
@@ -1337,6 +1340,7 @@ export async function recordAcquisitionOwnerCommand({
       score, policyVersion: decisionPolicyVersion, recipientContactRef,
       enrollmentState: action === 'pursue' ? enrollment?.state : undefined });
   }
+  if (closed) return { ok: false, status: 409, code: 'deal_closed', error: closedDealMessage(closed) };
   const disposition = action === 'pass' && score?.deal_key
     ? await storage.getDealHunterDisposition({ dealKey: score.deal_key }) : null;
   let archived = Boolean(result.passResult?.archived);
@@ -1361,6 +1365,13 @@ export async function recordAcquisitionOwnerCommand({
       ? { enrollment: { state: enrollment.state, createdAt: enrollment.created_at },
         recipientOptions } : {}),
   };
+}
+
+/** Why Request SIM starts nothing on a deal the owner closed (ownerClosedDeal), and what reopens it. */
+function closedDealMessage({ id, stage }) {
+  return id.startsWith('crm-stage:')
+    ? `This deal's CRM record says ${STAGE_LABELS[stage]}, so Request SIM didn't start anything. Change the stage on the CRM record first.`
+    : `You moved this deal to ${STAGE_LABELS[stage]} in Pursued deals, so Request SIM didn't start anything. Move it back to ${STAGE_LABELS['cim-requested']} there first.`;
 }
 
 /**

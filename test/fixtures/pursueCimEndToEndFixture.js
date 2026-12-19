@@ -40,7 +40,7 @@ import { getPursueCimReleaseReport, stopPursueCimCampaign } from '../../server/s
 import { runPursueCimReplyPoll } from '../../server/services/pursueCimReplyPoller.js';
 import { startPursueCimReplyPollerScheduler } from '../../server/services/pursueCimReplyPollerScheduler.js';
 import { readPursueCimProviderReadiness } from '../../server/services/pursueCimReadiness.js';
-import { runPursueCimSender } from '../../server/services/pursueCimSender.js';
+import { reevaluateWaitingPursuitEnrollments, runPursueCimSender } from '../../server/services/pursueCimSender.js';
 import { renderPursueCimEmail } from '../../server/services/pursueCimTemplates.js';
 import { changeEmailSendingControl } from '../../server/services/pursueEmailSending.js';
 import { readUsablePursueSignature, refreshPursueEmailSignature } from '../../server/services/pursueEmailSignature.js';
@@ -929,6 +929,43 @@ async function brokerRepliedWithNoAddress(t, createBackend) {
   assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentFollowUps, 1);
 }
 
+/** Request SIM on a waiting deal the owner has closed since is refused, and works again once reopened. */
+function requestSimRefusedOnAClosedDeal({ close, reopen, says }) {
+  return async (t, createBackend) => {
+    const { world } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const deal = await waitingDeal(world, { opportunityId: 'opp-closed', brokerEmail: 'kim@otherfirm.test' });
+    await close(world, deal);
+    const { ok, status, code, error } = await ownerPresses(world, deal, 'pursue');
+    assert.deepEqual({ ok, status, code }, { ok: false, status: 409, code: 'deal_closed' });
+    assert.equal(error, says);
+    // The re-check after a Sheet sync doesn't start it either, and it stays ready for later.
+    assert.deepEqual(await reevaluateWaitingPursuitEnrollments({ storage: world.storage, now: world.clock.peek() }),
+      { enrolled: 0, stillWaiting: 1, actionRequired: 0 });
+    assert.equal(await world.campaignFor(deal), undefined);
+    assert.equal((await sendAt(world, pacific('2030-01-08', '08:05'))).sentInitial, 0);
+
+    world.clock.set(pacific('2030-01-08', '12:00'));
+    await reopen(world, deal);
+    assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'campaign-created');
+    assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentInitial, 1);
+    assert.equal((await world.campaignFor(deal)).state, 'active-follow-up');
+  };
+}
+
+/** When the owner's word on a waiting deal was the broker's answer, Request SIM says so instead. */
+function requestSimNamesTheBrokersAnswer(input) {
+  return async (t, createBackend) => {
+    const { world } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const deal = await waitingDeal(world, { opportunityId: 'opp-closed', brokerEmail: 'kim@otherfirm.test' });
+    await ownerSaysInTracker(world, deal, input);
+    const { enrollment, notice } = await ownerRequestsSim(world, deal);
+    assert.deepEqual([enrollment.state, notice?.code], ['action-required', 'broker_already_replied']);
+    assert.equal(await world.campaignFor(deal), undefined);
+  };
+}
+
 /** Request SIM is newer than a stage already on the CRM record, so the deal's emails go out. */
 async function requestSimOutranksAnOlderCrmStage(t, createBackend) {
   const { world, opportunityId: first } = await runningCampaign(t, createBackend, { firstEmailSent: true });
@@ -1599,6 +1636,23 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ['"Broker replied" on a deal without a campaign counts for the broker on its CRM record and the one on the listing',
     brokerRepliedCountsForBothAddresses],
   ["\"Broker replied\" on a deal whose broker isn't known stops nothing and says so", brokerRepliedWithNoAddress],
+  ...[['nda-sent', 'NDA'], ['passed', 'Passed']].map(([stage, label]) => [
+    `Request SIM on a waiting deal moved to ${label} is refused until the deal is moved back`,
+    requestSimRefusedOnAClosedDeal({
+      close: (world, deal) => ownerSaysInTracker(world, deal, { stage }),
+      reopen: (world, deal) => ownerSaysInTracker(world, deal, { stage: 'cim-requested' }),
+      says: `You moved this deal to ${label} in Pursued deals, so Request SIM didn't start anything. Move it back to SIM requested there first.`,
+    })]),
+  ['Request SIM on a waiting deal whose CRM record says Passed is refused until that changes',
+    requestSimRefusedOnAClosedDeal({
+      close: (world, deal) => ownerSetsCrmStage(world, deal, 'passed'),
+      reopen: (world, deal) => ownerSetsCrmStage(world, deal, 'not-started'),
+      says: "This deal's CRM record says Passed, so Request SIM didn't start anything. Change the stage on the CRM record first.",
+    })],
+  ['Request SIM on a waiting deal moved to Broker replied says the broker replied',
+    requestSimNamesTheBrokersAnswer({ stage: 'broker-replied' })],
+  ['Request SIM on a waiting deal marked Not available says the broker replied',
+    requestSimNamesTheBrokersAnswer({ replyType: 'not-available' })],
   ["the owner's own message to an older CIM request's reply address is not the broker's answer", ownMessageIsNoAnswer],
   ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],

@@ -15,6 +15,7 @@ import {
 } from './pursueBrokerContact.js';
 import { CONTACT_POLICY_VERSION, contactPolicyDigest } from './pursueCimContactPolicy.js';
 import { TERMINAL_CAMPAIGN_STATES } from './pursueCimCampaignSummary.js';
+import { ownerClosedDeal } from './pursuitTracker.js';
 
 export { CONTACT_POLICY_VERSION, contactPolicyDigest };
 
@@ -175,6 +176,23 @@ async function contactRuleBasis({ storage, authority, recipient, suppression }) 
     permissionScope: pursuitPermissionCohortDigest(authority, recipient), policyHash: policyDigest } };
 }
 
+/**
+ * What the owner closed the deal with since the pursue (ownerClosedDeal), or null. `submission` is
+ * its linked CRM record, which the tracker reads only once the deal has a campaign.
+ */
+async function closedSincePursue(storage, opportunityId, submission) {
+  const [pursuit] = await storage.listPursuitBundles({ opportunityIds: [opportunityId] });
+  const { diligence, acquisitionCommand } = submission?.metadata ?? {};
+  return pursuit ? ownerClosedDeal({ ...pursuit, crm: pursuit.crm ?? {
+    diligenceStage: diligence?.stage, diligenceUpdatedAt: diligence?.updated_at,
+    pipelineStage: acquisitionCommand?.pipelineStage, pipelineUpdatedAt: acquisitionCommand?.updatedAt,
+  } }) : null;
+}
+
+/**
+ * Creates the campaign of a pursued deal, or records why there is none yet. A deal the owner closed
+ * since the pursue starts nothing and keeps its enrollment as it is; `closed` says what closed it.
+ */
 export async function orchestratePursuitEnrollment({ storage, opportunityId, enrollment,
   decision, recipientContactRef, actor, now = new Date(), readSourceHealth } = {}) {
   if (!enrollment || !['queued', 'waiting-on-eligibility'].includes(enrollment.state)
@@ -188,7 +206,15 @@ export async function orchestratePursuitEnrollment({ storage, opportunityId, enr
   let phase = 'authority';
   try {
     authority = await loadBrokerMaterialsAuthority({ opportunityId, storage, now: at });
-    if (authority.preparationBlockers.some((item) =>
+    const closed = await closedSincePursue(storage, opportunityId, authority.submission);
+    if (closed) {
+      // A broker who answered is never emailed again, also once the deal is moved back.
+      const { selected } = selectRecipient(authority, recipientContactRef, at);
+      if (!selected || !brokerAnswered(await readBrokerContact(storage, selected.email))) {
+        return { enrollment, recipientOptions: [], closed };
+      }
+      reason = BROKER_ALREADY_REPLIED;
+    } else if (authority.preparationBlockers.some((item) =>
       ['broker_materials_authority_unavailable', 'canonical_authority_unavailable'].includes(item.code))) {
       reason = 'current_authority_unavailable'; nextState = 'waiting-on-eligibility';
     } else {
