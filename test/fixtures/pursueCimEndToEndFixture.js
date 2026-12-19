@@ -45,6 +45,7 @@ import { renderPursueCimEmail } from '../../server/services/pursueCimTemplates.j
 import { changeEmailSendingControl } from '../../server/services/pursueEmailSending.js';
 import { readUsablePursueSignature, refreshPursueEmailSignature } from '../../server/services/pursueEmailSignature.js';
 import { CONTROLLED_CIM_MAILBOX_PROFILE } from '../../server/config.js';
+import { pursueNextActionPresentation } from '../../src/components/admin/brokerMaterialsPresentation.js';
 import { SENDER, SENDER_SETTINGS, gmailConfig } from './pursueCimGmailGateFixture.js';
 
 const RealDate = globalThis.Date;
@@ -1125,13 +1126,73 @@ function heldForGood({ change, hold, firstEmailSent }) {
   };
 }
 
+/** Every click a held campaign's card can name, by the words it uses. */
+const CARD_CLICKS = [
+  [/turn on the contact rule under Email sending/, (world) => world.control('contact_rule', true)],
+  [/press Mark reviewed/, (world, opportunityId) => ownerDecides(world, opportunityId, { markReviewed: true })],
+  [/set its priority to high/, (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'high' })],
+];
+
+/**
+ * The card keeps its word. If it says how to send again, doing exactly that, and no less, sends
+ * the next email. If it doesn't, none of those clicks would have sent it either.
+ */
+export async function cardKeepsItsWord(world, opportunityId, { firstEmailSent }) {
+  const card = async () => {
+    const cimRelease = await getPursueCimReleaseReport({ storage: world.storage, opportunityId,
+      now: world.clock.peek() });
+    return pursueNextActionPresentation({ cimRelease, opportunity: {}, brokerMaterials: {} });
+  };
+  const { kind, detail } = await card();
+  assert.equal(kind, 'Campaign on hold', detail);
+  world.clock.set(pacific('2030-01-11', '12:00'));
+  if (!detail.includes('To send again')) {
+    assert.doesNotMatch(detail, /send again|resume/i);
+    for (const [, click] of CARD_CLICKS) await click(world, opportunityId).catch(() => {});
+    await nothingGoesOut(world, ['2030-01-14', '2030-01-15']);
+    assert.equal((await card()).kind, 'Campaign on hold');
+    return false;
+  }
+  const clicks = CARD_CLICKS.filter(([words]) => words.test(detail));
+  for (const [, click] of clicks) {
+    assert.equal((await card()).kind, 'Campaign on hold', 'every click it names is needed');
+    await click(world, opportunityId);
+  }
+  assert.notEqual((await card()).kind, 'Campaign on hold', detail);
+  const resumed = await sendAt(world, pacific('2030-01-14', '08:05'));
+  assert.deepEqual([resumed.sentInitial, resumed.sentFollowUps], firstEmailSent ? [0, 1] : [1, 0],
+    `${detail} ${JSON.stringify(resumed)}`);
+  return true;
+}
+
+const ruleOff = (world) => world.control('contact_rule', false);
+const priorityLowered = (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'normal' });
+// What the owner can clear, alone and together: the first email's card and a follow-up's.
+const CLEARABLE = [['an old review', rescored], ['a lowered priority', priorityLowered], ['the contact rule off', ruleOff]];
+const CLEARABLE_COMBINATIONS = [1, 2, 3, 4, 5, 6, 7]
+  .map((mask) => CLEARABLE.filter((_, index) => mask & (1 << index)));
+
+function advice({ changes, clears, firstEmailSent = true }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    for (const change of changes) await change(world, opportunityId);
+    await nothingGoesOut(world);
+    assert.equal(await cardKeepsItsWord(world, opportunityId, { firstEmailSent }), clears);
+  };
+}
+
 /** The older Pass (POST /api/admin/deal-hunter/dispositions) leaves the campaign running, but held. */
-async function heldByOlderPass(t, createBackend) {
-  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
-  world.clock.set(pacific('2030-01-07', '12:00'));
+async function ownerPassesTheOlderWay(world, opportunityId) {
   const passed = await passTriageOpportunity({ opportunityId, reason: 'not-a-fit', actor: OWNER,
     storage: world.storage, getCachedSourceHealth: getSourceHealth });
   assert.equal(passed.ok, true, JSON.stringify(passed));
+}
+
+async function heldByOlderPass(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await ownerPassesTheOlderWay(world, opportunityId);
   assert.deepEqual(await shownHold(world, opportunityId), ['passed']);
   await nothingGoesOut(world);
 }
@@ -1214,4 +1275,11 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     `a campaign shows on hold when ${name} ${firstEmailSent ? 'after' : 'before'} the first email`,
     heldForGood({ change, hold, firstEmailSent })])),
   ['turning the contact rule off holds a campaign, says so, and turning it on again sends', heldByContactRule],
+  ...CLEARABLE_COMBINATIONS.flatMap((causes) => [false, true].map((firstEmailSent) => [
+    `doing what the card says sends ${firstEmailSent ? 'the follow-up' : 'the first email'} again after ${causes.map(([name]) => name).join(' and ')}`,
+    advice({ changes: causes.map(([, change]) => change), clears: true, firstEmailSent })])),
+  // With everything the owner could clear wrong too, so the card has every chance to say so.
+  ...[...HOLDS_FOR_GOOD, ...LISTING_CHANGES, ['the owner passed on the deal', ownerPassesTheOlderWay]]
+    .map(([name, change]) => [`the card never offers to send again when ${name}, whatever else is wrong`,
+      advice({ changes: [...CLEARABLE.map(([, cause]) => cause), change], clears: false })]),
 ]);

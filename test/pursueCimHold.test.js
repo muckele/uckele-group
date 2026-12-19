@@ -22,7 +22,7 @@ delete process.env.DEAL_HUNTER_AUTO_PURSUE_ACTIVE_DAILY_CAP;
 process.on('exit', () => fs.rmSync(tempDir, { recursive: true, force: true }));
 
 const { createSqliteStorage } = await import('../server/storage/sqlite.js');
-const { HEALTHY_SOURCE_SNAPSHOT, nothingGoesOut, pacific, rescored, runningCampaign, sendAt, shownHold } =
+const { HEALTHY_SOURCE_SNAPSHOT, cardKeepsItsWord, nothingGoesOut, pacific, rescored, runningCampaign, sendAt, shownHold } =
   await import('./fixtures/pursueCimEndToEndFixture.js');
 const { holdReasons } = await import('../server/services/pursueCimHold.js');
 const { listPursuedDeals } = await import('../server/services/pursuedDeals.js');
@@ -82,6 +82,9 @@ for (const firstEmailSent of [false, true]) {
       if (!seenAfterARun) assert.deepEqual(await shownHold(world, opportunityId), [reason]);
       await nothingGoesOut(world);
       assert.deepEqual(await shownHold(world, opportunityId), [reason]);
+      // Nor does the card offer to send again, with an old review on top.
+      await rescored(world, opportunityId);
+      assert.equal(await cardKeepsItsWord(world, opportunityId, { firstEmailSent }), false);
     });
   }
 }
