@@ -603,12 +603,17 @@ test('a "no" beside a client share or a number that says the opposite is not a "
   const profile = { customerConcentrationRiskKeywords: ['customer concentration'] };
   const risks = (text) => matchDealNarrative(text, profile).matches.concentrationRisk.length;
   for (const value of ['no, 2 clients are 70%', 'none. One client is 60% of revenue', 'none, top client 45%', 'no. 35% of sales come from one customer',
-    'none; largest customer is 30 percent', 'no, two accounts make up most of revenue', 'none. Serves local offices. The top 3 customers are 55%']) {
+    'none; largest customer is 30 percent', 'no, two accounts make up most of revenue', 'none. Serves local offices. The top 3 customers are 55%',
+    'no. Three contracts provide 80% of revenue', 'none. The county provides 75% of revenue', 'none. Kaiser is 55% of sales', 'no, one GC is most of our revenue',
+    'none. Largest customer is sixty percent', 'none. 60% of revenue comes from Kaiser', 'none. Kaiser is more than half of sales', 'none. Top client is more than 40%',
+    'none. One client is two-thirds of revenue', 'none, largest client under 5%, 2 clients are 70%', 'none. Largest client is 8% and the next is 60%']) {
     assert.notEqual(risks(`Customer concentration: ${value}.`), 0, value);
   }
   for (const value of ['none, largest client under 5%', 'none. Top client is 4%', 'no single customer over 5%', 'no one customer over 25%', 'none, largest client under 25%',
     'none. 60% residential and 40% commercial customers', 'none, top 10 clients are 30%', 'none. 1,200 customers, 80% on contract', 'none. Revenue grew 25%',
-    'no, 3 active contracts']) {
+    'no, 3 active contracts', 'None, largest client under 5%, 90% repeat business', 'none. Top client is 4% and 80% of revenue is recurring',
+    'none. Over 85% of revenue is under contract', 'none. Most of our revenue comes from repeat customers', 'none. No client accounts for over 25% of sales',
+    'none. No customer is more than 20% of revenue', 'none, top client is no more than 25% of sales', 'none. Largest customer is never greater than 25%', 'none. Top client is lower than 25%', 'none\nRecurring revenue: 60% of sales']) {
     assert.equal(risks(`Customer concentration: ${value}.`), 0, value);
   }
   for (const value of ['no, 2 pending', 'none, 1 claim settled', 'no, one open lawsuit', 'none, two small liens']) {

@@ -127,14 +127,31 @@ const takesBack = new Set(`until unless except excluding besides aside apart but
 
 const few = '(?:one|two|three|four|five|[1-5]|top|largest|biggest|main|major|key|primary|single)';
 const fewClients = new RegExp(`(?<!\\bno )\\b${few}(?: (?!\\d\\d|ten\\b|twenty\\b)[a-z0-9]+){0,2} (?:clients?|customers?|accounts?|buyers?|payers?)\\b`);
-const largeShare = /(?<!\b(?:under|below|than|to) )\b(?:(?:[2-9]\d|100)(?:\.\d+)?(?:%| percent\b)|half\b|most\b|majority\b|bulk\b)/;
+const share = '(?:(?:(?:[2-9]\\d|100)(?:\\.\\d+)?|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ][a-z]+)?)(?:%| ?per ?cent\\b)'
+  + '|(?:half|two[- ]thirds|three[- ]quarters|most|majority|bulk)\\b)';
+const ofRevenue = ' of (?:(?:our|the|its|their|all|total|annual|gross) )*(?:revenues?|sales|business|income|volume)\\b';
+// Not "under 25%", "less than 25%" or "never more than 25%".
+const largeShare = new RegExp(`(?<!\\b(?:under|below|to|(?:(?:no|not|never) [a-z]+|(?!more\\b|greater\\b)[a-z]+) than) )\\b${share}`);
+const largeShareOfRevenue = new RegExp(largeShare.source + ofRevenue);
+// "90% repeat business" and "80% of revenue is recurring" say what the work is, not who pays for it.
+const shareOfKind = new RegExp(`(?:^|, |\\band )(?:(?:over|about|around|approximately|nearly|more than|at least) )*${share}(?:${ofRevenue})?`
+  + '(?: (?:is|are|comes?|from))* (?:repeat|recurring|residential|commercial|under contract|contracted)\\b', 'g');
+const noClient = /\bno (?:(?:single|one|individual) )?(?:clients?|customers?|accounts?)\b[^,]*/g;
 const someProblems = new RegExp('\\b(?:one|two|three|four|five|[1-9])(?: (?:open|pending|active|old|small|minor|former|outstanding|known))* '
   + '(?:claims?|cases?|lawsuits?|suits?|liens?|judge?ments?|disputes?|complaints?|pending|outstanding|unresolved|ongoing)\\b');
 // "No, 2 clients" is an answer and a fact; "no single client" is a denial.
 const textOf = (words) => words.map((item) => `${item.word}${item.breakAfter ? ',' : ''}`).join(' ');
 
-/** True when one or a few clients have a large share: "2 clients are 70%", "60% comes from one customer". */
-export const namesLargeClientShare = (words) => fewClients.test(textOf(words)) && largeShare.test(textOf(words));
+/**
+ * True when one or a few clients have a large share ("2 clients are 70%", "60% comes from one customer"),
+ * or anyone has one of the revenue ("the county provides 75% of revenue"). A line with its own label
+ * ("Recurring revenue: 60% of sales") is about something else.
+ */
+export function namesLargeClientShare(words) {
+  const text = textOf(words).replace(shareOfKind, '');
+  return (fewClients.test(text) && largeShare.test(text))
+    || (!words.some((item) => item.colonAfter) && largeShareOfRevenue.test(text.replace(noClient, '')));
+}
 
 /**
  * True when the "no" or "none" at words[at] is not the whole answer: "no comment", "none disclosed
