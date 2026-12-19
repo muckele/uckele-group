@@ -82,8 +82,8 @@ const titleWord = /^(?:mr|mrs|ms|miss|mx|dr|prof|professor|rev)\.?$/i;
 const nameSuffix = /^(?:jr|sr|ii|iii|iv|esq|md|phd|dds|dmd|dvm|rn|jd|cpa|cfp|cfa|mba|m?cbi)$/i;
 // A phone number, an email address, or a word that stands where a name is missing.
 const notAName = /[\d@]|^(?:n\/a|none|null|undefined|unknown|tbd|undisclosed|confidential|not|provided|disclosed|available|listed|private|the|owners?|sellers?|brokers?|agents?|listing|contact|sales|team|info|office)$/i;
-// "No Name" and "Office of Pat Lee" as a whole. "No" alone can be a name.
-const notAPerson = /^\W*(?:no (?:name|brokers?|agents?|contact|listing)\b|(?:the )?offices? of\b)/i;
+// "No Name", "Not Applicable", "Office of Pat Lee" and "Listed by: Pat Lee" as a whole. "No" alone can be a name.
+const notAPerson = /^\W*(?:no (?:name|brokers?|agents?|contact|listing)\b|not (?:applicable|specified)\b|(?:the )?offices? of\b|(?:listing )?(?:brokers?|agents?) of\b|list(?:ed|ing) by\b)/i;
 
 // "J.P." keeps its periods.
 const tidyName = (word) => (/^(?:\p{L}\.)+$/u.test(word) ? word : word.replace(strayPunctuation, ''));
