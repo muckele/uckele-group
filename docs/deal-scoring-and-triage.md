@@ -30,7 +30,11 @@ The limits live in one place, `server/services/acquisitionCriteria.js`, and the 
 | Annual revenue | $1M to $5M |
 | Years in business | 5 or more |
 
-A value outside a limit keeps the listing below high fit. A cell that cannot be read as one clear number goes to the owner, never to automatic Pursue: two amounts, "over $1M", "from $900K", "under 10 years", or two sources that disagree about a limit.
+A value outside a limit keeps the listing below high fit. A cell that cannot be read as one clear number goes to the owner, never to automatic Pursue: two amounts, two sources that disagree about a limit, or any word beside the number that is not on the short list in `server/services/listingLimitCells.js` ("over $1M", "50% stake", "projected", "60 days").
+
+The import stores the first number in a cell, so "2024: $2.1M" is stored as 2024. Such a number is never judged. The one amount the cell states is used for scoring instead; without a single one, the limit counts as unknown and does not cap the score.
+
+An industry that only says healthcare services, professional services, pet or veterinary passes, but the owner decides. When two sources list the same business, the owner also decides if the copy that was dropped says franchise, names an excluded or different industry, or mentions a problem.
 
 A problem in the listing text (a lawsuit, a turnaround or distressed sale, falling revenue or profit) also keeps it below high fit when the listing plainly says it. Wording that may mean a problem goes to the owner.
 
