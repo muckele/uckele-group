@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink, X } from 'lucide-react';
 import BrokerMaterialsCard, { BrokerMaterialsAttachmentStatus } from './BrokerMaterialsCard.jsx';
 import PursueNextAction from './PursueNextAction.jsx';
+import { campaignAwaitsApproval } from './campaignHold.js';
 import { campaignWorkflowLabel, listingCampaign } from './campaignPresentation.js';
 import { NearMissConfirmPanel, isNearMiss } from './AcquisitionCriteria.jsx';
 import { earningsPresentation } from '../../utils/earningsPresentation.js';
@@ -347,9 +348,11 @@ export default function OpportunityDrawer({
   // Any campaign, running or finished, leaves Request SIM nothing to start: a finished one is
   // never restarted by a Pursue click. Recovery that needs Request SIM, such as setting a
   // timezone, happens before a campaign exists. The detail's summary covers the moment before
-  // the release report loads.
+  // the release report loads. A running campaign held by a changed listing is the exception:
+  // Request SIM approves the listing as it reads now.
   const campaign = listingCampaign({ cimRelease, opportunity });
-  const campaignOwnsListing = Boolean(campaign);
+  const campaignOnHold = campaignAwaitsApproval(campaign, opportunity?.changedSinceReview);
+  const campaignOwnsListing = Boolean(campaign) && !campaignOnHold;
   useEffect(() => {
     if (campaignOwnsListing) setSimConfirmOpen(false);
   }, [campaignOwnsListing]);
@@ -451,6 +454,7 @@ export default function OpportunityDrawer({
                   : <button className={secondaryButton} disabled={pending || actionsBlocked} onClick={() => setRestoreOpen(true)} type="button">Restore opportunity</button>}
               </div> : null}
               <div className="mt-4"><PursueNextAction brokerMaterials={detail.brokerMaterials} cimRelease={cimRelease} linkedCrmId={linkedCrmId} opportunity={opportunity} pursueCimReleaseAvailable={detail.pursueCimReleaseAvailable} /></div>
+              {campaignOnHold && actionable ? <p className="mt-4 text-sm text-amber-800">Emails are on hold: this listing changed since you approved it. Click Request SIM to go on.</p> : null}
               <div className="mt-4"><DetailActions name={name} onAction={actionable ? onAction : undefined} onPass={() => setPassOpen(true)} onRequestSim={() => (isNearMiss(opportunity) ? setSimConfirmOpen(true) : onAction('pursue'))} pending={pending || actionsBlocked} showRequestSim={!campaignOwnsListing} /></div>
               {simConfirmOpen && actionable && !campaignOwnsListing && isNearMiss(opportunity) ? <NearMissConfirmPanel onCancel={() => setSimConfirmOpen(false)} onConfirm={() => { setSimConfirmOpen(false); onAction('pursue'); }} pending={pending || actionsBlocked} row={opportunity} /> : null}
               {pursueChoice?.options?.length > 1 && actionable ? <div aria-label="Choose Pursue recipient" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">

@@ -409,7 +409,7 @@ test('every fingerprint field is one the scorer or completeness policy reads', (
   assert.deepEqual([...dealScoreFingerprintFields].sort(), [
     'annualProfit', 'annualRevenue', 'askingPrice', 'brokerContact', 'brokerEmail', 'brokerName',
     'city', 'country', 'county', 'description', 'fiveYearsFlag', 'franchiseFlag', 'fullText',
-    'industry', 'listingUrl', 'location', 'name', 'profitMultiple', 'remoteFlag', 'state',
-    'yearsEstablished',
+    'industry', 'listingUrl', 'location', 'name', 'profitMultiple', 'remoteFlag',
+    'scoringYearsEstablished', 'state', 'yearsEstablished',
   ]);
 });

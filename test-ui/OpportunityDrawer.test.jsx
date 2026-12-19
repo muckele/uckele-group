@@ -415,6 +415,16 @@ describe('Opportunity drawer', () => {
     expect(screen.getByRole('button', { name: 'Watch Evergreen Fire Protection' })).toBeVisible();
   });
 
+  test('offers Request SIM again while a running campaign is on hold because the listing changed', () => {
+    const base = detailFixture();
+    render(<OpportunityDrawer cimRelease={cimReleaseFixture()} detail={{ ...base,
+      opportunity: { ...base.opportunity, reviewed: true, changedSinceReview: true } }}
+      onAction={vi.fn()} onCimReleaseStop={vi.fn()} onClose={vi.fn()} />);
+
+    expect(screen.getByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toBeVisible();
+    expect(screen.getByText('Emails are on hold: this listing changed since you approved it. Click Request SIM to go on.')).toBeVisible();
+  });
+
   test('hides Request SIM from the detail summary while the release report is still loading', () => {
     const base = detailFixture();
     const detail = { ...base, opportunity: { ...base.opportunity,

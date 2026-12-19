@@ -69,6 +69,7 @@ import {
 import { reconcileVerifiedCompleteGoogleSheetSourceSnapshot } from './dealHunterSourceSnapshotAdmission.js';
 import { importOutreachDelta, sourceSafetyRunId } from './cimSafetyIdentity.js';
 import { evaluateAcquisitionMaterialsState } from './acquisitionMaterials.js';
+import { scoreChangedSinceReview } from './dealHunterReviewState.js';
 import {
   buildManualFollowUpCommunicationId,
   isOperatorApprovedFollowUpRequest,
@@ -814,6 +815,24 @@ function getField(row, aliases) {
   return '';
 }
 
+// A cell is stored on one line, up to 5,000 characters, and that form never changes: a listing
+// whose stored record changed is new source evidence and holds its running campaign. Where the
+// cell as written says more (line breaks, markup, length), it travels beside the row under this
+// symbol, which row copies keep and JSON drops. The scorer alone reads it.
+const cellsAsWritten = Symbol('cells as written');
+const scoringTextMaxLength = 20_000;
+
+function setSourceCell(row, header, value) {
+  const stored = normalizeText(value, 5000);
+  row[header] = stored;
+  const written = String(value ?? '').slice(0, scoringTextMaxLength * 3);
+  if (written.trim() !== stored) (row[cellsAsWritten] ||= {})[header] = written;
+}
+
+function rowAsWritten(row) {
+  return row?.[cellsAsWritten] ? { ...row, ...row[cellsAsWritten] } : row;
+}
+
 // Keep only the source's scalar claim. The normalized date and financial
 // aliases below are useful for existing scoring, but they cannot establish
 // publication meaning or a comparable financial basis on their own.
@@ -853,6 +872,9 @@ function formatLocation({ city, county, state, country }) {
   return [city, county, state, country].map((item) => normalizeText(item, 80)).filter(Boolean).join(', ');
 }
 
+const descriptionHeaders = ['Description', 'Summary', 'Listing Description', 'Business Description', 'Notes'];
+const yearsHeaders = ['Years Established', 'Years In Business', 'Business Age', 'Age'];
+
 function normalizeDealRecord(rawRow = {}, source = {}) {
   const freshnessEvidence = {
     dateAdded: boundedSourceField(rawRow, ['Date Added', 'Created', 'Created At', 'Added Date', 'Posted Date', 'Date Listed', 'Listing Date'], 'date'),
@@ -867,13 +889,13 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const state = normalizeText(getField(rawRow, ['State', 'Province']), 40).toUpperCase();
   const country = normalizeText(getField(rawRow, ['Country']), 40);
   const industry = normalizeText(getField(rawRow, ['Industry', 'Industries', 'Category', 'Business Type', 'Sector']), 500);
-  const description = normalizeMultilineText(getField(rawRow, ['Description', 'Summary', 'Listing Description', 'Business Description', 'Notes']), 20000);
+  const description = normalizeText(getField(rawRow, descriptionHeaders), 5000);
   const annualProfit = parseNumber(getField(rawRow, ['Annual Profit', 'Cash Flow', 'SDE', 'EBITDA', 'TTM EBITDA', 'Earnings', 'Profit']));
   const annualRevenue = parseNumber(getField(rawRow, ['Annual Revenue', 'Revenue', 'TTM Revenue', 'Sales', 'Gross Revenue']));
   const askingPrice = parseNumber(getField(rawRow, ['Asking Price', 'Price', 'Purchase Price', 'List Price']));
   const profitMultiple = parseNumber(getField(rawRow, ['Profit Multiple', 'SDE Multiple', 'EBITDA Multiple', 'Multiple']));
   const netMargin = parseNumber(getField(rawRow, ['Net Margin', 'Profit Margin', 'EBITDA Margin', 'SDE Margin', 'Margin %', 'Margin']));
-  const yearsEstablished = parseYearsEstablished(getField(rawRow, ['Years Established', 'Years In Business', 'Business Age', 'Age']));
+  const yearsEstablished = parseNumber(getField(rawRow, yearsHeaders));
   const remoteFlag = normalizeText(getField(rawRow, ['Remote/Relocatable/Absentee-Run', 'Remote', 'Relocatable', 'Absentee', 'Absentee Run']), 100);
   const franchiseFlag = normalizeText(getField(rawRow, ['Franchise', 'Is Franchise', 'Include Franchises']), 100);
   const fiveYearsFlag = normalizeText(getField(rawRow, ['5+ Years In Business', '5+ Years', 'Five Years In Business']), 100);
@@ -902,8 +924,10 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const preferredBrokerContact = brokerContacts[0] || null;
   const brokerEmail = sourceBrokerEmail || preferredBrokerContact?.email || '';
   const brokerName = sourceBrokerName || preferredBrokerContact?.name || '';
+  const written = rowAsWritten(rawRow);
+  const scoringDescription = normalizeMultilineText(getField(written, descriptionHeaders), scoringTextMaxLength);
   // One field per line: a name such as "Owner Not Involved" never runs into the description.
-  const fullText = normalizeMultilineText([name, industry, description, city, county, state, remoteFlag, franchiseFlag]
+  const fullText = normalizeMultilineText([name, industry, scoringDescription, city, county, state, remoteFlag, franchiseFlag]
     .filter(Boolean).join('\n'), 24000);
 
   return {
@@ -945,7 +969,10 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
     listingSource,
     dateAdded,
     lastUpdated,
+    // For the scorer only, never stored (see cellsAsWritten).
     fullText,
+    scoringDescription,
+    scoringYearsEstablished: parseYearsEstablished(getField(written, yearsHeaders)),
     freshnessEvidence,
     raw: rawRow,
   };
@@ -1069,7 +1096,7 @@ function excludedCategoryMatches(deal) {
     return { excluded: everywhere, mentioned: [] };
   }
   const aboutOthers = trade || (namesTargetIndustry(identity)
-    && everywhere.every((term) => onlyNamesCustomersOrTools(deal.description, term)));
+    && everywhere.every((term) => onlyNamesCustomersOrTools(deal.scoringDescription ?? deal.description, term)));
   return aboutOthers ? { excluded: [], mentioned: everywhere } : { excluded: everywhere, mentioned: [] };
 }
 
@@ -1191,15 +1218,16 @@ export function scoreDeal(deal, ledger = null) {
     }
   }
 
-  const businessAge = businessAgeYears(deal.yearsEstablished);
+  const yearsEstablished = deal.scoringYearsEstablished ?? deal.yearsEstablished;
+  const businessAge = businessAgeYears(yearsEstablished);
   if (businessAge !== null) {
     if (businessAge >= acquisitionLimits.minimumYearsEstablished) {
       score += 6;
-      record?.adjust('age.established', 6, { field: 'yearsEstablished', value: deal.yearsEstablished });
+      record?.adjust('age.established', 6, { field: 'yearsEstablished', value: yearsEstablished });
       strengths.push('Business age clears the 5+ year preference.');
     } else {
       score -= 8;
-      record?.adjust('age.young', -8, { field: 'yearsEstablished', value: deal.yearsEstablished });
+      record?.adjust('age.young', -8, { field: 'yearsEstablished', value: yearsEstablished });
       addScoreCap(scoreCaps, highFitScoreThreshold - 1, 'Business is younger than the 5-year minimum.', 'age.young');
     }
   } else if (isYes(deal.fiveYearsFlag)) {
@@ -1544,7 +1572,7 @@ function* parseCsvRowsSteps(csvText = '') {
       throw new Error(`CSV line ${rowLines[recordIndex + 1]} has more populated fields than the header. Check delimiters and export again.`);
     }
     records.push(headers.reduce((record, header, index) => {
-      record[header] = normalizeMultilineText(values[index] || '', 20000);
+      setSourceCell(record, header, values[index] || '');
       return record;
     }, Object.create(null)));
     yield;
@@ -1757,7 +1785,7 @@ function* extractWorksheetListingUrlsSteps(worksheetXml = '', relationshipsXml =
     if (dataIndex === undefined) continue;
     const rawRow = rowCells.reduce((record, cell) => {
       const headerName = headersByColumn.get(worksheetColumn(cell.ref));
-      if (headerName) record[headerName] = normalizeMultilineText(cell.value, 20000);
+      if (headerName) setSourceCell(record, headerName, cell.value);
       return record;
     }, Object.create(null));
     const name = normalizeComparableText(getField(rawRow, ['Name', 'Business Name', 'Company', 'Title', 'Listing Title']));
@@ -2120,7 +2148,7 @@ function extractDealOsWorksheetRows(worksheetXml = '', relationshipsXml = '', sh
       if (!header) return record;
       const formulaUrl = normalizeUrl(extractHyperlinkFormulaTarget(cell.formula));
       const relationshipUrl = relationshipHyperlinks.get(cell.ref) || '';
-      record[header] = normalizeMultilineText(relationshipUrl || formulaUrl || cell.value, 20000);
+      setSourceCell(record, header, relationshipUrl || formulaUrl || cell.value);
       return record;
     }, Object.create(null)))
     .filter((row) => Object.values(row).some((value) => normalizeText(value) !== ''));
@@ -2526,6 +2554,21 @@ function dealOsListingValue(rawRow = {}) {
     : '';
 }
 
+// The scorer reads an import back from storage, not from the file, so the cells whose text says
+// more than the stored field stay on the record as written: [stored field, cell, its header].
+const dealOsWrittenCells = [
+  ['description', 'descriptionAsWritten', 'Description'],
+  ['yearsEstablished', 'yearsEstablishedAsWritten', 'Years Established'],
+];
+
+function dealOsCellsAsWritten(rawRow, deal) {
+  const years = normalizeText(getField(rawRow, yearsHeaders), 200);
+  return {
+    ...(deal.scoringDescription !== deal.description ? { descriptionAsWritten: deal.scoringDescription } : {}),
+    ...(years !== String(deal.yearsEstablished ?? '') ? { yearsEstablishedAsWritten: years } : {}),
+  };
+}
+
 function canonicalDealOsRecord(rawRow = {}) {
   const stableId = dealOsStableId(rawRow);
   const suppliedListing = dealOsListingValue(rawRow);
@@ -2570,6 +2613,7 @@ function canonicalDealOsRecord(rawRow = {}) {
     dateAdded: deal.dateAdded,
     lastUpdated: deal.lastUpdated,
     freshnessEvidence: deal.freshnessEvidence,
+    ...dealOsCellsAsWritten(rawRow, deal),
   };
 }
 
@@ -2584,9 +2628,11 @@ function mergeCanonicalDealOsRecords(current, incoming) {
   const merged = { ...current };
 
   for (const [key, value] of Object.entries(incoming)) {
-    if (key === 'brokerContacts') continue;
+    if (key === 'brokerContacts' || key.endsWith('AsWritten')) continue;
     if ((merged[key] === '' || merged[key] === null || merged[key] === undefined) && value !== '' && value !== null && value !== undefined) {
       merged[key] = value;
+      const [, cell] = dealOsWrittenCells.find(([field]) => field === key) || [];
+      if (cell && incoming[cell]) merged[cell] = incoming[cell];
     }
   }
 
@@ -2632,6 +2678,8 @@ function dealOsRawRecord(record = {}) {
 
 function hydrateDealOsRecord(record = {}) {
   const raw = dealOsRawRecord(record);
+  const written = dealOsWrittenCells.filter(([, cell]) => record[cell]).map(([, cell, header]) => [header, record[cell]]);
+  if (written.length > 0) raw[cellsAsWritten] = Object.fromEntries(written);
   const deal = normalizeDealRecord(raw, {
     id: dealOsSourceId,
     name: dealOsSourceName,
@@ -3506,6 +3554,9 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
   for (const field of missingValueFields) {
     if (!dealFieldPresent(merged[field]) && dealFieldPresent(duplicate[field])) {
       merged[field] = duplicate[field];
+      // What the scorer reads follows the stored field it belongs to.
+      if (field === 'description') merged.scoringDescription = duplicate.scoringDescription;
+      if (field === 'yearsEstablished') merged.scoringYearsEstablished = duplicate.scoringYearsEstablished;
       fieldProvenance[field] = duplicate.fieldProvenance?.[field] || fieldProvenanceEntry(duplicate, `inherited:${decision.reason}`);
     } else if (materialFieldConflict(field, merged[field], duplicate[field])) {
       const conflict = {
@@ -10261,14 +10312,9 @@ async function sendCimRequestForScoredDeal({
 
   if (manualSend) {
     const currentScore = await storage.getCurrentDealHunterOpportunityScore?.(deal.opportunityId);
-    const reviewChanged = Boolean(currentScore?.changed_since_review)
-      || Boolean(currentScore?.reviewed_fingerprint && currentScore?.score_fingerprint
-        && currentScore.reviewed_fingerprint !== currentScore.score_fingerprint)
-      || Boolean(currentScore?.reviewed_semantic_digest && currentScore?.semantic_digest
-        && currentScore.reviewed_semantic_digest !== currentScore.semantic_digest);
     const pursued = normalizeText(currentScore?.operator_priority, 40).toLowerCase() === 'high'
       && Boolean(currentScore?.reviewed_at)
-      && !reviewChanged
+      && !scoreChangedSinceReview(currentScore)
       && !currentScore?.should_remove;
     if (!pursued) {
       return { ok: false, status: 409, code: 'preparation_stale', error: 'Current explicit Pursue authority is required before manual Stage 1 execution.' };

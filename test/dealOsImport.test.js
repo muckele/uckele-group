@@ -579,6 +579,38 @@ test('an accepted Deal OS import becomes an unavailable source after its freshne
   assert.equal(JSON.stringify([review.qualified, review.watchlist, review.removalCandidates]).includes('Stale HVAC'), false);
 });
 
+test('a Deal OS listing is scored from its cells as written, while its record stays on one line', async () => {
+  const strong = 'Recurring maintenance contracts and service agreements with commercial customers. '
+    + 'Field technicians, trained staff and a general manager in place.';
+  const quote = (value) => `"${value}"`;
+  const header = 'Listing ID,Business Name,View Listing URL,Date Added,Industry,State,SDE,Revenue,Asking Price,'
+    + 'Years Established,Broker Name,Broker Email,Description';
+  const row = (id, name, years, description) => [id, name, `https://broker.example/${id}`, freshTimestamp(-2), 'HVAC', 'CA',
+    '520000', '2100000', '1600000', years, 'Pat Broker', `${id}@broker.example`, description].map(quote).join(',');
+  const csv = [header,
+    row('DOS-LINES', 'Lines HVAC', '21', `${strong}\nNo environmental issues\nLawsuit pending with former partner`),
+    row('DOS-FOUNDED', 'Founded HVAC', 'Founded 01/15/1999', strong),
+    row('DOS-YOUNG', 'Young HVAC', '18 months', strong),
+  ].join('\n');
+  const storage = memoryStorage();
+  const result = await importDealOsExport({ fileBuffer: Buffer.from(csv), fileName: 'deal-os.csv',
+    exportedAt: freshTimestamp(-1), scope: 'saved-search', coverageLabel: 'As written', importedBy: 'owner@example.com', storage });
+  assert.equal(result.ok, true, result.error);
+
+  const { records } = await storage.getLatestDealHunterDealOsImport();
+  assert.equal(records[0].description, `${strong} No environmental issues Lawsuit pending with former partner`);
+  // Not right, but what has always been stored: a better number would be new source evidence.
+  assert.deepEqual(records.map((record) => record.yearsEstablished), [21, 1, 18_000_000]);
+
+  const review = await withHealthyRequiredSheet(csv.split('\n').slice(0, 1).concat(
+    row('SHEET-1', 'Sheet Plumbing', '21', strong)).join('\n'), () => reviewDailyDeals({ storage }));
+  const deals = [...review.qualified, ...review.watchlist, ...review.removalCandidates];
+  const score = (name) => deals.find((deal) => deal.name === name).score;
+  assert.ok(score('Lines HVAC') <= 72, 'the pending lawsuit on its own line is read');
+  assert.ok(score('Founded HVAC') >= 90, 'founded 1999 is not one year old');
+  assert.ok(score('Young HVAC') < 75, 'eighteen months is not eighteen years');
+});
+
 test('SQLite persists normalized Deal OS import provenance and records without the uploaded file', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-deal-os-import-'));
   const storage = createSqliteStorage({ storage: { sqlitePath: path.join(directory, 'deal-os.sqlite') } });

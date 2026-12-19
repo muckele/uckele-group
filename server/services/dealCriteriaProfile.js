@@ -87,7 +87,7 @@ function evaluateRevenue(deal, profile) {
 }
 
 function evaluateAge(deal, profile) {
-  const observed = businessAgeYears(finiteNumber(deal.yearsEstablished));
+  const observed = businessAgeYears(finiteNumber(deal.scoringYearsEstablished ?? deal.yearsEstablished));
   const limit = { min: profile.minimumYearsEstablished };
   if (observed !== null) {
     return { id: 'age', outcome: observed >= limit.min ? 'pass' : 'fail', observed, limit };

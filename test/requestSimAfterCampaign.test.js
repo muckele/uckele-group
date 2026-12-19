@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { getTriageOpportunityDetail, publicTriageRow,
   recordAcquisitionOwnerCommand, requestSimNotice } from '../server/services/dealHunterTriage.js';
+import { loadBrokerMaterialsAuthority } from '../server/services/dealHunterBrokerMaterials.js';
 import { orchestratePursuitEnrollment } from '../server/services/pursueCimEnrollment.js';
 import { publicCampaignSummary } from '../server/services/pursueCimCampaignSummary.js';
 import { stopPursueCimCampaign } from '../server/services/pursueCimRelease.js';
@@ -42,6 +43,24 @@ test('Request SIM while a campaign runs starts nothing and says so', async (t) =
   assert.equal(result.notice?.code, 'campaign_running');
   assert.deepEqual(result.opportunity.campaign, { state: 'initial-pending', reasonCode: 'awaiting-window' });
   assert.equal(campaignCount(db), 1);
+});
+
+test('Request SIM on a listing whose conclusions changed approves them, so its campaign can go on', async (t) => {
+  const { storage, db, opportunityId } = await campaignFixture(t);
+  const pursued = async () => (await loadBrokerMaterialsAuthority({ storage, opportunityId })).pursued;
+  assert.equal(await pursued(), true);
+  db.prepare(`UPDATE deal_hunter_opportunity_scores SET score_fingerprint = 'score-new-rules',
+    semantic_digest = 'conclusions-new-rules' WHERE opportunity_id = ?`).run(opportunityId);
+  assert.equal(await pursued(), false, 'the earlier approval is not carried forward');
+
+  const result = await ownerCommand(storage, opportunityId, 'pursue');
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.notice?.code, 'campaign_confirmed');
+  assert.equal(result.opportunity.changedSinceReview, false);
+  assert.equal(await pursued(), true);
+  assert.equal(campaignCount(db), 1);
+  const score = await storage.getDealHunterOpportunityScore(opportunityId);
+  assert.deepEqual([score.reviewed_semantic_digest, score.reviewed_by], ['conclusions-new-rules', 'fixture-owner']);
 });
 
 test('Request SIM after Stop starts nothing, says the campaign ended, and keeps the stopped state', async (t) => {

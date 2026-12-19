@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../utils/security.js';
 import { campaignFinished, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
+import { scoreChangedSinceReview } from './dealHunterReviewState.js';
 import { freshInboxAreaIds } from './dealHunterFreshInboxPolicy.js';
 import { DEAL_CRITERIA_PROFILE_VERSION } from './dealCriteriaProfile.js';
 import { recordCrmActivity } from './activity.js';
@@ -1317,6 +1318,17 @@ export async function recordAcquisitionOwnerCommand({
           ? 'This opportunity has already been passed. Restore it before recording another decision.'
           : 'Owner command conflicts with current or previously recorded authority.' };
   }
+  // A repeat Pursue starts no second campaign, but it is the owner's approval of the listing as it
+  // reads now: a campaign held because the listing's conclusions changed may go on.
+  let confirmed = false;
+  const held = action === 'pursue' && !automatic && !result.applied && !result.replay
+    ? await storage.getDealHunterOpportunityScore(opportunityId) : null;
+  if (scoreChangedSinceReview(held)) {
+    const approval = await setTriageOperatorDecision({ opportunityId, priority: 'high', markReviewed: true,
+      expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
+    if (!approval.ok) return approval;
+    confirmed = !held.should_remove;
+  }
   let enrollment = result.enrollment;
   let recipientOptions = [];
   if (action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state)) {
@@ -1346,7 +1358,7 @@ export async function recordAcquisitionOwnerCommand({
   const opportunity = score ? { ...publicTriageRow({ ...score,
     dismissed_at: disposition?.dismissed_at, dismissed_reason: disposition?.reason,
   }, { includeOperatorNote: true }), campaign } : null;
-  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign }) : null;
+  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed }) : null;
   return { ok: true, status: 200, action, replay: Boolean(result.replay), opportunity,
     ...(notice ? { notice } : {}),
     ...(action === 'pass' ? { disposition: publicPassDisposition(disposition),
@@ -1375,10 +1387,14 @@ async function latestCampaignSummary(storage, opportunityId) {
  * Why a Request SIM click started nothing. A finished campaign is never restarted by a Pursue
  * click (spec 7.2.4), and a repeat Pursue while one runs returns the existing campaign (9.4).
  */
-export function requestSimNotice({ result, campaign, priorCampaign }) {
+export function requestSimNotice({ result, campaign, priorCampaign, confirmed = false }) {
   if (campaignFinished(campaign)) {
     return { code: 'campaign_finished',
       message: 'This listing\'s email campaign has already ended, so Request SIM did not start another one. The listing shows what happens next.' };
+  }
+  if (campaign && confirmed) {
+    return { code: 'campaign_confirmed',
+      message: 'You approved this listing as it reads now, so its email campaign can go on.' };
   }
   // Only a campaign that was there before the click; one this click created is not "already".
   if (campaign && priorCampaign && !campaignFinished(priorCampaign) && !result.applied && !result.replay) {

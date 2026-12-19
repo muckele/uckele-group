@@ -44,7 +44,7 @@ test('each line of a listing is read on its own, as the source wrote it', () => 
     assert.equal(result.group, 'below-review', label);
     assert.ok(result.score <= 72, label);
   }
-  const keptLines = imported({ Description: `${strong}\nLawsuit pending` }).deal.description;
+  const keptLines = imported({ Description: `${strong}\nLawsuit pending` }).deal.scoringDescription;
   assert.match(keptLines, /\nLawsuit pending$/);
 });
 

@@ -1113,6 +1113,18 @@ describe('Acquisition Inbox queue', () => {
     expect(screen.getByRole('button', { name: 'Request SIM Fresh Plumbing' })).toBeVisible();
   });
 
+  test('a running campaign on hold because the listing changed offers Request SIM again', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ rows: [
+      queueRow({ reviewed: true, changedSinceReview: true, campaign: { state: 'active-follow-up', reasonCode: '' } }),
+      queueRow({ opportunityId: 'opp-2', name: 'Fresh Plumbing', reviewed: true, changedSinceReview: true,
+        campaign: { state: 'stopped', reasonCode: 'campaign_stopped' } }),
+    ], total: 2 }))));
+
+    renderInbox();
+    expect(await screen.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Request SIM Fresh Plumbing' })).toBeNull();
+  });
+
   test('an action response updates an inbox row\'s campaign without dropping its other fields', async () => {
     const row = queueRow({ industry: 'Fire protection' });
     let queueGets = 0;

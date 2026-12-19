@@ -70,8 +70,7 @@ test('Sheet CSV preserves complete multiline quoted cells, escaped quotes and fo
   const csv = 'Name,Description\r\n"Alpha, HVAC","Recurring\r\nmaintenance with ""priority"" support"\r\nBeta,Complete';
   const { deals } = parseSheetCsvDeals(csv);
   assert.deepEqual(deals.map(({ name, description }) => ({ name, description })), [
-    // Line breaks stay, so each line of a listing is read as its own statement.
-    { name: 'Alpha, HVAC', description: 'Recurring\nmaintenance with "priority" support' },
+    { name: 'Alpha, HVAC', description: 'Recurring maintenance with "priority" support' },
     { name: 'Beta', description: 'Complete' },
   ]);
 });

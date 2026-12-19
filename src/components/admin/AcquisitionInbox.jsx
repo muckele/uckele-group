@@ -6,6 +6,7 @@ import { earningsPresentation } from '../../utils/earningsPresentation.js';
 import BrokerRepliesBlock, { useBrokerReplies } from './BrokerReplies.jsx';
 import { AutoPursueModeBadge, CriteriaLine, NearMissConfirmDialog, NotAutomaticReason, isNearMiss } from './AcquisitionCriteria.jsx';
 import AutoPursueControl from './AutoPursueControl.jsx';
+import { campaignAwaitsApproval } from './campaignHold.js';
 import { campaignWorkflowLabel } from './campaignPresentation.js';
 
 const emptySummary = { needsReview: 0, highPriority: 0, watchlist: 0, lowConfidence: 0, currentOpportunities: 0 };
@@ -65,7 +66,12 @@ function isAbortError(error) {
   return error?.name === 'AbortError';
 }
 
-// A row whose listing has a campaign, running or finished, has nothing for Request SIM to start.
+// A row whose listing has a campaign, running or finished, has nothing for Request SIM to start,
+// unless that campaign waits for the owner to approve a changed listing.
+function offersRequestSim(row) {
+  return !row.campaign || campaignAwaitsApproval(row.campaign, row.changedSinceReview);
+}
+
 function ActionButtons({ context = '', disabled, name, onAction, showRequestSim = true }) {
   const accessibleName = (action) => `${action}${context ? ` ${context}` : ''} ${name}`;
   return (
@@ -152,7 +158,7 @@ function MorningBriefing({ actionsAllowed = false, digest, error = '', loading =
             <p className="mt-3 text-sm leading-6 text-ink/55">{row.changedSinceReview ? 'Changed since review' : row.reviewed ? 'Reviewed' : 'Needs review'} · CRM {formatLabel(row.workflow?.crmStatus)} · CIM {rowCimLabel(row)}{formatDate(row.observationFreshness) ? ` · Observed ${formatDate(row.observationFreshness)}` : ''}</p>
             <div className="mt-auto pt-4">
               <OpportunityLinks listingUrl={row.listingUrl} name={row.name} onOpen={(event) => onOpen?.(row, event)} />
-              {!readOnly ? <div className="mt-3 [&>div]:justify-start"><ActionButtons context="shortlist lead" disabled={pending || !actionsAllowed} name={row.name} onAction={(action, event) => onAction?.(row, action, event)} showRequestSim={!row.campaign} /><p className="mt-3 text-xs leading-5 text-ink/55">Opens current evidence for final review before recording the decision.</p></div> : null}
+              {!readOnly ? <div className="mt-3 [&>div]:justify-start"><ActionButtons context="shortlist lead" disabled={pending || !actionsAllowed} name={row.name} onAction={(action, event) => onAction?.(row, action, event)} showRequestSim={offersRequestSim(row)} /><p className="mt-3 text-xs leading-5 text-ink/55">Opens current evidence for final review before recording the decision.</p></div> : null}
             </div>
           </li>)}
         </ol>
@@ -206,7 +212,7 @@ function OpportunityRow({ actionsAllowed, onAction, onOpen, pending, readOnly, r
         {row.topStrength ? <p className="text-sm leading-5 text-moss">{row.topStrength}</p> : null}
         {row.topConcern ? <p className="mt-1 text-sm leading-5 text-amber-800">{row.topConcern}</p> : null}
         <div className="mt-2"><OpportunityLinks listingUrl={row.listingUrl} name={row.name} onOpen={onOpen} /></div>
-        {!readOnly && !row.dismissed ? <div className="mt-2"><ActionButtons disabled={pending || !actionsAllowed} name={row.name} onAction={onAction} showRequestSim={!row.campaign} /></div> : null}
+        {!readOnly && !row.dismissed ? <div className="mt-2"><ActionButtons disabled={pending || !actionsAllowed} name={row.name} onAction={onAction} showRequestSim={offersRequestSim(row)} /></div> : null}
       </div>
     </li>
   );
@@ -1344,7 +1350,7 @@ export default function AcquisitionInbox({ readOnly = false, initialView = 'inbo
         {preview ? <BrokerRepliesBlock readOnly={readOnly} replies={brokerReplies} /> : null}
         {item.rows.length === 0 ? (preview && brokerReplies.items.length > 0 ? null : <p className="p-4 text-sm text-ink/60">No opportunities in this area.</p>) : nearMissCollapsed
           ? <div className="p-4"><button aria-expanded="false" className={buttonClass} onClick={() => setShowNearMisses(true)} type="button">Show near misses ({item.total})</button></div> : preview
-          ? <ol aria-label="Action preview" className="divide-y divide-line/70">{item.rows.map((row) => <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-2" key={row.opportunityId}><div><button className="text-left text-sm font-semibold text-ink hover:text-moss" onClick={(event) => openDetail(row.opportunityId, event.currentTarget)} type="button">{row.name}</button><p className="text-xs text-ink/58">{row.freshness?.actionReason === 'broker_reply' ? 'Broker reply needs review' : row.freshness?.actionReason === 'materials_ready' ? 'Broker materials received' : row.freshness?.dueAction ? 'Due follow-up' : 'Owner priority'} · Fit {row.fitScore} · {formatLabel(row.operatorPriority)}</p></div><div className="flex flex-wrap items-center gap-2"><OpportunityLinks listingUrl={row.listingUrl} name={row.name} onOpen={(event) => openDetail(row.opportunityId, event.currentTarget)} />{!readOnly ? <ActionButtons disabled={Boolean(pendingId) || !actionsAllowed} name={row.name} onAction={(action, event) => handleRowAction(row, action, event)} showRequestSim={!row.campaign} /> : null}</div></li>)}</ol>
+          ? <ol aria-label="Action preview" className="divide-y divide-line/70">{item.rows.map((row) => <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-2" key={row.opportunityId}><div><button className="text-left text-sm font-semibold text-ink hover:text-moss" onClick={(event) => openDetail(row.opportunityId, event.currentTarget)} type="button">{row.name}</button><p className="text-xs text-ink/58">{row.freshness?.actionReason === 'broker_reply' ? 'Broker reply needs review' : row.freshness?.actionReason === 'materials_ready' ? 'Broker materials received' : row.freshness?.dueAction ? 'Due follow-up' : 'Owner priority'} · Fit {row.fitScore} · {formatLabel(row.operatorPriority)}</p></div><div className="flex flex-wrap items-center gap-2"><OpportunityLinks listingUrl={row.listingUrl} name={row.name} onOpen={(event) => openDetail(row.opportunityId, event.currentTarget)} />{!readOnly ? <ActionButtons disabled={Boolean(pendingId) || !actionsAllowed} name={row.name} onAction={(action, event) => handleRowAction(row, action, event)} showRequestSim={offersRequestSim(row)} /> : null}</div></li>)}</ol>
           : <ul aria-label={`${heading} opportunities`} className="divide-y divide-line/70">{item.rows.map((row) => <OpportunityRow actionsAllowed={actionsAllowed} key={row.opportunityId} onAction={(action, event) => handleRowAction(row, action, event)} onOpen={(event) => openDetail(row.opportunityId, event.currentTarget)} pending={Boolean(pendingId)} readOnly={readOnly} row={row} showNotAutomatic={item.id === 'your-review'} />)}</ul>}
         {item.id === 'near-miss' && area === 'inbox' && showNearMisses && item.rows.length > 0 ? <div className="border-t border-line/80 px-4 py-3"><button aria-expanded="true" className={buttonClass} onClick={() => setShowNearMisses(false)} type="button">Hide near misses</button></div> : null}
         {area !== 'inbox' ? <div className="flex items-center justify-between border-t border-line/80 px-4 py-3"><button className={buttonClass} disabled={cursorHistory.length === 0 || loading} onClick={() => { setAreaCursor(cursorHistory.at(-1) || ''); setCursorHistory((current) => current.slice(0, -1)); }} type="button">Previous page</button><span className="text-xs text-ink/58">{item.total} total</span><button className={buttonClass} disabled={!item.nextCursor || loading} onClick={() => { setCursorHistory((current) => [...current, areaCursor]); setAreaCursor(item.nextCursor); }} type="button">Next page</button></div> : null}

@@ -188,6 +188,7 @@ function machineScoreRow(deal, result) {
     askingPrice: deal.askingPrice,
     annualRevenue: deal.annualRevenue,
     yearsEstablished: deal.yearsEstablished,
+    scoringYearsEstablished: deal.scoringYearsEstablished,
     fiveYearsFlag: deal.fiveYearsFlag,
     fitScore: result.fitScore,
     gates: result.gates,
