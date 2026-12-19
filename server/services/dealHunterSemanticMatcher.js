@@ -85,6 +85,7 @@ export const dealSemanticSuppressionReasons = Object.freeze([
   'future-or-conditional',
   'historical-only',
   'longer-phrase-precedence',
+  'unexplained-share',
 ]);
 
 // Tokens keep internal hyphens and apostrophes ("no-price" stays one token and
@@ -345,6 +346,7 @@ export function matchDealNarrative(fullText, profile) {
     (phrase) => !matches.financialRisk.some((term) => phrase.includes(term.toLowerCase())),
   ));
   for (const term of redFlags.denied) suppressed.push({ family: 'financialRisk', term, reason: 'negated-risk' });
-  const unclearRedFlags = [...redFlags.unclear, ...suppressed.filter(({ reason }) => reason === unexplainedShare).map(({ term }) => term)];
+  const unexplained = suppressed.filter(({ reason }) => reason === unexplainedShare).map(({ term }) => term);
+  const unclearRedFlags = [...new Set([...redFlags.unclear, ...unexplained])];
   return { matches, suppressed, unclearRedFlags, matcherVersion: DEAL_SEMANTIC_MATCHER_VERSION };
 }

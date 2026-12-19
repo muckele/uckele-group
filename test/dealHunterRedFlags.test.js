@@ -622,6 +622,9 @@ test('a "no" beside a client share or a number that says the opposite is not a "
     'none. No customer is more than 20% of revenue', 'none, top client is no more than 25% of sales', 'none. Largest customer is never greater than 25%', 'none. Top client is lower than 25%', 'none\nRecurring revenue: 60% of sales']) {
     assert.deepEqual([risks(`Customer concentration: ${value}.`), unclear(`Customer concentration: ${value}.`)], [0, []], value);
   }
+  // A term in two keyword lists is named once.
+  assert.deepEqual(matchDealNarrative('Customer concentration: none. Residential work is 60% of revenue.',
+    { ...profile, financialRiskKeywords: ['customer concentration'] }).unclearRedFlags, ['customer concentration']);
   // The share says nothing about another risk's "none".
   assert.deepEqual(unclear('Pending litigation: none. Payroll is 35% of revenue.'), []);
   for (const value of ['no, 2 pending', 'none, 1 claim settled', 'no, one open lawsuit', 'none, two small liens']) {
