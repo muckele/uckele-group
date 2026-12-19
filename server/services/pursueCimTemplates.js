@@ -79,7 +79,9 @@ function fill(template, values, escape) {
 
 const strayPunctuation = /^[,;:.!?"“”‘’'()[\]*_|/\\–—-]+|[,;:.!?"“”‘’'()[\]*_|/\\–—-]+$/gu;
 const titleWord = /^(?:mr|mrs|ms|miss|mx|dr|prof|professor|rev)\.?$/i;
-const nameSuffix = /^(?:jr|sr|ii|iii|iv|esq|md|phd|cpa|mba|cbi)$/i;
+const nameSuffix = /^(?:jr|sr|ii|iii|iv|esq|md|phd|dds|dmd|dvm|rn|jd|cpa|cfp|cfa|mba|m?cbi)$/i;
+// A phone number, an email address, or a word that stands where a name is missing.
+const notAName = /[\d@]|^(?:n\/a|none|null|undefined|unknown|tbd|undisclosed|confidential|not|provided|disclosed|available|the|brokers?|agents?|listing|contact|sales|team|info|office)$/i;
 
 // "J.P." keeps its periods.
 const tidyName = (word) => (/^(?:\p{L}\.)+$/u.test(word) ? word : word.replace(strayPunctuation, ''));
@@ -87,12 +89,14 @@ const tidyName = (word) => (/^(?:\p{L}\.)+$/u.test(word) ? word : word.replace(s
 // The name after "Hi": the first word without stray punctuation ("SMITH, John" reads "SMITH").
 // A title alone is not a name, so it takes the surname ("Dr. Jane Lee" reads "Dr. Lee").
 function greetingName(brokerName) {
-  const [first = '', ...rest] = oneLine(brokerName).split(' ').filter(tidyName);
+  // "Dr. Jane Lee (Sunbelt)" is Dr. Lee; "(Jane) Lee" is Jane.
+  const [first = '', ...rest] = oneLine(brokerName).replace(/(\S) ?\([^)]*\)?/g, '$1 ').replace(/ [-–—|] /g, ', ').split(' ')
+    .filter((word) => tidyName(word) && !notAName.test(tidyName(word)));
   const title = first.replace(/[^\p{L}.]/gu, '');
-  if (!titleWord.test(title)) return tidyName(first);
-  // What follows a comma is a credential, not the surname.
+  if (!titleWord.test(title)) return rest.length === 0 && /^na$/i.test(tidyName(first)) ? '' : tidyName(first);
+  // What follows a comma (or a dash, above) is a credential or a company, not the surname.
   const surname = rest.join(' ').split(',')[0].split(' ').map(tidyName)
-    .filter((word) => word && !nameSuffix.test(word)).at(-1);
+    .filter((word) => word && !nameSuffix.test(word.replaceAll('.', ''))).at(-1);
   return surname ? `${title} ${surname}` : '';
 }
 

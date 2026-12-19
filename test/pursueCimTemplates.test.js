@@ -118,6 +118,19 @@ test('follow-up subject is Re: + initial subject', () => {
   assert.equal(alreadyPrefixed.subject, 'Re: CIM / NDA request for Old Name');
 });
 
+test('a greeting never uses a company, a credential, a phone number or a placeholder as the name', () => {
+  for (const [brokerName, greeting] of [
+    ['Dr. Jane Lee (Sunbelt)', 'Hi Dr. Lee,'], ['Dr. Jane Lee DDS', 'Hi Dr. Lee,'], ['Dr. Jane Lee, D.D.S.', 'Hi Dr. Lee,'],
+    ['(619) 555-1212 Pat Lee', 'Hi Pat,'], ['619-555-1212 Pat Lee', 'Hi Pat,'], ['Pat (Sunbelt)', 'Hi Pat,'], ['Dr. Jane Lee - Sunbelt', 'Hi Dr. Lee,'], ['(Pat Lee)', 'Hi Pat,'],
+    ['Pat Lee pat@example.invalid', 'Hi Pat,'], ['Broker: Pat Lee', 'Hi Pat,'], ['Na Kim', 'Hi Na,'],
+    ...['N/A', 'n/a', 'NA', 'None', 'Unknown', 'Broker', 'The Broker', 'Listing Agent', 'Sales Team', 'Not provided', 'TBD', 'Unknown Broker',
+      'pat@example.invalid', '619-555-1212', '(619) 555-1212', '1', 'Dr. (Sunbelt)'].map((name) => [name, 'Hi there,']),
+  ]) {
+    const { text } = renderPursueCimEmail({ kind: 'initial', deal: { name: 'Sample Plumbing Co.', brokerName } });
+    assert.equal(text.split('\n')[0], greeting, brokerName);
+  }
+});
+
 test('greeting falls back to Hi there, when brokerName is blank', () => {
   for (const brokerName of ['', '   ', undefined, null]) {
     const email = renderPursueCimEmail({ kind: 'initial', deal: { name: 'Acme', brokerName }, signature });
