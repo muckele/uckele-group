@@ -30,11 +30,13 @@ The limits live in one place, `server/services/acquisitionCriteria.js`, and the 
 | Annual revenue | $1M to $5M |
 | Years in business | 5 or more |
 
-A value outside a limit keeps the listing below high fit. A cell that cannot be read as one clear number goes to the owner, never to automatic Pursue: two amounts, two sources that disagree about a limit, or any word beside the number that is not on the short list in `server/services/listingLimitCells.js` ("over $1M", "50% stake", "projected", "60 days").
+A value outside a limit keeps the listing below high fit. A cell that cannot be read as one clear number goes to the owner, never to automatic Pursue: two amounts, a year more than three years back, or any word beside the number that is not on the short list in `server/services/listingLimitCells.js` ("over $1M", "50% stake", "projected", "60 days"). A Franchise cell that is neither a plain yes nor a plain no goes to the owner too.
 
-The import stores the first number in a cell, so "2024: $2.1M" is stored as 2024. Such a number is never judged. The one amount the cell states is used for scoring instead; without a single one, the limit counts as unknown and does not cap the score.
+When two sources give numbers on both sides of a limit, the listing is judged on the number inside it and the owner decides, whichever copy is kept. A limit that every source fails stays failed.
 
-An industry that only says healthcare services, professional services, pet or veterinary passes, but the owner decides. When two sources list the same business, the owner also decides if the copy that was dropped says franchise, names an excluded or different industry, or mentions a problem.
+The import stores the first number in a cell, so "2024: $2.1M" is stored as 2024. Such a number is never judged. The one amount the cell states is used for scoring instead; without a single one, the limit counts as unknown and does not cap the score. The same goes for a small number in a years cell that says more, such as "3 generations" or "Over 2 decades".
+
+An industry that only says healthcare services, professional services, pet or veterinary passes, but the owner decides. So does repair, maintenance, restoration, waste or environmental work without a fitting word beside it: "Garage Door Repair" is settled, "Automotive Repair" is not. The fitting words are listed in `server/services/acquisitionCriteria.js`. When two sources list the same business, the owner also decides if the copy that was dropped says franchise, names an excluded or different industry, or mentions a problem.
 
 A problem in the listing text (a lawsuit, a turnaround or distressed sale, falling revenue or profit) also keeps it below high fit when the listing plainly says it. Wording that may mean a problem goes to the owner.
 
