@@ -1669,6 +1669,59 @@ async function requestSimApprovesOnlyWhatWasSeen(t, createBackend) {
   await nothingGoesOut(world);
 }
 
+/** The first Request SIM, and one on a deal that still waits for its campaign, start only the score shown. */
+async function firstRequestSimStartsOnlyWhatWasSeen(t, createBackend) {
+  const world = await createWorld(t, createBackend, { start: START });
+  await ownerTurnsSendingOn(world);
+  const decisions = (deal) => world.count('deal_hunter_owner_decision_events', 'opportunity_id = ?', deal);
+  const stored = async (deal) => [await world.storage.getDealHunterOpportunityScore(deal),
+    await world.enrollmentFor(deal), await decisions(deal)];
+  const refused = async (deal, scoreFingerprint) => {
+    const before = await stored(deal);
+    const { ok, status, code, error } = await ownerPresses(world, deal, 'pursue', { scoreFingerprint });
+    assert.deepEqual({ ok, status, code, error }, { ok: false, status: 409, code: 'score_changed',
+      error: 'This deal was re-scored since you opened it. Reload and look again.' });
+    assert.deepEqual(await stored(deal), before);
+    assert.equal(await world.campaignFor(deal), undefined);
+  };
+  const review = { fitScore: 85, criteriaGroup: 'review' };
+  const first = await seedDeal(world, { ...review, opportunityId: 'opp-first', name: 'Acme HVAC' });
+  const waiting = await waitingDeal(world, { opportunityId: 'opp-waiting', brokerEmail: 'kim@otherfirm.test' });
+  for (const deal of [first, waiting]) {
+    await rescoredAs(world, deal, `newer-${deal}`);
+    for (const scoreFingerprint of [`fp-${deal}`, '', null, [`fp-newer-${deal}`]]) await refused(deal, scoreFingerprint);
+  }
+
+  // Nor does a click that a re-score overtakes on its way to the store.
+  const { storage } = world;
+  world.storage = new Proxy(storage, { get: (target, key) => (key !== 'recordOwnerDecision'
+    ? Reflect.get(target, key) : async (command) => {
+      await rescoredAs(world, first, 'overtaking');
+      return target.recordOwnerDecision(command);
+    }) });
+  const overtaken = await ownerPresses(world, first, 'pursue');
+  world.storage = storage;
+  assert.equal(overtaken.code, 'score_changed');
+  assert.equal(await decisions(first), 0);
+
+  // The score shown starts the campaign. The same click sent again gets its answer, re-scored or not.
+  const click = { idempotencyKey: randomUUID(), scoreFingerprint: 'fp-overtaking' };
+  assert.equal((await ownerPresses(world, first, 'pursue', click)).enrollment.state, 'campaign-created');
+  await rescoredAs(world, first, 'later');
+  const again = await ownerPresses(world, first, 'pursue', click);
+  assert.deepEqual([again.ok, again.replay, await decisions(first)], [true, true, 1]);
+
+  // A page from before this check sends no score, and Watch and Pass don't need one.
+  const older = await seedDeal(world, { ...review, opportunityId: 'opp-older', name: 'Harbor Electric' });
+  await rescoredAs(world, older, 'newer-older');
+  assert.equal((await ownerPresses(world, older, 'pursue', { scoreFingerprint: undefined })).enrollment.state,
+    'campaign-created');
+  for (const [action, sent] of [['watch', {}], ['pass', { reason: 'not-a-fit' }]]) {
+    const result = await ownerPresses(world, waiting, action, { ...sent, scoreFingerprint: 'fp-old' });
+    assert.equal(result.ok, true, JSON.stringify(result));
+  }
+}
+
 /** Each way a listing's facts change under a campaign. */
 const LISTING_CHANGES = [
   ['new source evidence', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_source_observations
@@ -1920,6 +1973,7 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     requestSimAgainRevivesNothing(scenario)]),
   ['automatic Pursue never approves a re-scored deal', automationApprovesNothing],
   ['Request SIM again approves only the score the owner saw', requestSimApprovesOnlyWhatWasSeen],
+  ['the first Request SIM starts only the score the owner saw', firstRequestSimStartsOnlyWhatWasSeen],
   ['Request SIM says emails will continue only when they will, and otherwise what still holds them',
     requestSimAnswersWhatIsTrue],
   ['Request SIM again on a re-scored deal is refused once its broker answered, and approves nothing',

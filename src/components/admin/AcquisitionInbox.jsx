@@ -692,7 +692,7 @@ export default function AcquisitionInbox({ readOnly = false, initialView = 'inbo
       }
       body.expectedDiscoveryRevision = shownFreshness.discoveryRevision;
       body.expectedMaterialRevision = shownFreshness.materialRevision;
-      // The score on screen: Request SIM on a held campaign approves that one and no later one.
+      // The score on screen: Request SIM approves that one and no later one.
       if (action === 'pursue') body.scoreFingerprint = (confirmed || shown)?.scoreFingerprint;
       const signature = JSON.stringify([opportunityId, body]);
       if (pendingOwnerCommandRef.current?.signature !== signature) {
@@ -703,7 +703,7 @@ export default function AcquisitionInbox({ readOnly = false, initialView = 'inbo
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       const result = await response.json();
-      if (response.status === 409 && result.code === 'stale_freshness_review') {
+      if (response.status === 409 && ['stale_freshness_review', 'score_changed'].includes(result.code)) {
         pendingOwnerCommandRef.current = null;
         if (view === 'inbox') {
           queueQueryRef.current.areaCursor = '';
@@ -714,7 +714,7 @@ export default function AcquisitionInbox({ readOnly = false, initialView = 'inbo
         const detailReloaded = selectionRef.current === opportunityId
           ? Boolean(await loadDetail(opportunityId, { preserveData: true })) : true;
         if (mutationGenerationRef.current === mutationGeneration) {
-          setMutationError(queueReloaded && detailReloaded
+          setMutationError(result.code === 'score_changed' ? result.error : queueReloaded && detailReloaded
             ? 'This opportunity changed during review. Current evidence and revisions have been reloaded; review them before trying again.'
             : 'This opportunity changed during review. Current evidence could not be fully reloaded. Retry the failed request before taking another action.');
         }

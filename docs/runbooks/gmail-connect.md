@@ -475,7 +475,8 @@ and contact your engineer. Don't go on to step 6.
     the same campaign goes on; it doesn't start over. The app then says whether its emails will
     continue, or what still holds them.
     - "This deal was re-scored since you opened it. Reload and look again." means nothing was
-      approved: the deal changed again while you had it open.
+      approved or started: the deal changed again while you had it open. The Inbox loads the new score
+      by itself; look at it and press again. The first **Request SIM** on a deal can say this too.
     - If the broker has written or you closed the deal since the last reply check, the app says so
       and approves nothing.
   - You can clear two other reasons, and the listing says how. If more than one applies, clear them

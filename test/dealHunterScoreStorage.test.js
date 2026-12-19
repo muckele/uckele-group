@@ -866,6 +866,41 @@ test('Supabase: exact deal-key lookup requires current Inbox and canonical autho
   ]);
 });
 
+test('Supabase compares the score a Request SIM was shown before it records the decision', async () => {
+  const command = { opportunityId: 'opp-score-1', action: 'pursue', idempotencyKey: 'click-1' };
+  const decide = async (sent, { recorded = null } = {}) => {
+    const calls = [];
+    const rows = { deal_hunter_owner_decision_events: recorded,
+      deal_hunter_opportunity_scores: { score_fingerprint: 'fingerprint-a' } };
+    const storage = supabaseModule.createSupabaseStorage({ storage: {} }, { client: {
+      from(table) {
+        calls.push(table);
+        const query = { select: () => query, eq: () => query,
+          maybeSingle: async () => ({ data: rows[table], error: null }) };
+        return query;
+      },
+      async rpc(name, { p_command: received }) {
+        calls.push(received);
+        return { data: { applied: !recorded, replay: Boolean(recorded), conflict: false,
+          decision: { id: 'decision-1' }, enrollment: null }, error: null };
+      },
+    } });
+    const { applied, replay, conflict, reason } = await storage.recordOwnerDecision({ ...command, ...sent });
+    return { calls, answer: [applied, replay, conflict, reason] };
+  };
+  const reads = ['deal_hunter_owner_decision_events', 'deal_hunter_opportunity_scores'];
+  for (const expectedScoreFingerprint of ['fingerprint-old', '', null]) {
+    assert.deepEqual(await decide({ expectedScoreFingerprint }),
+      { calls: reads, answer: [false, false, true, 'score-changed'] });
+  }
+  assert.deepEqual(await decide({ expectedScoreFingerprint: 'fingerprint-a' }),
+    { calls: [...reads, command], answer: [true, false, false, undefined] });
+  // A click already recorded is answered with its replay, re-scored since or not.
+  assert.deepEqual(await decide({ expectedScoreFingerprint: 'fingerprint-old' }, { recorded: { id: 'decision-1' } }),
+    { calls: [...reads, command], answer: [false, true, false, undefined] });
+  assert.deepEqual(await decide({}), { calls: [command], answer: [true, false, false, undefined] });
+});
+
 test('Supabase queue uses the bounded RPC and preserves its database summary', async () => {
   const calls = [];
   const storage = supabaseModule.createSupabaseStorage(

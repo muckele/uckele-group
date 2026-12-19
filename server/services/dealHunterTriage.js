@@ -1319,6 +1319,9 @@ export async function recordAcquisitionOwnerCommand({
       expectedMaterialRevision, actor: actor.trim(), policyVersion: decisionPolicyVersion,
       ...(recipientContactRef !== undefined
         ? { selectedContactReferenceDigest: sha256(recipientContactRef) } : {}),
+      // The score the owner was shown; a page from before this check sends none.
+      ...(action === 'pursue' && !automatic && scoreFingerprint !== undefined
+        ? { expectedScoreFingerprint: scoreFingerprint } : {}),
       now: new Date().toISOString(),
       ...(action === 'pass' ? { reason: normalizedReason, note: note?.trim() || '',
         submissionId: submissionId || '' } : {}),
@@ -1342,6 +1345,7 @@ export async function recordAcquisitionOwnerCommand({
     return { ok: false, status: 409, code: result.reason,
       error: 'Automatic Pursue was refused by the current owner decision or daily cap authority.' };
   }
+  if (result.conflict && result.reason === 'score-changed') return scoreChanged();
   if (result.conflict) {
     const stale = result.reason === 'stale_revision';
     return { ok: false, status: 409, code: stale ? 'stale_freshness_review' : 'owner_command_conflict',

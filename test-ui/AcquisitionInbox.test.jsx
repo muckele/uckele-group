@@ -1099,36 +1099,46 @@ describe('Acquisition Inbox queue', () => {
     expect(writes.some(({ url }) => /send|cim|backfill|refresh|import/.test(url))).toBe(false);
   });
 
-  test('Request SIM sends the score the owner was shown, and says when the deal was re-scored since', async () => {
+  test('Request SIM sends the score the owner was shown; on a re-scored deal it says so and shows the new score', async () => {
     const held = { state: 'active-follow-up', reasonCode: '', hold: ['review-out-of-date'] };
+    const refusal = 'This deal was re-scored since you opened it. Reload and look again.';
     const writes = [];
+    // Every press finds the deal re-scored once more.
+    const stored = () => queueRow({ campaign: held, scoreFingerprint: `fingerprint-${writes.length}` });
     vi.stubGlobal('fetch', vi.fn(async (input, options = {}) => {
       const url = String(input);
       if (url.endsWith('/action')) {
         writes.push(JSON.parse(options.body));
-        return jsonResponse({ success: false, code: 'score_changed',
-          error: 'This deal was re-scored since you opened it. Reload and look again.' }, { ok: false, status: 409 });
+        return jsonResponse({ success: false, code: 'score_changed', error: refusal }, { ok: false, status: 409 });
       }
-      if (url.endsWith('/triage/opp-1')) {
-        return jsonResponse({ success: true, ...detailResponse(queueRow({ campaign: held, scoreFingerprint: 'fingerprint-drawer' })) });
-      }
-      return jsonResponse(queueResponse({ rows: [queueRow({ campaign: held, scoreFingerprint: 'fingerprint-row' })], total: 1 }));
+      if (url.endsWith('/triage/opp-1')) return jsonResponse({ success: true, ...detailResponse(stored()) });
+      return jsonResponse(queueResponse({ rows: [stored()], total: 1 }));
     }));
 
     renderInbox();
-    const press = (scope) => fireEvent.click(scope.getByRole('button', { name: 'Request SIM Evergreen Fire Protection' }));
+    const press = async (scope, total) => {
+      const button = scope.getByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(writes).toHaveLength(total));
+      expect(await scope.findByText(refusal)).toBeVisible();
+    };
     await screen.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
-    press(screen);
-    expect(await screen.findByText('This deal was re-scored since you opened it. Reload and look again.')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Watch Evergreen Fire Protection' }));
-    await waitFor(() => expect(writes).toHaveLength(2));
+    await press(screen, 1);
+    await press(screen, 2);
     fireEvent.click(screen.getByRole('button', { name: /Open Evergreen Fire Protection/ }));
     const drawer = within(await screen.findByRole('dialog', { name: 'Evergreen Fire Protection' }));
     await drawer.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
-    press(drawer);
-    expect(await drawer.findByText('This deal was re-scored since you opened it. Reload and look again.')).toBeVisible();
-    expect(writes.map(({ action, scoreFingerprint }) => [action, scoreFingerprint]))
-      .toEqual([['pursue', 'fingerprint-row'], ['watch', undefined], ['pursue', 'fingerprint-drawer']]);
+    await press(drawer, 3);
+    await press(drawer, 4);
+    expect(writes.map(({ scoreFingerprint }) => scoreFingerprint))
+      .toEqual(['fingerprint-0', 'fingerprint-1', 'fingerprint-2', 'fingerprint-3']);
+    expect(new Set(writes.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(4);
+
+    await waitFor(() => expect(drawer.getByRole('button', { name: 'Watch Evergreen Fire Protection' })).toBeEnabled());
+    fireEvent.click(drawer.getByRole('button', { name: 'Watch Evergreen Fire Protection' }));
+    await waitFor(() => expect(writes).toHaveLength(5));
+    expect(writes[4].scoreFingerprint).toBeUndefined();
   });
 
   test('a row whose listing has a campaign shows it and offers no Request SIM', async () => {
