@@ -62,6 +62,9 @@ const cadenceV3MigrationPath = path.join(root,
 // pursue_cim_read_followup_authority_v1, so the P1C upgrade database replays it last.
 const gmailSendRunnersMigrationPath = path.join(root,
   'supabase/migrations/20261103120000_gmail_send_runners.sql');
+// The due-list paging migration adds the v2 list functions on top of the send runner ones.
+const dueListPagingMigrationPath = path.join(root,
+  'supabase/migrations/20261216130000_pursue_cim_due_list_paging.sql');
 // Migrations between the FL04C capacity and cadence v3 files. The best-first deal list one
 // adds pursue_cim_record_auto_pursue_decision_v1, so the P1C upgrade database replays them
 // in order to match the fresh schema's function inventory.
@@ -1141,6 +1144,7 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
   }
   psql(container, 'pursue_cim_upgrade', fs.readFileSync(cadenceV3MigrationPath, 'utf8'));
   psql(container, 'pursue_cim_upgrade', fs.readFileSync(gmailSendRunnersMigrationPath, 'utf8'));
+  psql(container, 'pursue_cim_upgrade', fs.readFileSync(dueListPagingMigrationPath, 'utf8'));
 
   const now = '2026-09-25T19:00:00.000Z';
   const parityRecipient = { email: 'broker2@example.test',
@@ -1699,6 +1703,8 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
           'pursue_cim_withdraw_capability_activation_v1',
           'pursue_cim_claim_due_touch_v1',
           'pursue_cim_list_due_initial_touches_v1',
+          'pursue_cim_list_due_initial_touches_v2',
+          'pursue_cim_list_due_followup_touches_v2',
           'pursue_cim_resolve_inbound_v1',
           'pursue_cim_append_ambiguous_reply_review_v1',
           'pursue_cim_read_projection_v1',
@@ -1728,6 +1734,12 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
           return { data: JSON.parse(psql(container, database, `set role service_role;
             select public.pursue_cim_list_due_initial_touches_v1(
               '${payload.p_now}'::timestamptz, ${payload.p_limit});`)), error: null };
+        }
+        if (name === 'pursue_cim_list_due_initial_touches_v2' || name === 'pursue_cim_list_due_followup_touches_v2') {
+          return { data: JSON.parse(psql(container, database, `set role service_role;
+            select public.${name}(
+              '${payload.p_now}'::timestamptz, ${payload.p_limit},
+              '${payload.p_after_due_at}'::timestamptz, '${payload.p_after_touch_id.replaceAll("'", "''")}');`)), error: null };
         }
         if (name === 'pursue_cim_read_operations_snapshot_v1') {
           return { data: JSON.parse(psql(container, database, `set role service_role;
@@ -2509,6 +2521,14 @@ test('P1C enrollment RPC matches SQLite legal, stale, and illegal transition out
       now: '2026-09-25T12:00:00-07:00', limit: 10 });
     assert.deepEqual(offsetDueInitial.map((row) => row.touch_id),
       [reference.expectedCampaigns[0].touchId], database);
+    // The next page starts after the last row listed.
+    assert.deepEqual(await supabase.listDueCimInitialTouches({ now, limit: 10,
+      after: { dueAt: dueInitial[0].due_at, touchId: dueInitial[0].touch_id } }), [], database);
+    assert.deepEqual((await supabase.listDueCimInitialTouches({ now, limit: 10,
+      after: { dueAt: '2026-09-01T00:00:00.000Z', touchId: '0' } })).map((row) => row.touch_id),
+    [reference.expectedCampaigns[0].touchId], database);
+    assert.deepEqual(await supabase.listDueCimFollowUpTouches({ now, limit: 10,
+      after: { dueAt: '2026-09-01T00:00:00.000Z', touchId: '0' } }), [], database);
     const staleCrmPreparation = psql(container, database, `begin;
       select public.pursue_cim_claim_due_touch_v1(
         '${JSON.stringify(reference.materializedClaimCommand)}'::jsonb);

@@ -111,9 +111,10 @@ function literal(value) {
 /** PostgREST column expressions: `col`, `alias:col->>key`, `alias:col->key`. */
 function columnExpression(token) {
   const [alias, expression] = token.includes(':') ? token.split(':') : [null, token];
-  const json = /^([a-z_][a-z0-9_]*)(->>?)([a-zA-Z0-9_]+)$/.exec(expression.trim());
+  const json = /^([a-z_][a-z0-9_]*)((?:->[a-zA-Z0-9_]+)*)(->>?)([a-zA-Z0-9_]+)$/.exec(expression.trim());
   if (json) {
-    return [alias || json[3], `t.${identifier(json[1])}${json[2]}${dollar(json[3])}`];
+    const path = json[2].split('->').filter(Boolean).map((key) => `->${dollar(key)}`).join('');
+    return [alias || json[4], `t.${identifier(json[1])}${path}${json[3]}${dollar(json[4])}`];
   }
   return [alias || expression.trim(), `t.${identifier(expression.trim())}`];
 }
@@ -146,7 +147,7 @@ function condition(column, operator, value) {
   const negate = operator.startsWith('not.');
   const op = negate ? operator.slice(4) : operator;
   let sql;
-  const target = column.includes('.') ? column.split('.').map(identifier).join('.') : `t.${identifier(column)}`;
+  const target = column.includes('.') ? column.split('.').map(identifier).join('.') : columnExpression(column)[1];
   switch (op) {
     case 'eq': sql = `${target} = ${literal(value)}`; break;
     case 'neq': sql = `${target} <> ${literal(value)}`; break;
@@ -156,6 +157,8 @@ function condition(column, operator, value) {
     case 'lte': sql = `${target} <= ${literal(value)}`; break;
     case 'like': sql = `${target}::text like ${literal(String(value).replace(/\*/g, '%'))}`; break;
     case 'ilike': sql = `${target}::text ilike ${literal(String(value).replace(/^"|"$/g, '').replace(/\*/g, '%'))}`; break;
+    // PostgREST's cs: the literal takes the column's type, so a jsonb column needs JSON text.
+    case 'cs': sql = `${target} @> ${literal(value)}`; break;
     case 'is': {
       const normalized = value === null ? 'null' : String(value).toLowerCase();
       if (!['null', 'true', 'false'].includes(normalized)) throw new Error(`unsupported is ${value}`);
@@ -380,6 +383,13 @@ export function createServiceRoleClient(session, { now = () => new Date().toISOS
       lte(column, value) { where.push(condition(column, 'lte', value)); return builder; },
       like(column, value) { where.push(condition(column, 'like', value)); return builder; },
       ilike(column, value) { where.push(condition(column, 'ilike', value)); return builder; },
+      // As postgrest-js encodes it: text as is, an array as {a,b}, anything else as JSON.
+      contains(column, value) {
+        const encoded = typeof value === 'string' ? value
+          : Array.isArray(value) ? `{${value.join(',')}}` : JSON.stringify(value);
+        where.push(condition(column, 'cs', encoded));
+        return builder;
+      },
       in(column, values) { where.push(condition(column, 'in', values)); return builder; },
       is(column, value) { where.push(condition(column, 'is', value)); return builder; },
       not(column, operator, value) { where.push(condition(column, `not.${operator}`, value)); return builder; },

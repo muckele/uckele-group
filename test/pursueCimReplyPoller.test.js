@@ -32,7 +32,7 @@ const SCOPES = ['https://www.googleapis.com/auth/gmail.send',
 const COLLEAGUE = 'assistant@brokerage.test';
 
 async function sentWorld(t, { connect = true } = {}) {
-  const fixture = await createSenderFixture(t, { start: MONDAY_0805, gmailConnected: connect,
+  const fixture = await createSenderFixture(t, { start: MONDAY_0805,
     campaigns: [{ suffix: 'a', dueAt: MONDAY_0800, dueLocal: '2030-10-28T08:00:00' }] });
   const sent = await fixture.run();
   assert.equal(sent.sentInitial, 1, JSON.stringify(sent));
@@ -40,6 +40,8 @@ async function sentWorld(t, { connect = true } = {}) {
     await fixture.storage.saveGmailConnection({ emailAddress: SENDER,
       refreshTokenCiphertext: CIPHERTEXT, grantedScopes: SCOPES, historyCheckpoint: '0',
       connectedBy: 'owner', now: MONDAY_0805 });
+  } else {
+    await fixture.storage.revokeGmailConnection({ revokedBy: 'owner', now: MONDAY_0805 });
   }
   const ids = fixture.campaigns.a;
   fixture.clock.set(MONDAY_1000);
@@ -98,8 +100,8 @@ test('reply stops the campaign and cancels scheduled follow-ups', async (t) => {
   const reply = world.inject({ from: `Assistant <${COLLEAGUE}>` });
   const summary = await world.poll();
   assert.deepEqual(summary, { processed: 2, responded: 1, ownerReplied: 0, bounced: 0,
-    autoReplies: 0, stopped: 0, pending: 0, failed: 0, checkpointExpired: false,
-    checkpointAdvanced: true });
+    autoReplies: 0, stopped: 0, stoppedElsewhere: 0, pending: 0, failed: 0, brokersUnchecked: 0,
+    checkpointExpired: false, checkpointAdvanced: true });
   assert.equal(world.conversation().state, 'responded');
   const campaign = world.campaign();
   assert.equal(campaign.state, 'responded');
@@ -140,7 +142,7 @@ test('owner reply stops with owner_replied', async (t) => {
 test('auto-reply is logged and follow-ups continue', async (t) => {
   const world = await sentWorld(t);
   const before = world.terminalEvents();
-  const autoReply = world.inject({ autoSubmitted: 'auto-replied' },
+  const autoReply = world.inject({ subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-replied' },
     'I am out of the office. Please stop by next week.');
   const summary = await world.poll();
   assert.equal(summary.autoReplies, 1, JSON.stringify(summary));
@@ -210,7 +212,7 @@ test('a reply that only quotes our "stop" footer does not suppress', async (t) =
 
 test('expired checkpoint falls back to per-thread reads and processes no message twice', async (t) => {
   const world = await sentWorld(t);
-  world.inject({ xAutoreply: 'yes' }, 'Out of office.');
+  world.inject({ subject: 'Out of office', xAutoreply: 'yes' }, 'Back Monday.');
   const first = await world.poll();
   assert.equal(first.processed, 2, JSON.stringify(first));
   assert.equal(first.autoReplies, 1);
@@ -412,7 +414,8 @@ test('a reply held while provider-ambiguous is applied once the conversation reo
   world.clock.advance(60 * MINUTE);
   world.inject({}, 'Yes, still available. NDA attached.');
   const held = await world.poll();
-  assert.equal(held.processed, 2, JSON.stringify(held)); // our initial email and the reply
+  // The reply only: the sender's own check already recorded our initial email.
+  assert.equal(held.processed, 1, JSON.stringify(held));
   assert.equal(held.responded, 0, 'an unapplied reply is not counted as responded');
   assert.equal(held.pending, 1);
   assert.equal(world.replyRows().find((row) => row.classification === 'reply').applied, 0);
@@ -461,13 +464,18 @@ test('the sender sends nothing to a conversation whose held reply cannot be appl
   const next = world.touches(world.ids.campaignId).find((touch) => touch.state === 'scheduled');
   world.clock.set(new Date(Date.parse(next.due_at) + 5 * MINUTE).toISOString());
   const attempts = world.mailProvider.attempts.length;
-  const sender = await world.run({ storage: crashingOnce(world.storage, 'appendCimTerminalEvent') });
+  const storage = new Proxy(world.storage, { get(target, name) {
+    if (name === 'appendCimTerminalEvent') return async () => { throw new Error('synthetic write failure'); };
+    const value = target[name];
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const sender = await world.run({ storage });
   assert.equal(sender.skipped.gmail_reply_pending, 1, JSON.stringify(sender));
   assert.equal(world.mailProvider.attempts.length, attempts);
   assert.equal(world.row('deal_hunter_cim_campaign_touches', next.id).state, 'scheduled');
 });
 
-test('the sender holds every conversation with a pending reply, beyond the 200-row page', async (t) => {
+test('the sender holds every conversation with a pending reply, beyond the 200-row pages it applies', async (t) => {
   const fixture = await createSenderFixture(t, { start: MONDAY_0805,
     campaigns: ['a', 'b'].map((suffix) => ({ suffix, dueAt: MONDAY_0800,
       dueLocal: '2030-10-28T08:00:00' })) });
@@ -475,14 +483,15 @@ test('the sender holds every conversation with a pending reply, beyond the 200-r
   assert.equal(initials.sentInitial, 2, JSON.stringify(initials));
   const threadOf = (suffix) => fixture.row('deal_hunter_broker_conversations',
     fixture.campaigns[suffix].conversationId).gmail_thread_id;
-  // 201 earlier pending replies on b fill the re-apply page; a's pending reply comes after them.
+  // 401 earlier pending replies on b fill both re-apply pages of a run (its own, and the one of
+  // the reply poll it runs before sending); a's pending reply comes after them.
   const base = Date.parse(MONDAY_1000);
   const pending = (suffix, index) => fixture.storage.recordGmailReplyMessage({
     gmailMessageId: `pending-${suffix}-${index}`, gmailThreadId: threadOf(suffix),
     conversationId: fixture.campaigns[suffix].conversationId, classification: 'reply',
     fromFingerprint: null, messageAt: null, applied: false,
     now: new Date(base + index * 1000).toISOString() });
-  for (let index = 0; index < 201; index += 1) await pending('b', index);
+  for (let index = 0; index < 401; index += 1) await pending('b', index);
   await pending('a', 500);
   assert.equal((await fixture.storage.listPendingGmailReplyMessages({ limit: 200 }))
     .some((row) => row.conversationId === fixture.campaigns.a.conversationId), false);
@@ -502,7 +511,10 @@ test('our follow-up sent while the history is read is ours, not an owner reply',
   const world = await sentWorld(t);
   const fake = world.mailProvider;
   // The sender's slot fires between the poller's open-conversation read and its history read.
-  const racing = { async listThreadChanges(input) {
+  let sentMeanwhile = false;
+  const racing = { ...fake, async listThreadChanges(input) {
+    assert.equal(sentMeanwhile, false);
+    sentMeanwhile = true;
     world.clock.set(WEDNESDAY_0805);
     const sent = await world.run();
     assert.equal(sent.sentFollowUps, 1, JSON.stringify(sent));
@@ -510,7 +522,7 @@ test('our follow-up sent while the history is read is ours, not an owner reply',
   } };
   const summary = await world.poll({ mailProvider: racing });
   assert.equal(summary.ownerReplied, 0, JSON.stringify(summary));
-  assert.equal(summary.processed, 2);
+  assert.equal(summary.processed, 1); // the follow-up; the sender's own check recorded the initial
   assert.equal(world.campaign().state, 'active-follow-up');
   assert.deepEqual(world.replyRows().map((row) => row.classification), ['ours', 'ours']);
   assert.ok(world.replyRows().some((row) => row.gmail_message_id === fake.sent[1].messageId));
@@ -537,7 +549,7 @@ test('no message body is persisted', async (t) => {
   const world = await sentWorld(t);
   const marker = 'BODY-MARKER-7f3a9c';
   world.inject({ from: `Assistant <${COLLEAGUE}>` }, `Here is the teaser. ${marker} Call me anytime.`);
-  world.inject({ autoSubmitted: 'auto-replied' }, `Out of office ${marker}-auto`);
+  world.inject({ subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-replied' }, `Out of office ${marker}-auto`);
   const summary = await world.poll();
   assert.equal(summary.processed, 3, JSON.stringify(summary));
   const tables = world.database.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
@@ -673,13 +685,14 @@ test('Gmail rewrote our Message-ID: the real one is stored, followed up to, reco
   assert.deepEqual(followUp.references, [initial.rfcMessageId]);
   assert.equal(world.messageIdOf(followUp.transmissionId), followUp.rfcMessageId);
 
-  // The reply poller reads both sent copies as ours, not as owner replies.
+  // The reply poller reads both sent copies as ours, not as owner replies. (The sender's own
+  // check before the follow-up already recorded the initial.)
   await world.storage.saveGmailConnection({ emailAddress: SENDER, refreshTokenCiphertext: CIPHERTEXT,
     grantedScopes: SCOPES, historyCheckpoint: '0', connectedBy: 'owner',
     now: world.clock.peek().toISOString() });
   const poll = await runPursueCimReplyPoll({ storage: world.storage, mailProvider: world.mailProvider,
     now: world.clock });
-  assert.deepEqual([poll.processed, poll.ownerReplied, poll.responded], [2, 0, 0], JSON.stringify(poll));
+  assert.deepEqual([poll.processed, poll.ownerReplied, poll.responded], [1, 0, 0], JSON.stringify(poll));
   assert.deepEqual(world.database.prepare(`SELECT classification FROM deal_hunter_gmail_reply_messages`)
     .all().map(({ classification }) => classification), ['ours', 'ours']);
   assert.equal(world.row('deal_hunter_cim_campaigns', world.campaigns.a.campaignId).state, 'active-follow-up');

@@ -111,6 +111,11 @@ function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+// Why a run stopped early, in plain words where the reason is one the owner should understand.
+const STOPPED_FOR = {
+  broker_mail_check_failed: "Couldn't check your inbox, so nothing was sent.",
+};
+
 function runLine(run, kind) {
   if (!run) return 'No run recorded yet.';
   const counts = run.counts || {};
@@ -118,9 +123,17 @@ function runLine(run, kind) {
     ? [plural(counts.sentInitial || 0, 'initial email', 'initial emails'),
       plural(counts.sentFollowUps || 0, 'follow-up', 'follow-ups'), `${counts.expired || 0} expired`]
     : [plural(counts.processed || 0, 'message checked', 'messages checked'), `${counts.responded || 0} replies`,
-      `${counts.stopped || 0} stopped`];
+      `${counts.stopped || 0} stopped`, `${counts.stoppedElsewhere || 0} stopped on other listings`];
+  if (kind === 'poller' && counts.autoReplies > 0) {
+    parts.push(`${plural(counts.autoReplies, 'automatic reply', 'automatic replies')} (emails continue)`);
+  }
   const notes = [];
-  if (run.stoppedFor) notes.push(`stopped early: ${run.stoppedFor}`);
+  if (counts.brokersUnchecked > 0) {
+    const brokers = plural(counts.brokersUnchecked, 'broker', 'brokers');
+    notes.push(kind === 'sender' ? `Couldn't check your inbox for ${brokers}, so they weren't emailed.`
+      : `Couldn't check your inbox for ${brokers}.`);
+  }
+  if (run.stoppedFor) notes.push(STOPPED_FOR[run.stoppedFor] || `stopped early: ${run.stoppedFor}`);
   if (run.error) notes.push(`error: ${run.error}`);
   return `${run.status} · ${formatDate(run.updatedAt)} · ${parts.join(' · ')}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
 }
@@ -134,7 +147,7 @@ function confirmation(action, data) {
     case 'contact_rule':
       return action.enabled
         ? { title: 'Turn on the contact rule?', confirmLabel: 'Turn on contact rule',
-          body: "The app may email a listing's broker once about that listing without asking you about each broker first. Generic mailboxes, suppressed addresses and brokers already contacted about the listing are skipped." }
+          body: "The app may email the brokers of listings you pursue, a first email and follow-ups, without asking you about each broker first. Each broker gets at most one email a day, across all their listings. Any reply stops all emails to that broker for good (an out-of-office doesn't count). Generic mailboxes, suppressed addresses and brokers already contacted about the listing are skipped." }
         : { title: 'Turn off the contact rule?', confirmLabel: 'Turn off contact rule',
           body: 'Brokers need your approval one at a time again. Campaigns started under the rule pause until you turn it back on.' };
     case 'live_sending':

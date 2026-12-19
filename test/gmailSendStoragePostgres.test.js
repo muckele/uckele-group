@@ -130,6 +130,23 @@ function seedConversation(container, database, suffix, { conversationState = 'op
   `);
 }
 
+test('the due-list paging migration ends the fresh schema and only adds cursor lists', () => {
+  const migration = fs.readFileSync(path.join(root,
+    'supabase/migrations/20261216130000_pursue_cim_due_list_paging.sql'), 'utf8').trim();
+  const schema = fs.readFileSync(path.join(root, 'supabase/schema.sql'), 'utf8');
+  const start = schema.indexOf(migration);
+  assert.ok(start >= 0, 'the fresh schema must contain the exact due-list paging block');
+  assert.equal(schema.slice(start + migration.length).trim(), '', 'the block is the end of the schema');
+  assert.deepEqual(migrationFunctionNames(migration),
+    ['pursue_cim_list_due_followup_touches_v2', 'pursue_cim_list_due_initial_touches_v2']);
+  for (const name of migrationFunctionNames(migration)) {
+    assert.match(migration, new RegExp(`function public\\.${name}\\([\\s\\S]*?security definer\\s+set search_path = ''`));
+    assert.match(migration, new RegExp(`revoke all on function public\\.${name}\\(timestamptz, integer, timestamptz, text\\)\\s+from public, anon, authenticated;`));
+    assert.match(migration, new RegExp(`grant execute on function public\\.${name}\\(timestamptz, integer, timestamptz, text\\)\\s+to service_role;`));
+  }
+  assert.doesNotMatch(migration, /create\s+(?:table|policy)|alter\s+table|to (anon|authenticated)\b/i);
+});
+
 test('the Gmail send runner migration is mirrored exactly at the end of the fresh schema', () => {
   const migration = fs.readFileSync(migrationPath, 'utf8').trim();
   const schema = fs.readFileSync(path.join(root, 'supabase/schema.sql'), 'utf8');

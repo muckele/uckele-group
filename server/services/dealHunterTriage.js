@@ -43,7 +43,14 @@ import {
   resolveBrokerMaterialsRecipientContactRef,
 } from './dealHunterBrokerMaterials.js';
 import { financialFactFields, parseFinancialFact } from '../../shared/opportunityFinancialFacts.js';
+import {
+  BROKER_ADDRESS_UNSEARCHABLE,
+  BROKER_ADDRESS_UNSEARCHABLE_MESSAGE,
+  BROKER_ALREADY_REPLIED,
+  BROKER_ALREADY_REPLIED_MESSAGE,
+} from './pursueBrokerContact.js';
 import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
+import { STAGE_LABELS } from './pursuitTracker.js';
 
 export const triageViews = Object.freeze([
   'needs-review',
@@ -1331,11 +1338,13 @@ export async function recordAcquisitionOwnerCommand({
   }
   let enrollment = result.enrollment;
   let recipientOptions = [];
+  let closed = null;
   if (action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state)) {
     const orchestration = await orchestratePursuitEnrollment({ storage, opportunityId,
       enrollment, decision: result.decision, recipientContactRef, actor: actor.trim() });
     enrollment = orchestration.enrollment;
     recipientOptions = orchestration.recipientOptions;
+    closed = orchestration.closed ?? null;
   }
   const score = await storage.getDealHunterOpportunityScore(opportunityId);
   if (result.applied && !result.replay && ['pursue', 'pass'].includes(action)) {
@@ -1343,6 +1352,7 @@ export async function recordAcquisitionOwnerCommand({
       score, policyVersion: decisionPolicyVersion, recipientContactRef,
       enrollmentState: action === 'pursue' ? enrollment?.state : undefined });
   }
+  if (closed) return { ok: false, status: 409, code: 'deal_closed', error: closedDealMessage(closed) };
   const disposition = action === 'pass' && score?.deal_key
     ? await storage.getDealHunterDisposition({ dealKey: score.deal_key }) : null;
   let archived = Boolean(result.passResult?.archived);
@@ -1358,7 +1368,7 @@ export async function recordAcquisitionOwnerCommand({
   const opportunity = score ? { ...publicTriageRow({ ...score,
     dismissed_at: disposition?.dismissed_at, dismissed_reason: disposition?.reason,
   }, { includeOperatorNote: true }), campaign } : null;
-  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed }) : null;
+  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed, enrollment }) : null;
   return { ok: true, status: 200, action, replay: Boolean(result.replay), opportunity,
     ...(notice ? { notice } : {}),
     ...(action === 'pass' ? { disposition: publicPassDisposition(disposition),
@@ -1367,6 +1377,13 @@ export async function recordAcquisitionOwnerCommand({
       ? { enrollment: { state: enrollment.state, createdAt: enrollment.created_at },
         recipientOptions } : {}),
   };
+}
+
+/** Why Request SIM starts nothing on a deal the owner closed (ownerClosedDeal), and what reopens it. */
+function closedDealMessage({ id, stage }) {
+  return id.startsWith('crm-stage:')
+    ? `This deal's CRM record says ${STAGE_LABELS[stage]}, so Request SIM didn't start anything. Change the stage on the CRM record first.`
+    : `You moved this deal to ${STAGE_LABELS[stage]} in Pursued deals, so Request SIM didn't start anything. Move it back to ${STAGE_LABELS['cim-requested']} there first.`;
 }
 
 /**
@@ -1383,11 +1400,19 @@ async function latestCampaignSummary(storage, opportunityId) {
   }
 }
 
+// Enrollment refusals that mean the app will never email this broker, with what the owner is told.
+const REFUSED_BROKER_MESSAGES = Object.freeze({
+  [BROKER_ALREADY_REPLIED]: BROKER_ALREADY_REPLIED_MESSAGE,
+  [BROKER_ADDRESS_UNSEARCHABLE]: BROKER_ADDRESS_UNSEARCHABLE_MESSAGE,
+});
+
 /**
- * Why a Request SIM click started nothing. A finished campaign is never restarted by a Pursue
- * click (spec 7.2.4), and a repeat Pursue while one runs returns the existing campaign (9.4).
+ * Why a Request SIM click started nothing. A broker who has emailed the owner, or whose address
+ * the mailbox search cannot take, gets no automated email (pursueBrokerContact.js). A finished
+ * campaign is never restarted by a Pursue click (spec 7.2.4), and a repeat Pursue while one runs
+ * returns the existing campaign (9.4).
  */
-export function requestSimNotice({ result, campaign, priorCampaign, confirmed = false }) {
+export function requestSimNotice({ result, campaign, priorCampaign, confirmed = false, enrollment = null }) {
   if (campaignFinished(campaign)) {
     return { code: 'campaign_finished',
       message: 'This listing\'s email campaign has already ended, so Request SIM did not start another one. The listing shows what happens next.' };
@@ -1400,6 +1425,10 @@ export function requestSimNotice({ result, campaign, priorCampaign, confirmed = 
   if (campaign && priorCampaign && !campaignFinished(priorCampaign) && !result.applied && !result.replay) {
     return { code: 'campaign_running',
       message: 'An email campaign is already running for this listing, so nothing new was started.' };
+  }
+  if (!campaign && enrollment?.state === 'action-required'
+    && Object.hasOwn(REFUSED_BROKER_MESSAGES, enrollment.reason_code ?? '')) {
+    return { code: enrollment.reason_code, message: REFUSED_BROKER_MESSAGES[enrollment.reason_code] };
   }
   return null;
 }

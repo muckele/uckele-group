@@ -1,9 +1,15 @@
 import { sha256, stableCanonicalJson } from '../utils/security.js';
+import { cimSearchableAddress } from './cimMailProvider.js';
 import { isContactRuleCampaign } from './pursueCimContactPolicy.js';
+import { readCampaignHold } from './pursueCimHold.js';
 
 const terminalCampaignStates = new Set([
   'responded', 'materials-received', 'stopped', 'expired',
 ]);
+const runningCampaignStates = new Set(['initial-pending', 'active-follow-up']);
+const waitingTouchStates = new Set(['scheduled', 'claimed']);
+// Longer than a weekend with a holiday, or a broker's other listings taking a few days' turns.
+const LATE_AFTER_MS = 4 * 24 * 60 * 60 * 1000;
 
 async function defaultGetPauseStatus({ storage }) {
   const { readCentralPause } = await import('./pursueEmailSending.js');
@@ -160,7 +166,7 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
   if (campaign && campaign.opportunity_id !== opportunityId) {
     throw new Error('Pursue CIM release report campaign binding mismatch');
   }
-  const [communication, conversation, cadenceContext, liveAuthorization] = await Promise.all([
+  const [communication, conversation, cadenceContext, liveAuthorization, bundles] = await Promise.all([
     transmission && typeof storage.getCrmCommunication === 'function'
       ? storage.getCrmCommunication(transmission.communication_id) : null,
     campaign?.conversation_id && typeof storage.getPursueCimBrokerConversation === 'function'
@@ -169,6 +175,8 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
       ? storage.readCimCadenceContext({ transmissionId: transmission.id }) : null,
     transmission && typeof storage.getPursueCimLiveProviderAuthorization === 'function'
       ? storage.getPursueCimLiveProviderAuthorization(transmission.id) : null,
+    runningCampaignStates.has(campaign?.state) && typeof storage.listPursuitBundles === 'function'
+      ? storage.listPursuitBundles({ opportunityIds: [opportunityId] }) : [],
   ]);
   if (conversation && (conversation.id !== campaign?.conversation_id
     || conversation.recipient_authority_id !== campaign.recipient_authority_id
@@ -188,11 +196,24 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
     throw new Error('Pursue CIM release report authorization binding mismatch');
   }
   const status = releaseStatus({ decision, enrollment, campaign, transmission, projectedAt });
+  // The campaign's next email: none once the last one is sent, or while a send's outcome is open.
+  const nextTouch = !transmission ? initialTouch : transmission.state === 'accepted'
+    ? cadenceContext.nextTouch : cadenceContext.members[0].touch;
+  const waiting = runningCampaignStates.has(campaign?.state) && waitingTouchStates.has(nextTouch?.state)
+    && !['expired', 'provider_pending', 'provider_ambiguous'].includes(status.code);
   const activation = authority?.activation || null;
   const timezone = authority?.timezone || null;
   const canStop = Boolean(campaign && status.code !== 'expired'
     && !terminalCampaignStates.has(campaign.state));
   const releasedTransmission = publicTransmission({ transmission, communication, cadenceContext });
+  const recipientAddress = String(conversation?.recipient_address
+    ?? releasedTransmission?.addressing?.to?.[0] ?? '').trim();
+  // False when the inbox search can't take the address, so the sender never emails it; null when
+  // there is no address to judge.
+  const searchable = recipientAddress ? cimSearchableAddress(recipientAddress) : null;
+  const hold = !waiting ? [] : searchable === false ? ['address-unsearchable']
+    : await readCampaignHold({ storage, campaign, conversation, decision, enrollment,
+      timezone: authority?.timezone, touch: nextTouch, transmission, now: projectedAt });
   const authorizationStatus = !liveAuthorization ? '' : liveAuthorization.withdrawn_at
     ? 'withdrawn' : liveAuthorization.consumed_at ? 'consumed'
       : Date.parse(liveAuthorization.expires_at) <= Date.parse(projectedAt) ? 'expired' : 'current';
@@ -204,6 +225,12 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
       state: boundedText(opportunity?.status, 80),
     },
     status,
+    // Why every run skips the campaign's next email (pursueCimHold.js); [] when none does.
+    hold,
+    // When the next email was due, if that is days ago and neither a hold nor a pause says why.
+    lateSince: waiting && !hold.length && !pause?.paused
+      && Date.parse(projectedAt) - Date.parse(nextTouch.due_at) > LATE_AFTER_MS
+      ? new Date(nextTouch.due_at).toISOString() : '',
     decision: decision ? {
       action: boundedText(decision.action, 40),
       decidedAt: boundedText(decision.created_at, 80),
@@ -228,6 +255,7 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
     recipientAuthority: campaign ? {
       address: boundedText(conversation?.recipient_address
         ?? releasedTransmission?.addressing?.to?.[0], 320),
+      searchable,
       authorityId: boundedText(campaign.recipient_authority_id, 240),
       fingerprint: boundedText(campaign.recipient_fingerprint, 64),
       permissionVersion: boundedText(campaign.permission_version, 240),
@@ -251,6 +279,9 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
       rowVersion: finiteRevision(initialTouch.row_version),
     } : null,
     transmission: releasedTransmission,
+    // Automatic replies (an out-of-office, say) recorded for a running campaign: they stop nothing.
+    automaticReplies: (bundles[0]?.replies ?? [])
+      .filter((reply) => reply.classification === 'auto-reply').length,
     liveAuthorization: liveAuthorization ? {
       id: boundedText(liveAuthorization.id, 240),
       capability: boundedText(liveAuthorization.capability, 40),

@@ -29,9 +29,10 @@ import {
 export const EMAIL_SENDING_CONTROL_KEYS = Object.freeze(['live_sending', 'contact_rule', 'wording_approval']);
 
 const CODE = /^[a-z][a-z0-9_]{0,79}$/;
-const SENDER_COUNTS = ['sentInitial', 'sentFollowUps', 'expired', 'reconciled', 'released', 'failed', 'ambiguous'];
-const POLLER_COUNTS = ['processed', 'responded', 'ownerReplied', 'bounced', 'autoReplies', 'stopped', 'pending',
-  'failed'];
+const SENDER_COUNTS = ['sentInitial', 'sentFollowUps', 'expired', 'reconciled', 'released', 'failed', 'ambiguous',
+  'brokersUnchecked'];
+const POLLER_COUNTS = ['processed', 'responded', 'ownerReplied', 'bounced', 'autoReplies', 'stopped',
+  'stoppedElsewhere', 'pending', 'failed', 'brokersUnchecked'];
 
 function codeOrNull(value) {
   return typeof value === 'string' && CODE.test(value) ? value : null;

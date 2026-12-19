@@ -42,6 +42,14 @@ function adjustCounts(counts, before, after) {
   return { needsAction, byStage };
 }
 
+// What became of the emails after the owner moved a deal (the server's `emailsStopped`).
+const EMAILS_STOPPED_COPY = Object.freeze({
+  broker: 'Saved. The app won\'t email this broker again, about this deal or any other.',
+  unmatched: 'Saved. The app doesn\'t know this deal\'s broker, so it can\'t stop emails about their other deals. Press Stop SIM requests on those.',
+  deal: 'Saved. Emails about this deal have stopped. The broker\'s other deals aren\'t affected.',
+  failed: 'Saved, but the emails haven\'t stopped yet. Press Stop SIM requests.',
+});
+
 function DealHunterNav() {
   return (
     <nav aria-label="Deal Hunter views" className="flex rounded-full border border-line bg-fog/70 p-1">
@@ -65,11 +73,19 @@ function PursuedRow({ row, readOnly, onRowChange, onReload }) {
 
   async function move(stage) {
     if (!stage || stage === row.stage) return;
+    // The broker is never emailed again after this one, so a mis-click must be caught here. Without
+    // a campaign (no CRM record in the row) the app may not know who the broker is.
+    const fate = row.crmSubmissionId ? 'The app will never email this broker again, about any deal.'
+      : 'If the app knows this deal\'s broker, it will never email them again, about any deal.';
+    if (stage === 'broker-replied' && !window.confirm(`Move ${row.name} to Broker replied? ${fate} Moving the deal back doesn't undo that.`)) return;
     const acknowledgedReplyId = attention?.reason === 'reply' ? attention.replyId : undefined;
     const result = await runWrite(JSON.stringify(['stage', stage, row.latestEventId, acknowledgedReplyId ?? null]),
       (idempotencyKey) => moveStage({ opportunityId: row.opportunityId, stage, expectedLatestEventId: row.latestEventId,
         acknowledgedReplyId, idempotencyKey }), trackerWrite);
-    if (result) onRowChange(result.row);
+    if (!result) return;
+    onRowChange(result.row);
+    const text = EMAILS_STOPPED_COPY[result.emailsStopped];
+    if (text) setMessage({ tone: result.emailsStopped === 'failed' ? 'error' : 'ok', text });
   }
 
   async function markHandled() {
@@ -128,7 +144,7 @@ function PursuedRow({ row, readOnly, onRowChange, onReload }) {
             <span className="text-xs text-ink/58">since {formatDate(row.stageSince)}</span>
           </div>
           <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-ink/62">
-            <span>{row.releaseUnavailable || !release?.status ? 'Status unavailable' : formatLabel(release.status.code)}</span>
+            <span>{row.releaseUnavailable || !release?.status ? 'Status unavailable' : release.onHold ? 'On hold' : formatLabel(release.status.code)}</span>
             {row.lastReplyAt ? <span>Replied {formatDate(row.lastReplyAt)}</span> : null}
           </p>
           {row.passedInDealHunter ? <p className="mt-1 text-xs font-semibold text-ink/70">Passed in Deal Hunter</p> : null}

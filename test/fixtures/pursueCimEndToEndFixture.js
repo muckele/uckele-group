@@ -26,22 +26,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-import { getSourceHealth } from '../../server/services/acquisitionCommandCenter.js';
+import { getSourceHealth, updateAcquisitionCommandCenterRecord } from '../../server/services/acquisitionCommandCenter.js';
 import { AUTO_PURSUE_CONFIRMATIONS, runAutoPursue, setAutoPursueMode } from '../../server/services/autoPursue.js';
 import { setCimOutreachPaused } from '../../server/services/cimOpportunityIdentity.js';
-import { recordAcquisitionOwnerCommand } from '../../server/services/dealHunterTriage.js';
+import { passTriageOpportunity, recordAcquisitionOwnerCommand, setTriageOperatorDecision } from '../../server/services/dealHunterTriage.js';
+import { deleteDashboardSubmission, updateSubmissionWorkflow } from '../../server/services/submissions.js';
+import { createManualCommunication, ingestResendReceivedEmail } from '../../server/services/communications.js';
 import { createFakeCimProvider } from '../../server/services/fakeCimProvider.js';
 import { buildGmailConnectUrl, completeGmailConnect, disconnectGmail } from '../../server/services/gmailConnection.js';
 import { listPursuedDeals, recordPursuitOwnerEvent } from '../../server/services/pursuedDeals.js';
 import { receivePursuitSimUpload } from '../../server/services/pursuedDealsSimUpload.js';
+import { getPursueCimReleaseReport, stopPursueCimCampaign } from '../../server/services/pursueCimRelease.js';
 import { runPursueCimReplyPoll } from '../../server/services/pursueCimReplyPoller.js';
 import { startPursueCimReplyPollerScheduler } from '../../server/services/pursueCimReplyPollerScheduler.js';
 import { readPursueCimProviderReadiness } from '../../server/services/pursueCimReadiness.js';
-import { runPursueCimSender } from '../../server/services/pursueCimSender.js';
+import { reevaluateWaitingPursuitEnrollments, runPursueCimSender } from '../../server/services/pursueCimSender.js';
 import { renderPursueCimEmail } from '../../server/services/pursueCimTemplates.js';
 import { changeEmailSendingControl } from '../../server/services/pursueEmailSending.js';
 import { readUsablePursueSignature, refreshPursueEmailSignature } from '../../server/services/pursueEmailSignature.js';
 import { CONTROLLED_CIM_MAILBOX_PROFILE } from '../../server/config.js';
+import { pursueNextActionPresentation } from '../../src/components/admin/brokerMaterialsPresentation.js';
 import { SENDER, SENDER_SETTINGS, gmailConfig } from './pursueCimGmailGateFixture.js';
 
 const RealDate = globalThis.Date;
@@ -241,7 +245,7 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
   world.seeded.push(opportunityId);
   await storage.reconcileDealHunterCurrentScoreEligibility(world.seeded);
   for (const [field, value] of [['name', name], ['listing_url', `https://broker.example/${opportunityId}`],
-    ['broker_name', 'Jordan Lee'], ['broker_email', brokerEmail]]) {
+    ['broker_name', 'Jordan Lee'], ...(brokerEmail ? [['broker_email', brokerEmail]] : [])]) {
     await storage.upsertDealHunterOpportunitySourceObservation({
       id: `${opportunityId}-${field}`, opportunity_id: opportunityId, source_id: 'sheet-0',
       source_name: 'SMB Deal Hunter Google Sheet', source_record_id: `row-${opportunityId}`, field, value,
@@ -257,13 +261,17 @@ export async function seedDeal(world, { opportunityId, name, fitScore, criteriaG
   return opportunityId;
 }
 
-/** The owner clicks Request SIM on a deal (POST /api/admin/deal-hunter/triage/:id/action). */
-export async function ownerRequestsSim(world, opportunityId) {
+/** The owner presses Request SIM (`pursue`) or Watch on a deal (POST /api/admin/deal-hunter/triage/:id/action). */
+async function ownerPresses(world, opportunityId, action) {
   const opportunity = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
-  const result = await recordAcquisitionOwnerCommand({ opportunityId, action: 'pursue',
+  return recordAcquisitionOwnerCommand({ opportunityId, action,
     idempotencyKey: randomUUID(), expectedDiscoveryRevision: Number(opportunity.discovery_revision),
     expectedMaterialRevision: Number(opportunity.material_revision), actor: OWNER,
     storage: world.storage, getCachedSourceHealth: getSourceHealth });
+}
+
+export async function ownerRequestsSim(world, opportunityId) {
+  const result = await ownerPresses(world, opportunityId, 'pursue');
   assert.equal(result.ok, true, JSON.stringify(result));
   return result;
 }
@@ -295,6 +303,12 @@ export async function brokerReplies(world, campaign, { body, from = `Jordan Lee 
       references: ours.map((message) => message.rfcMessageId).join(' '),
       contentType: 'text/plain; charset=UTF-8' },
     bodyPrefix: body });
+}
+
+/** The broker writes the owner a new email, outside every campaign's thread. */
+export function brokerWritesNewEmail(world, { body, from = `Jordan Lee <${BROKER_EMAIL}>` }) {
+  return world.mailProvider.injectNewThread({ internalDate: world.clock.peek().toISOString(),
+    headers: { from, contentType: 'text/plain; charset=UTF-8' }, bodyPrefix: body });
 }
 
 /** The exact copy the owner approved, for one email of a campaign: it ends with the Gmail signature. */
@@ -512,6 +526,508 @@ async function stopSuppressesBroker(t, createBackend) {
   }
   assert.equal(world.mailProvider.sent.length, 1);
   assert.equal(world.mailProvider.attempts.length, 1);
+}
+
+/**
+ * The owner's rules for one broker with two listings: one email a day between them, and any
+ * answer, whatever it says and wherever it arrives, ends both for good. A later Request SIM to
+ * that broker starts nothing, and automatic Pursue leaves their next listing alone.
+ */
+function brokerAnswerEndsEverything({ body, inThread }) {
+  return async (t, createBackend) => {
+    const world = await createWorld(t, createBackend, { start: START });
+    await ownerTurnsSendingOn(world);
+    await ownerActivatesAutoPursue(world);
+    const ids = [
+      await seedDeal(world, { opportunityId: 'opp-one', name: 'Bayside HVAC', fitScore: 82, criteriaGroup: 'review' }),
+      await seedDeal(world, { opportunityId: 'opp-two', name: 'Harbor Electric', fitScore: 85, criteriaGroup: 'review',
+        brokerEmail: 'Jordan.Lee@brokerfirm.test' })];
+    for (const id of ids) {
+      assert.equal((await ownerRequestsSim(world, id)).enrollment.state, 'campaign-created');
+    }
+
+    // One email a day: one listing goes out on Monday, the other on Tuesday.
+    const monday = await sendAt(world, pacific('2030-01-07', '08:05'));
+    assert.deepEqual([monday.sentInitial, monday.skipped.recipient_daily_limit], [1, 1], JSON.stringify(monday));
+    const tuesday = await sendAt(world, pacific('2030-01-08', '08:05'));
+    assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
+    const campaigns = [await world.campaignFor(ids[0]), await world.campaignFor(ids[1])];
+    assert.deepEqual(campaigns.map(({ state }) => state), ['active-follow-up', 'active-follow-up']);
+
+    // The broker answers about the first listing, or in an email of its own.
+    world.clock.set(pacific('2030-01-08', '11:00'));
+    if (inThread) await brokerReplies(world, campaigns[0], { body });
+    else brokerWritesNewEmail(world, { body });
+    const poll = await pollAt(world, pacific('2030-01-08', '11:05'));
+    assert.deepEqual([poll.responded, poll.stoppedElsewhere], [1, inThread ? 1 : 2], JSON.stringify(poll));
+    const elsewhere = ['stopped', 'broker_replied_elsewhere'];
+    const ended = async (id) => {
+      const campaign = await world.campaignFor(id);
+      assert.deepEqual(await world.scheduled(campaign), []);
+      return [campaign.state, campaign.reason_code];
+    };
+    assert.deepEqual([await ended(ids[0]), await ended(ids[1])],
+      [inThread ? ['responded', 'reply_received'] : elsewhere, elsewhere]);
+    // Not an opt-out: the address is not suppressed for the rest of the app.
+    assert.deepEqual(await world.suppressions(), []);
+
+    // A later Request SIM to the same broker starts nothing and says why.
+    world.clock.set(pacific('2030-01-09', '07:00'));
+    const third = await seedDeal(world, { opportunityId: 'opp-three', name: 'Valley Fire Protection', fitScore: 84,
+      criteriaGroup: 'review' });
+    const command = await ownerRequestsSim(world, third);
+    assert.equal(command.enrollment.state, 'action-required', JSON.stringify(command));
+    assert.deepEqual(command.notice, { code: 'broker_already_replied',
+      message: "This broker has already emailed you, so the app won't email them. Write to them yourself." });
+    assert.equal((await world.enrollmentFor(third)).reason_code, 'broker_already_replied');
+    assert.equal(await world.campaignFor(third), undefined);
+    // Nor does automatic Pursue, on a 90+ listing.
+    const fourth = await seedDeal(world, { opportunityId: 'opp-four', name: 'Acme Plumbing', fitScore: 95,
+      criteriaGroup: 'auto' });
+    const run = await autoPursueRuns(world);
+    assert.equal(run.commands, 0, JSON.stringify(run));
+    assert.equal(await world.campaignFor(fourth), undefined);
+
+    for (const at of [pacific('2030-01-09', '08:05'), pacific('2030-01-10', '08:05'), pacific('2030-01-11', '08:05'),
+      pacific('2030-01-21', '08:05')]) {
+      const later = await sendAt(world, at);
+      assert.deepEqual([later.sentInitial, later.sentFollowUps], [0, 0], JSON.stringify(later));
+    }
+    assert.equal(world.mailProvider.attempts.length, 2);
+  };
+}
+
+/** The owner logs a communication on a listing's CRM record (POST /api/admin/crm/:id/communications). */
+async function ownerLogs(world, opportunityId, input) {
+  const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
+  const logged = await createManualCommunication({ submissionId, storage: world.storage, actor: OWNER,
+    input: { direction: 'inbound', channel: 'email', subject: 'Re: your listing', body: "It's under LOI",
+      occurred_at: world.clock.peek().toISOString(), ...input } });
+  assert.equal(logged.ok, true, JSON.stringify(logged));
+}
+
+/** The owner sets a deal's stage, or what kind of reply came, in the Pursued deals tracker. */
+async function ownerSaysInTracker(world, opportunityId, input) {
+  const now = world.clock.peek();
+  const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin', now });
+  const said = await recordPursuitOwnerEvent({ storage: world.storage, config: world.config, opportunityId,
+    kind: input.replyType ? 'reply-type' : 'stage-move', actor: OWNER, role: 'admin', now,
+    input: { idempotencyKey: randomUUID(),
+      expectedLatestEventId: rows.find((row) => row.opportunityId === opportunityId).latestEventId, ...input } });
+  assert.equal(said.ok, true, JSON.stringify(said));
+  return said;
+}
+
+/** The owner edits the broker's email on a listing's CRM record. */
+async function ownerEditsBroker(world, opportunityId, brokerEmail) {
+  const { crm_submission_id: id } = await world.campaignFor(opportunityId);
+  const { updated_at: expected } = await world.storage.getSubmission(id);
+  const edited = await updateSubmissionWorkflow(id, { broker_email: brokerEmail, expected_updated_at: expected },
+    { storage: world.storage, actor: OWNER });
+  assert.equal(edited?.broker_email, brokerEmail, JSON.stringify(edited));
+}
+
+/** The owner sets the diligence stage on a deal's CRM record (PATCH /api/admin/submissions/:id). */
+async function ownerSetsCrmStage(world, opportunityId, stage) {
+  const { id, updated_at: expected } = await linkedRecord(world, opportunityId);
+  const saved = await updateSubmissionWorkflow(id, { diligence: { stage }, expected_updated_at: expected },
+    { storage: world.storage, actor: OWNER });
+  assert.equal(saved?.metadata?.diligence?.stage, stage, JSON.stringify(saved));
+}
+
+/** The stage the Pursued deals tracker shows for a deal. */
+async function trackerStage(world, opportunityId) {
+  const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin',
+    now: world.clock.peek() });
+  return rows.find((row) => row.opportunityId === opportunityId).stage;
+}
+
+/** An older Request CIM email on a listing's record; returns how mail to its Resend reply address arrives. */
+async function olderCimRequest(world, opportunityId) {
+  const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
+  const id = randomUUID();
+  const alias = `cim-${id}@inbound.test`;
+  const at = new Date(world.clock.peek().getTime() - 5 * 24 * HOUR).toISOString();
+  await world.storage.upsertDealHunterCimRequest({ id, created_at: at, updated_at: at, deal_key: 'old-deal',
+    submission_id: submissionId, recipient_email: BROKER_EMAIL, status: 'sent', request_state: 'provider_accepted',
+    provider_message_id: 'resend-1', first_requested_at: at, first_provider_accepted_at: at, reply_to_address: alias });
+  let messages = 0;
+  return async (fromEmail) => {
+    messages += 1;
+    const received = await ingestResendReceivedEmail({ storage: world.storage, configOverride: world.config,
+      fetcher: async () => { throw new Error('offline'); },
+      event: { id: `event-${messages}`, provider: 'resend', message_id: `inbound-${messages}`,
+        subject: 'Re: CIM request', created_at: world.clock.peek().toISOString(),
+        metadata: { resendEmailId: `inbound-${messages}`, fromEmail, to: [alias] } } });
+    assert.equal(received.accepted, true, JSON.stringify(received));
+  };
+}
+
+/** The broker answers an older Request CIM email through its Resend reply address (the signed webhook). */
+async function brokerRepliesThroughResend(world, opportunityId) {
+  const arrives = await olderCimRequest(world, opportunityId);
+  await arrives(BROKER_EMAIL);
+}
+
+/** Each way a broker's answer is recorded outside the owner's Gmail. */
+const ANSWERS_OUTSIDE_GMAIL = [
+  ['a reply to an older CIM request, received through Resend', brokerRepliesThroughResend],
+  ['an email the owner logs in the CRM', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { fromAddress: 'Jordan Lee <Jordan.Lee+crm@BrokerFirm.test>' })],
+  ['an email the owner logs in the CRM with the broker named second', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { fromAddress: 'pat@seller.test, (mailto:jordan.lee@brokerfirm.test).' })],
+  // The form's From is optional: without it, the email counts as from the record's broker.
+  ['an email the owner logs in the CRM without its sender', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { fromAddress: '' })],
+  ...[['Broker replied', { stage: 'broker-replied' }], ['NDA requested', { replyType: 'nda-requested' }],
+    ['SIM received', { replyType: 'sim-received' }], ['Not available', { replyType: 'not-available' }],
+    ['Question', { replyType: 'question' }], ['Other', { replyType: 'other' }],
+  ].map(([name, input]) => [`"${name}", said by the owner in the tracker,`, async (world, opportunityId) => {
+    const said = await ownerSaysInTracker(world, opportunityId, input);
+    assert.equal(said.emailsStopped, 'broker');
+    // At once, not at the next reply check.
+    const campaign = await world.campaignFor(opportunityId);
+    assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+    // Setting it back changes nothing about the broker having answered.
+    assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
+  }]),
+  ['"broker-replied", set by the owner as the CRM record\'s pipeline stage,', async (world, opportunityId) => {
+    const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
+    const saved = await updateAcquisitionCommandCenterRecord({ submissionId, pipelineStage: 'broker-replied',
+      updatedBy: OWNER, storage: world.storage });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.equal(await trackerStage(world, opportunityId), 'broker-replied');
+  }],
+];
+
+/** An answer that never reaches the owner's Gmail ends every listing of that broker too. */
+function answerOutsideGmailEndsEverything(answer) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, other)).enrollment.state, 'campaign-created');
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    await answer(world, opportunityId);
+
+    // Request SIM on another listing of theirs starts nothing.
+    const third = await seedDeal(world, { opportunityId: 'opp-third', name: 'Valley Fire Protection', fitScore: 84,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, third)).notice?.code, 'broker_already_replied');
+    assert.equal(await world.campaignFor(third), undefined);
+
+    await nothingGoesOut(world, ['2030-01-08', '2030-01-09', '2030-01-10']);
+    for (const id of [opportunityId, other]) {
+      const campaign = await world.campaignFor(id);
+      assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+      assert.deepEqual(await world.scheduled(campaign), []);
+    }
+  };
+}
+
+/** Request SIM on another listing of the broker who answered starts nothing, and nothing goes out. */
+async function answeredBrokerStaysStopped(world, days) {
+  const another = await seedDeal(world, { opportunityId: 'opp-another', name: 'Valley Fire Protection', fitScore: 84,
+    criteriaGroup: 'review' });
+  assert.equal((await ownerRequestsSim(world, another)).notice?.code, 'broker_already_replied');
+  assert.equal(await world.campaignFor(another), undefined);
+  await nothingGoesOut(world, days);
+}
+
+/** Once an answer stopped a campaign, deleting the CRM record it was logged on frees no one. */
+async function stopOutlivesItsRecord(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  // Another CRM record of the same broker, tied to no campaign, so it can be deleted.
+  const { crm_submission_id: linked } = await world.campaignFor(opportunityId);
+  const at = world.clock.peek().toISOString();
+  const record = { ...await world.storage.getSubmission(linked), id: randomUUID(), created_at: at, updated_at: at,
+    source: 'contact-form', deal_hunter_opportunity_id: null, metadata: {} };
+  await world.storage.insertSubmission(record);
+  const logged = await createManualCommunication({ submissionId: record.id, storage: world.storage, actor: OWNER,
+    input: { direction: 'inbound', channel: 'email', subject: 'Re: your listing', body: "It's under LOI",
+      fromAddress: BROKER_EMAIL, occurred_at: at } });
+  assert.equal(logged.ok, true, JSON.stringify(logged));
+  await nothingGoesOut(world, ['2030-01-08']);
+  const campaign = await world.campaignFor(opportunityId);
+  assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+
+  await world.storage.deleteSubmission(record.id);
+  assert.deepEqual(await world.all("SELECT id FROM crm_communications WHERE direction = 'inbound'"), []);
+  await answeredBrokerStaysStopped(world, ['2030-01-09', '2030-01-10']);
+}
+
+/**
+ * An email logged without its sender is from who the record's broker was then. Editing the record
+ * later neither frees that broker nor blocks the new one, who never wrote.
+ */
+async function loggedSenderOutlivesBrokerEdit(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  // Nothing of theirs is running when the email is logged, so no stop remembers it.
+  await ownerStops(world, opportunityId);
+  await ownerLogs(world, opportunityId, { fromAddress: '' });
+  await ownerEditsBroker(world, opportunityId, 'kim@otherfirm.test');
+  await answeredBrokerStaysStopped(world, ['2030-01-08']);
+  const kims = await seedDeal(world, { opportunityId: 'opp-kim', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review', brokerEmail: 'kim@otherfirm.test' });
+  assert.equal((await ownerRequestsSim(world, kims)).enrollment.state, 'campaign-created');
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentInitial, 1);
+}
+
+/** The owner closing one deal in the tracker ends that deal's emails at once, and no others. */
+function trackerEndsItsOwnDeal(stage) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, other)).enrollment.state, 'campaign-created');
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const said = await ownerSaysInTracker(world, opportunityId, { stage });
+    assert.equal(said.emailsStopped, 'deal');
+    assert.equal(said.row.release.canStop, false);
+    const ended = async () => {
+      const campaign = await world.campaignFor(opportunityId);
+      assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'campaign_stopped']);
+      assert.deepEqual(await world.scheduled(campaign), []);
+    };
+    await ended();
+
+    // The broker's other deal goes on: its first email the next day, then two follow-ups.
+    assert.equal((await sendAt(world, pacific('2030-01-08', '08:05'))).sentInitial, 1);
+    // Moved back, a stopped campaign stays stopped.
+    assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
+    await ended();
+    const { gmail_thread_id: thread } = await world.conversation((await world.campaignFor(opportunityId)).conversation_id);
+    for (const day of ['2030-01-09', '2030-01-10', '2030-01-11', '2030-01-14']) await sendAt(world, pacific(day, '08:05'));
+    assert.equal(world.mailProvider.sent.filter((message) => message.threadId === thread).length, 1);
+    assert.equal(world.mailProvider.sent.length, 4);
+  };
+}
+
+/** The owner closing one deal on its CRM record ends that deal's emails before the next one, and no others. */
+function crmStageEndsItsOwnDeal({ stage, firstEmailSent }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    await ownerSetsCrmStage(world, opportunityId, stage);
+    assert.equal(await trackerStage(world, opportunityId), stage);
+    await nothingGoesOut(world, firstEmailSent ? ['2030-01-08', '2030-01-09'] : ['2030-01-07', '2030-01-08']);
+    const campaign = await world.campaignFor(opportunityId);
+    assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'campaign_stopped']);
+    assert.deepEqual(await world.scheduled(campaign), []);
+
+    const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+      criteriaGroup: 'review' });
+    assert.equal((await ownerRequestsSim(world, other)).enrollment.state, 'campaign-created');
+    assert.equal((await sendAt(world, pacific('2030-01-10', '08:05'))).sentInitial, 1);
+  };
+}
+
+/** Moved back to "SIM requested" in the tracker, the newer word, before a check stopped it, the deal goes on. */
+async function crmStageMovedBackGoesOn(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await ownerSetsCrmStage(world, opportunityId, 'passed');
+  world.clock.set(pacific('2030-01-07', '12:01'));
+  assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
+  assert.equal(await trackerStage(world, opportunityId), 'cim-requested');
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentFollowUps, 1);
+  // Passed again on the record, now the newest word.
+  await ownerSetsCrmStage(world, opportunityId, 'nda-sent');
+  assert.equal(await trackerStage(world, opportunityId), 'nda-sent');
+  await nothingGoesOut(world, ['2030-01-11', '2030-01-14']);
+}
+
+/**
+ * A pursued deal whose CRM record exists but whose campaign doesn't yet: the records couldn't be read
+ * in full when the owner pressed Request SIM, so the request waits.
+ */
+async function waitingDeal(world, deal) {
+  const opportunityId = await seedDeal(world, { name: 'Harbor Electric', fitScore: 85, criteriaGroup: 'review', ...deal });
+  const read = world.storage.readPursuitCrmMatchAuthorityFingerprint;
+  world.storage.readPursuitCrmMatchAuthorityFingerprint = async () => null;
+  assert.equal((await ownerRequestsSim(world, opportunityId)).enrollment.state, 'waiting-on-eligibility');
+  world.storage.readPursuitCrmMatchAuthorityFingerprint = read;
+  assert.equal(await world.campaignFor(opportunityId), undefined);
+  return opportunityId;
+}
+
+/** The CRM record a listing is linked to. */
+async function linkedRecord(world, opportunityId) {
+  const { primary_submission_id: id } = await world.storage.getCurrentDealHunterOpportunity(opportunityId);
+  return world.storage.getSubmission(id);
+}
+
+/** The owner stops a deal's campaign by hand (Stop SIM requests). */
+async function ownerStops(world, opportunityId) {
+  const { id, row_version: rowVersion, terminal_revision: terminalRevision } = await world.campaignFor(opportunityId);
+  assert.equal((await stopPursueCimCampaign({ storage: world.storage, opportunityId, campaignId: id,
+    expectedRowVersion: Number(rowVersion), expectedTerminalRevision: Number(terminalRevision),
+    idempotencyKey: randomUUID(), actor: OWNER, now: world.clock.peek().toISOString() })).ok, true);
+}
+
+/** "Broker replied" on a deal that has neither a campaign nor a CRM record counts for the listing's broker. */
+async function brokerRepliedOnADealNeverStarted(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const deal = await seedDeal(world, { opportunityId: 'opp-no-campaign', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review' });
+  // Nothing says where the listing is, so its time zone is unknown and nothing starts.
+  await world.run("UPDATE deal_hunter_opportunity_scores SET state = '' WHERE opportunity_id = ?", deal);
+  await world.run("UPDATE deal_hunter_opportunities SET canonical_location = '' WHERE opportunity_id = ?", deal);
+  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'action-required');
+  assert.equal(await world.campaignFor(deal), undefined);
+  assert.equal((await world.storage.getCurrentDealHunterOpportunity(deal)).primary_submission_id, null);
+
+  assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'broker');
+  const campaign = await world.campaignFor(opportunityId);
+  assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+  await answeredBrokerStaysStopped(world, ['2030-01-09', '2030-01-10']);
+}
+
+/** Without a campaign the listing still names its broker, whatever becomes of the CRM record. */
+function brokerRepliedOutlivesTheRecord(change) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const deal = await waitingDeal(world, { opportunityId: 'opp-no-campaign' });
+    // Nothing of theirs is running, so no stopped campaign remembers the answer.
+    await ownerStops(world, opportunityId);
+    assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'broker');
+    await change(world, (await linkedRecord(world, deal)).id);
+    await answeredBrokerStaysStopped(world, ['2030-01-08', '2030-01-09']);
+  };
+}
+
+/** With two addresses known and no email sent to either, "Broker replied" counts for both. */
+async function brokerRepliedCountsForBothAddresses(t, createBackend) {
+  const { world } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const deal = await waitingDeal(world, { opportunityId: 'opp-no-campaign', brokerEmail: 'kim@otherfirm.test' });
+  const { id, updated_at: expected } = await linkedRecord(world, deal);
+  assert.ok(await updateSubmissionWorkflow(id, { broker_email: 'pat@thirdfirm.test', expected_updated_at: expected },
+    { storage: world.storage, actor: OWNER }));
+  assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'broker');
+  for (const [opportunityId, brokerEmail] of [['opp-kim', 'kim@otherfirm.test'], ['opp-pat', 'pat@thirdfirm.test']]) {
+    await seedDeal(world, { opportunityId, name: `Next ${opportunityId}`, fitScore: 84, criteriaGroup: 'review', brokerEmail });
+    assert.equal((await ownerRequestsSim(world, opportunityId)).notice?.code, 'broker_already_replied');
+  }
+  // No one else: the first broker's follow-up goes out.
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentFollowUps, 1);
+}
+
+/** A deal whose broker no one knows stops nothing, and the tracker is told so. */
+async function brokerRepliedWithNoAddress(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const deal = await seedDeal(world, { opportunityId: 'opp-nobody', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review', brokerEmail: null });
+  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'action-required');
+  assert.equal((await ownerSaysInTracker(world, deal, { stage: 'broker-replied' })).emailsStopped, 'unmatched');
+  assert.equal((await world.campaignFor(opportunityId)).state, 'active-follow-up');
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentFollowUps, 1);
+}
+
+/** Request SIM on a waiting deal the owner has closed since is refused, and works again once reopened. */
+function requestSimRefusedOnAClosedDeal({ close, reopen, says }) {
+  return async (t, createBackend) => {
+    const { world } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const deal = await waitingDeal(world, { opportunityId: 'opp-closed', brokerEmail: 'kim@otherfirm.test' });
+    await close(world, deal);
+    const { ok, status, code, error } = await ownerPresses(world, deal, 'pursue');
+    assert.deepEqual({ ok, status, code }, { ok: false, status: 409, code: 'deal_closed' });
+    assert.equal(error, says);
+    // The re-check after a Sheet sync doesn't start it either, and it stays ready for later.
+    assert.deepEqual(await reevaluateWaitingPursuitEnrollments({ storage: world.storage, now: world.clock.peek() }),
+      { enrolled: 0, stillWaiting: 1, actionRequired: 0 });
+    assert.equal(await world.campaignFor(deal), undefined);
+    assert.equal((await sendAt(world, pacific('2030-01-08', '08:05'))).sentInitial, 0);
+
+    world.clock.set(pacific('2030-01-08', '12:00'));
+    await reopen(world, deal);
+    assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'campaign-created');
+    assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentInitial, 1);
+    assert.equal((await world.campaignFor(deal)).state, 'active-follow-up');
+  };
+}
+
+/** When the owner's word on a waiting deal was the broker's answer, Request SIM says so instead. */
+function requestSimNamesTheBrokersAnswer(input) {
+  return async (t, createBackend) => {
+    const { world } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    const deal = await waitingDeal(world, { opportunityId: 'opp-closed', brokerEmail: 'kim@otherfirm.test' });
+    await ownerSaysInTracker(world, deal, input);
+    const { enrollment, notice } = await ownerRequestsSim(world, deal);
+    assert.deepEqual([enrollment.state, notice?.code], ['action-required', 'broker_already_replied']);
+    assert.equal(await world.campaignFor(deal), undefined);
+  };
+}
+
+/** Request SIM is newer than a stage already on the CRM record, so the deal's emails go out. */
+async function requestSimOutranksAnOlderCrmStage(t, createBackend) {
+  const { world, opportunityId: first } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  const deal = await waitingDeal(world, { opportunityId: 'opp-earlier', brokerEmail: 'kim@otherfirm.test' });
+  await ownerSetsCrmStage(world, deal, 'passed');
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  assert.equal((await ownerPresses(world, deal, 'watch')).ok, true);
+  world.clock.set(pacific('2030-01-07', '12:30'));
+  assert.equal((await ownerRequestsSim(world, deal)).enrollment.state, 'campaign-created');
+  await sendAt(world, pacific('2030-01-08', '08:05'));
+  await sendAt(world, pacific('2030-01-10', '08:05'));
+  const campaign = await world.campaignFor(deal);
+  assert.equal(campaign.state, 'active-follow-up');
+  const { gmail_thread_id: thread } = await world.conversation(campaign.conversation_id);
+  assert.equal(world.mailProvider.sent.filter((message) => message.threadId === thread).length, 2);
+  assert.equal((await world.campaignFor(first)).state, 'active-follow-up');
+}
+
+/**
+ * The owner's own message to an older CIM request's reply address is not the broker's answer. The
+ * next one there is, whatever address it comes from.
+ */
+async function ownMessageIsNoAnswer(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review' });
+  await ownerRequestsSim(world, other);
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  const arrives = await olderCimRequest(world, opportunityId);
+  await arrives(`Owner <${SENDER.replace('@', '+listings@').toUpperCase()}>`);
+  // The older request's own follow-ups still stop.
+  const [request] = await world.all('SELECT request_state, next_follow_up_at FROM deal_hunter_cim_requests');
+  assert.deepEqual([request.request_state, request.next_follow_up_at], ['responded', null]);
+  assert.equal((await sendAt(world, pacific('2030-01-08', '08:05'))).sentInitial, 1);
+  assert.equal((await world.campaignFor(other)).state, 'active-follow-up');
+
+  await arrives('assistant@elsewhere.test');
+  await answeredBrokerStaysStopped(world, ['2030-01-09', '2030-01-10']);
+  for (const id of [opportunityId, other]) {
+    const campaign = await world.campaignFor(id);
+    assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+  }
+}
+
+/** A logged phone call is not an email: it holds the listing it is logged on, and no other. */
+async function loggedCallHoldsItsOwnListing(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review' });
+  await ownerRequestsSim(world, other);
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await ownerLogs(world, opportunityId, { channel: 'phone', fromAddress: BROKER_EMAIL });
+  const tuesday = await sendAt(world, pacific('2030-01-08', '08:05'));
+  assert.equal(tuesday.sentInitial, 1, JSON.stringify(tuesday));
+  for (const day of ['2030-01-09', '2030-01-10', '2030-01-11']) await sendAt(world, pacific(day, '08:05'));
+  assert.deepEqual(await shownHold(world, opportunityId), ['contact-logged']);
+  assert.deepEqual(await shownHold(world, other), []);
+  assert.deepEqual((await Promise.all([opportunityId, other].map((id) => world.campaignFor(id))))
+    .map(({ state }) => state), ['active-follow-up', 'active-follow-up']);
+  const names = world.mailProvider.sent.map(({ subject }) => subject);
+  assert.equal(names.filter((subject) => subject.includes('Acme Plumbing')).length, 1, JSON.stringify(names));
+  assert.equal(names.filter((subject) => subject.includes('Harbor Electric')).length, 2, JSON.stringify(names));
 }
 
 /**
@@ -847,6 +1363,233 @@ async function pursuedDealLiveCampaignSimUpload(t, createBackend) {
   }
 }
 
+/** The owner sets a deal's priority or marks it reviewed in Operations (POST …/triage/:id/decision). */
+export async function ownerDecides(world, opportunityId, decision) {
+  const result = await setTriageOperatorDecision({ opportunityId, ...decision, actor: OWNER,
+    storage: world.storage, getCachedSourceHealth: getSourceHealth });
+  assert.equal(result.ok, true, JSON.stringify(result));
+}
+
+/** What the listing's card says holds its campaign, and what the Pursued deals tracker says. */
+export async function shownHold(world, opportunityId) {
+  const now = world.clock.peek();
+  const { hold } = await getPursueCimReleaseReport({ storage: world.storage, opportunityId, now });
+  const { rows } = await listPursuedDeals({ storage: world.storage, config: world.config, role: 'admin', now });
+  assert.equal(rows.find((row) => row.opportunityId === opportunityId).release.onHold, hold.length > 0);
+  return hold;
+}
+
+/** A running campaign with its first email still ahead, or already sent with follow-up 1 ahead. */
+export async function runningCampaign(t, createBackend, { firstEmailSent }) {
+  const world = await createWorld(t, createBackend, { start: START });
+  await ownerTurnsSendingOn(world);
+  const opportunityId = await seedDeal(world, { opportunityId: 'opp-held', name: 'Acme Plumbing',
+    fitScore: 80, criteriaGroup: 'near' });
+  await ownerRequestsSim(world, opportunityId);
+  if (firstEmailSent) {
+    const initial = await sendAt(world, pacific('2030-01-07', '08:05'));
+    assert.equal(initial.sentInitial, 1, JSON.stringify(initial));
+  }
+  assert.deepEqual(await shownHold(world, opportunityId), []);
+  return { world, opportunityId };
+}
+
+// Three days of runs with an email due, and nothing goes out.
+export async function nothingGoesOut(world, days = ['2030-01-09', '2030-01-10', '2030-01-11']) {
+  const attempts = world.mailProvider.attempts.length;
+  for (const day of days) {
+    const run = await sendAt(world, pacific(day, '08:05'));
+    assert.deepEqual([run.sentInitial, run.sentFollowUps], [0, 0], JSON.stringify(run));
+  }
+  assert.equal(world.mailProvider.attempts.length, attempts);
+}
+
+export const rescored = (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
+  SET semantic_digest = 'sd-rescored', score_fingerprint = 'fp-rescored' WHERE opportunity_id = ?`, opportunityId);
+
+/** Each hold the owner can clear, what the card says, and the clicks it names. */
+const RESUMABLE_HOLDS = [
+  { change: rescored, hold: ['review-out-of-date'], clicks: [{ markReviewed: true }] },
+  { change: (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'normal' }),
+    hold: ['priority-not-high'], clicks: [{ priority: 'high' }] },
+  { change: async (world, opportunityId) => {
+    await ownerDecides(world, opportunityId, { priority: 'watch' });
+    await rescored(world, opportunityId);
+  }, hold: ['review-out-of-date', 'priority-not-high'], clicks: [{ markReviewed: true }, { priority: 'high' }] },
+];
+
+function heldUntilTheOwnerActs({ change, hold, clicks, firstEmailSent }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    await change(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+    await nothingGoesOut(world);
+
+    // Request SIM again changes nothing: the campaign exists, so nothing new is recorded.
+    const again = await ownerRequestsSim(world, opportunityId);
+    assert.equal(again.notice?.code, 'campaign_running');
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+    await nothingGoesOut(world, ['2030-01-14']);
+
+    // Every click the card names is needed; after the last one emails go out again (an overdue
+    // follow-up waits for the next weekday's 08:00 window).
+    for (const [index, click] of clicks.entries()) {
+      assert.deepEqual(await shownHold(world, opportunityId), hold.slice(index));
+      await ownerDecides(world, opportunityId, click);
+    }
+    assert.deepEqual(await shownHold(world, opportunityId), []);
+    const resumed = await sendAt(world, pacific('2030-01-15', '08:05'));
+    assert.deepEqual([resumed.sentInitial, resumed.sentFollowUps], firstEmailSent ? [0, 1] : [1, 0],
+      JSON.stringify(resumed));
+  };
+}
+
+/** Each way a listing's facts change under a campaign. */
+const LISTING_CHANGES = [
+  ['new source evidence', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_source_observations
+    SET accepted_at = ? WHERE opportunity_id = ? AND field = 'name'`, world.clock.peek().toISOString(), opportunityId)],
+  ['a new material revision', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunities
+    SET material_revision = material_revision + 1 WHERE opportunity_id = ?`, opportunityId)],
+  ['a new discovery revision', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunities
+    SET discovery_revision = discovery_revision + 1 WHERE opportunity_id = ?`, opportunityId)],
+];
+
+/** Each thing the owner or a scoring run does that stops a campaign's emails with no way to restart them. */
+const HOLDS_FOR_GOOD = [
+  ["the broker's email on the CRM record was edited", (world, opportunityId) =>
+    ownerEditsBroker(world, opportunityId, 'jordan@newfirm.test'), ['broker-changed']],
+  ['the owner logged a call from the broker', (world, opportunityId) =>
+    ownerLogs(world, opportunityId, { channel: 'phone', fromAddress: BROKER_EMAIL }), ['contact-logged']],
+  ['the deal now scores too low', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
+    SET should_remove = TRUE, fit_score = 40 WHERE opportunity_id = ?`, opportunityId), ['marked-for-removal']],
+];
+
+/** Every run skips the campaign, so the card and the tracker say it is on hold. */
+function heldForGood({ change, hold, firstEmailSent }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    await change(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+    await nothingGoesOut(world);
+    assert.deepEqual(await shownHold(world, opportunityId), hold);
+  };
+}
+
+/** Every click a held campaign's card can name, by the words it uses. */
+const CARD_CLICKS = [
+  [/turn on the contact rule under Email sending/, (world) => world.control('contact_rule', true)],
+  [/press Mark reviewed/, (world, opportunityId) => ownerDecides(world, opportunityId, { markReviewed: true })],
+  [/set its priority to high/, (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'high' })],
+];
+
+/**
+ * The card keeps its word. If it says how to send again, doing exactly that, and no less, sends
+ * the next email. If it doesn't, none of those clicks would have sent it either.
+ */
+export async function cardKeepsItsWord(world, opportunityId, { firstEmailSent }) {
+  const card = async () => {
+    const cimRelease = await getPursueCimReleaseReport({ storage: world.storage, opportunityId,
+      now: world.clock.peek() });
+    return pursueNextActionPresentation({ cimRelease, opportunity: {}, brokerMaterials: {} });
+  };
+  const { kind, detail } = await card();
+  assert.equal(kind, 'Campaign on hold', detail);
+  world.clock.set(pacific('2030-01-11', '12:00'));
+  if (!detail.includes('To send again')) {
+    assert.doesNotMatch(detail, /send again|resume/i);
+    for (const [, click] of CARD_CLICKS) await click(world, opportunityId).catch(() => {});
+    await nothingGoesOut(world, ['2030-01-14', '2030-01-15']);
+    assert.equal((await card()).kind, 'Campaign on hold');
+    return false;
+  }
+  const clicks = CARD_CLICKS.filter(([words]) => words.test(detail));
+  for (const [, click] of clicks) {
+    assert.equal((await card()).kind, 'Campaign on hold', 'every click it names is needed');
+    await click(world, opportunityId);
+  }
+  assert.notEqual((await card()).kind, 'Campaign on hold', detail);
+  const resumed = await sendAt(world, pacific('2030-01-14', '08:05'));
+  assert.deepEqual([resumed.sentInitial, resumed.sentFollowUps], firstEmailSent ? [0, 1] : [1, 0],
+    `${detail} ${JSON.stringify(resumed)}`);
+  return true;
+}
+
+const ruleOff = (world) => world.control('contact_rule', false);
+const priorityLowered = (world, opportunityId) => ownerDecides(world, opportunityId, { priority: 'normal' });
+// What the owner can clear, alone and together: the first email's card and a follow-up's.
+const CLEARABLE = [['an old review', rescored], ['a lowered priority', priorityLowered], ['the contact rule off', ruleOff]];
+const CLEARABLE_COMBINATIONS = [1, 2, 3, 4, 5, 6, 7]
+  .map((mask) => CLEARABLE.filter((_, index) => mask & (1 << index)));
+
+function advice({ changes, clears, firstEmailSent = true }) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent });
+    world.clock.set(pacific('2030-01-07', firstEmailSent ? '12:00' : '07:00'));
+    for (const change of changes) await change(world, opportunityId);
+    await nothingGoesOut(world);
+    assert.equal(await cardKeepsItsWord(world, opportunityId, { firstEmailSent }), clears);
+  };
+}
+
+/** The older Pass (POST /api/admin/deal-hunter/dispositions) leaves the campaign running, but held. It also
+ * sets the CRM record's pipeline stage to passed, so the next reply check stops the campaign. */
+async function ownerPassesTheOlderWay(world, opportunityId) {
+  const passed = await passTriageOpportunity({ opportunityId, reason: 'not-a-fit', actor: OWNER,
+    storage: world.storage, getCachedSourceHealth: getSourceHealth });
+  assert.equal(passed.ok, true, JSON.stringify(passed));
+}
+
+async function heldByOlderPass(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await ownerPassesTheOlderWay(world, opportunityId);
+  assert.deepEqual(await shownHold(world, opportunityId), ['passed']);
+  await nothingGoesOut(world);
+  const campaign = await world.campaignFor(opportunityId);
+  assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'campaign_stopped']);
+}
+
+/** The contact rule off holds every campaign that runs under it, and its card says so. */
+async function heldByContactRule(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  await world.control('contact_rule', false);
+  assert.deepEqual(await shownHold(world, opportunityId), ['contact-rule-off']);
+  await nothingGoesOut(world);
+  await world.control('contact_rule', true);
+  assert.deepEqual(await shownHold(world, opportunityId), []);
+  const resumed = await sendAt(world, pacific('2030-01-14', '08:05'));
+  assert.equal(resumed.sentFollowUps, 1, JSON.stringify(resumed));
+}
+
+/** Nothing the owner can press restarts it, so the card only offers Stop. */
+function heldForGoodByListingChange(change) {
+  return async (t, createBackend) => {
+    const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+    world.clock.set(pacific('2030-01-07', '12:00'));
+    await change(world, opportunityId);
+    // A re-scored deal is out of date too, but only the change that can't be cleared is shown.
+    await rescored(world, opportunityId);
+    assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
+    await nothingGoesOut(world);
+
+    await ownerRequestsSim(world, opportunityId);
+    await ownerDecides(world, opportunityId, { markReviewed: true });
+    await ownerDecides(world, opportunityId, { priority: 'high' });
+    assert.deepEqual(await shownHold(world, opportunityId), ['listing-changed']);
+    await nothingGoesOut(world, ['2030-01-14']);
+
+    const campaign = await world.campaignFor(opportunityId);
+    const stopped = await stopPursueCimCampaign({ storage: world.storage, opportunityId, campaignId: campaign.id,
+      expectedRowVersion: Number(campaign.row_version), expectedTerminalRevision: Number(campaign.terminal_revision),
+      idempotencyKey: randomUUID(), actor: OWNER, now: world.clock.peek() });
+    assert.equal(stopped.ok, true, JSON.stringify(stopped));
+    assert.deepEqual(await shownHold(world, opportunityId), []);
+  };
+}
+
 /** The scenarios by their spec test names, each `(t, createBackend) => Promise`. */
 export const END_TO_END_SCENARIOS = Object.freeze([
   ['90+ deal → auto-Pursue active → initial sent in window → 2 follow-ups → broker reply → campaign responded, no more sends',
@@ -855,6 +1598,63 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     requestSimToExpiry],
   ['stop reply suppresses broker; a second listing from the same broker is refused recipient_suppressed',
     stopSuppressesBroker],
+  ...["It's under LOI", 'No longer available'].flatMap((body) => [
+    [`"${body}" in one listing's thread ends every listing of that broker, and a later Request SIM is refused`,
+      brokerAnswerEndsEverything({ body, inThread: true })],
+    [`"${body}" in a new email ends every listing of that broker, and a later Request SIM is refused`,
+      brokerAnswerEndsEverything({ body, inThread: false })],
+  ]),
+  ...ANSWERS_OUTSIDE_GMAIL.map(([name, answer]) => [
+    `${name} ends every listing of that broker, and a later Request SIM is refused`,
+    answerOutsideGmailEndsEverything(answer)]),
+  ['a broker whose answer stopped a campaign stays stopped when the CRM record it was logged on is deleted',
+    stopOutlivesItsRecord],
+  ["an email logged without its sender stays the old broker's when the record's broker changes",
+    loggedSenderOutlivesBrokerEdit],
+  ...[['Passed', 'passed'], ['NDA', 'nda-sent']].map(([name, stage]) => [
+    `a deal the owner moves to "${name}" in the tracker ends that deal's emails and no others`,
+    trackerEndsItsOwnDeal(stage)]),
+  ...[['Passed', 'passed'], ['NDA sent', 'nda-sent']].flatMap(([name, stage]) => [false, true].map((firstEmailSent) => [
+    `a deal the owner sets to "${name}" on its CRM record gets no ${firstEmailSent ? 'follow-up' : 'first email'}, and no other deal stops`,
+    crmStageEndsItsOwnDeal({ stage, firstEmailSent })])),
+  ['a deal passed on its CRM record and moved back in the tracker right after goes on', crmStageMovedBackGoesOn],
+  ['a stage already on the CRM record when the owner presses Request SIM stops nothing', requestSimOutranksAnOlderCrmStage],
+  ["\"Broker replied\" on a deal that never started ends every listing of the listing's broker",
+    brokerRepliedOnADealNeverStarted],
+  ["\"Broker replied\" on a deal without a campaign still counts when its CRM record's broker is edited",
+    brokerRepliedOutlivesTheRecord(async (world, id) => {
+      const { updated_at: expected } = await world.storage.getSubmission(id);
+      const edited = await updateSubmissionWorkflow(id, { broker_email: 'jordan@newfirm.test',
+        expected_updated_at: expected }, { storage: world.storage, actor: OWNER });
+      assert.equal(edited?.broker_email, 'jordan@newfirm.test', JSON.stringify(edited));
+    })],
+  ['"Broker replied" on a deal without a campaign still counts when its CRM record is deleted',
+    brokerRepliedOutlivesTheRecord(async (world, id) => {
+      assert.equal((await deleteDashboardSubmission(id, { storage: world.storage, actor: OWNER }))?.ok, true);
+      assert.equal(await world.storage.getSubmission(id), null);
+    })],
+  ['"Broker replied" on a deal without a campaign counts for the broker on its CRM record and the one on the listing',
+    brokerRepliedCountsForBothAddresses],
+  ["\"Broker replied\" on a deal whose broker isn't known stops nothing and says so", brokerRepliedWithNoAddress],
+  ...[['nda-sent', 'NDA'], ['passed', 'Passed']].map(([stage, label]) => [
+    `Request SIM on a waiting deal moved to ${label} is refused until the deal is moved back`,
+    requestSimRefusedOnAClosedDeal({
+      close: (world, deal) => ownerSaysInTracker(world, deal, { stage }),
+      reopen: (world, deal) => ownerSaysInTracker(world, deal, { stage: 'cim-requested' }),
+      says: `You moved this deal to ${label} in Pursued deals, so Request SIM didn't start anything. Move it back to SIM requested there first.`,
+    })]),
+  ['Request SIM on a waiting deal whose CRM record says Passed is refused until that changes',
+    requestSimRefusedOnAClosedDeal({
+      close: (world, deal) => ownerSetsCrmStage(world, deal, 'passed'),
+      reopen: (world, deal) => ownerSetsCrmStage(world, deal, 'not-started'),
+      says: "This deal's CRM record says Passed, so Request SIM didn't start anything. Change the stage on the CRM record first.",
+    })],
+  ['Request SIM on a waiting deal moved to Broker replied says the broker replied',
+    requestSimNamesTheBrokersAnswer({ stage: 'broker-replied' })],
+  ['Request SIM on a waiting deal marked Not available says the broker replied',
+    requestSimNamesTheBrokersAnswer({ replyType: 'not-available' })],
+  ["the owner's own message to an older CIM request's reply address is not the broker's answer", ownMessageIsNoAnswer],
+  ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],
   ['Live sending off mid-campaign stops the next follow-up; on again resumes it', liveSendingOffAndOn],
   ['a reply that arrives while Gmail is disconnected stops the campaign after reconnect, with no follow-up sent',
@@ -865,4 +1665,22 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     pursuedDealSendsNothing],
   ['pursued deal: live campaign → SIM upload → materials-received, and no follow-up is sent',
     pursuedDealLiveCampaignSimUpload],
+  ...RESUMABLE_HOLDS.flatMap((reason) => [false, true].map((firstEmailSent) => [
+    `a campaign held for ${reason.hold.join(' and ')} shows it and sends ${firstEmailSent ? 'its follow-up' : 'its first email'} only after the owner does what the card says`,
+    heldUntilTheOwnerActs({ ...reason, firstEmailSent })])),
+  ...LISTING_CHANGES.map(([name, change]) => [
+    `a campaign whose listing changed (${name}) shows on hold, and nothing but Stop is left`,
+    heldForGoodByListingChange(change)]),
+  ['a campaign whose listing the older Pass dismissed shows on hold, and the next reply check stops it', heldByOlderPass],
+  ...HOLDS_FOR_GOOD.flatMap(([name, change, hold]) => [false, true].map((firstEmailSent) => [
+    `a campaign shows on hold when ${name} ${firstEmailSent ? 'after' : 'before'} the first email`,
+    heldForGood({ change, hold, firstEmailSent })])),
+  ['turning the contact rule off holds a campaign, says so, and turning it on again sends', heldByContactRule],
+  ...CLEARABLE_COMBINATIONS.flatMap((causes) => [false, true].map((firstEmailSent) => [
+    `doing what the card says sends ${firstEmailSent ? 'the follow-up' : 'the first email'} again after ${causes.map(([name]) => name).join(' and ')}`,
+    advice({ changes: causes.map(([, change]) => change), clears: true, firstEmailSent })])),
+  // With everything the owner could clear wrong too, so the card has every chance to say so.
+  ...[...HOLDS_FOR_GOOD, ...LISTING_CHANGES]
+    .map(([name, change]) => [`the card never offers to send again when ${name}, whatever else is wrong`,
+      advice({ changes: [...CLEARABLE.map(([, cause]) => cause), change], clears: false })]),
 ]);

@@ -1421,6 +1421,35 @@ test('reply events stop the CIM request without overwriting the outbound deliver
     'reply stopping retains generic operational history semantics');
 });
 
+test("a reply event from the owner's own mailbox stops follow-ups but is marked as no answer of the broker's", async () => {
+  const request = (id) => ({ id, opportunity_id: 'opportunity-own', status: 'sent', request_state: 'provider_accepted',
+    follow_up_state: 'pending', next_follow_up_at: '2026-08-08T16:00:00.000Z', metadata: {} });
+  const storage = createStorage({
+    communications: [{ id: 'communication-own', submission_id: 'submission-1', opportunity_id: 'opportunity-own',
+      cim_request_id: 'cim-request-own', direction: 'outbound', channel: 'email', provider: 'resend',
+      from_address: 'owner@example.com', provider_message_id: 'outbound-own', delivery_state: 'delivered',
+      delivery_state_at: '2026-08-06T16:00:00.000Z', updated_at: '2026-08-06T16:00:00.000Z', metadata: {} }],
+    cimRequests: [request('cim-request-own'), request('cim-request-sibling')],
+  });
+  storage.listDealHunterCimRequests = async () => storage.state.cimRequests.map(clone);
+  storage.getGmailConnection = async () => ({ email_address: 'owner@example.com' });
+  const replied = async (id, sender) => {
+    const result = await recordEmailEventsFromWebhook(sharedSecretRequest({ id, type: 'email.replied',
+      created_at: '2026-08-06T18:00:00.000Z', data: { email_id: 'outbound-own', ...sender, to: ['owner@example.com'],
+        tags: [{ name: 'communication_id', value: 'communication-own' }] } }), { storage });
+    assert.equal(result.ok, true);
+    return storage.state.cimRequests.map((row) => [row.request_state, row.next_follow_up_at,
+      row.metadata.respondedFromOwnMailbox ?? null]);
+  };
+
+  assert.deepEqual(await replied('own-1', { from: 'Owner <Owner@Example.com>' }),
+    [['responded', null, true], ['responded', null, true]]);
+  // Without a sender it may be the broker's.
+  assert.deepEqual(await replied('unknown-1', {}), [['responded', null, null], ['responded', null, null]]);
+  assert.deepEqual(await replied('own-2', { from: 'owner@example.com' }),
+    [['responded', null, null], ['responded', null, null]]);
+});
+
 test('suppression is normalized as a terminal non-actionable email outcome', () => {
   const summary = summarizeEmailEngagement([{
     id: 'event-suppressed-1',

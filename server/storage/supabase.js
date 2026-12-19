@@ -9,12 +9,17 @@ import {
   normalizeGmailSentIdentityRow, validateGmailReplyMessage, validateGmailReplyMessageLookup,
   validateGmailSentIdentityLookup, validateGmailPendingReplyLookup,
   normalizeGmailSignatureRow, validateGmailSignatureRefresh,
+  brokerAddressPatterns, brokerOtherAnswers, brokerPriorEmails, dealsWithOpenCampaign, emailAddressesIn,
+  groupBrokerContacts, normalizeBrokerAddress,
+  SENT_COMMUNICATION_STATES, trackerSaysBrokerReplied, validateBrokerContactLookup,
 } from './gmailSendStorageContract.js';
 import {
-  normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_SIM_INTAKE_CONFLICTS,
+  normalizePursuitBundle, normalizePursuitDocumentRow, normalizePursuitStageEventRow, PURSUIT_BUNDLE_MAX_IDS,
+  PURSUIT_SIM_INTAKE_CONFLICTS,
   PURSUIT_STAGE_EVENT_CONFLICTS, validatePursuitBundleListCommand, validatePursuitSimIntakeCommand,
   validatePursuitStageEventCommand,
 } from './pursuitTrackerStorageContract.js';
+import { BROKER_REPLIED_PIPELINE_STAGES } from '../services/pursuitTracker.js';
 import { createClient } from '@supabase/supabase-js';
 import { createHash, randomUUID } from 'node:crypto';
 import { normalizeLeadType, normalizeSbaEligibility } from '../services/workflow.js';
@@ -872,6 +877,9 @@ function normalizeList(values, maxLength = 5000) {
   ).slice(0, maxLength);
 }
 
+// Every row a broker-contact read may need, far above any real mailbox.
+const BROKER_CONTACT_ROWS = 100000;
+
 async function collectPagedRows(buildQuery, limit = 1000, maximum = 100000) {
   const safeLimit = Math.max(1, Math.min(Number(limit) || 1000, maximum));
   const pageSize = Math.min(1000, safeLimit);
@@ -1181,6 +1189,29 @@ function safeDealHunterDisposition(record = {}) {
   };
 }
 
+/**
+ * A page of due Pursue touches (`rpc` names the list without its version). The first page uses
+ * the _v1 list; a later one (`after`: the due_at and touch id of the last row before) the _v2
+ * list, which adds that cursor.
+ */
+async function listDueCimTouchPage(client, rpc, { now, limit, after }) {
+  if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
+    || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error('Invalid Pursue CIM due selection');
+  }
+  if (after !== null && after !== undefined && (typeof after?.touchId !== 'string' || !after.touchId
+    || typeof after.dueAt !== 'string' || !Number.isFinite(Date.parse(after.dueAt)))) {
+    throw new Error('Invalid Pursue CIM due selection');
+  }
+  const { data, error } = after === null || after === undefined
+    ? await client.rpc(`${rpc}_v1`, { p_now: now, p_limit: limit })
+    : await client.rpc(`${rpc}_v2`, { p_now: now, p_limit: limit, p_after_due_at: after.dueAt,
+      p_after_touch_id: after.touchId });
+  if (error) throw error;
+  if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
+  return data;
+}
+
 export function createSupabaseStorage(config, { client: clientOverride } = {}) {
   if (!clientOverride && (!config.storage.supabaseUrl || !config.storage.supabaseServiceRoleKey)) {
     throw new Error('Supabase storage provider requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
@@ -1371,30 +1402,12 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         { requiredRows: { touch: ['claimed', 'alreadyOwned'] } });
     },
 
-    async listDueCimInitialTouches({ now, limit = 25 } = {}) {
-      if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
-        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-        throw new Error('Invalid Pursue CIM due selection');
-      }
-      const { data, error } = await client.rpc('pursue_cim_list_due_initial_touches_v1', {
-        p_now: now, p_limit: limit,
-      });
-      if (error) throw error;
-      if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
-      return data;
+    async listDueCimInitialTouches({ now, limit = 25, after = null } = {}) {
+      return listDueCimTouchPage(client, 'pursue_cim_list_due_initial_touches', { now, limit, after });
     },
 
-    async listDueCimFollowUpTouches({ now, limit = 25 } = {}) {
-      if (typeof now !== 'string' || !Number.isFinite(Date.parse(now))
-        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-        throw new Error('Invalid Pursue CIM due selection');
-      }
-      const { data, error } = await client.rpc('pursue_cim_list_due_followup_touches_v1', {
-        p_now: now, p_limit: limit,
-      });
-      if (error) throw error;
-      if (!Array.isArray(data)) throw new Error('Malformed Pursue CIM due selection');
-      return data;
+    async listDueCimFollowUpTouches({ now, limit = 25, after = null } = {}) {
+      return listDueCimTouchPage(client, 'pursue_cim_list_due_followup_touches', { now, limit, after });
     },
 
     async listCurrentCimCapabilityActivations() {
@@ -1549,6 +1562,21 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       const byId = new Map((decisions ?? []).map((row) => [row.id, pursueCimNumericRow(row)]));
       return enrollments.map((row) => ({ enrollment: pursueCimNumericRow(row),
         decision: byId.get(row.decision_event_id) ?? null }));
+    },
+
+    /** The final gate's latest refusal of a prepared email: `{ reasonCode, occurredAt }`, or null. */
+    async readLatestCimGateRefusal({ transmissionId } = {}) {
+      if (typeof transmissionId !== 'string' || !transmissionId
+        || transmissionId.length > 240 || transmissionId.trim() !== transmissionId) {
+        throw new Error('Invalid Pursue CIM transmission id');
+      }
+      const { data, error } = await client.from('deal_hunter_cim_audit_events')
+        .select('reason_code,occurred_at').eq('event_type', 'final-gate-blocked')
+        .eq('transmission_id', transmissionId)
+        .order('occurred_at', { ascending: false }).order('id', { ascending: false })
+        .limit(1).maybeSingle();
+      if (error) throw error;
+      return data ? { reasonCode: data.reason_code, occurredAt: data.occurred_at } : null;
     },
 
     async readCimFollowUpAuthority({ touchId, now } = {}) {
@@ -4376,6 +4404,171 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       return { applied: data.applied, replay: data.replay };
     },
 
+    /**
+     * What was sent to each broker address and heard back, across every listing
+     * (groupBrokerContacts). One address, or every one the app has a conversation with.
+     */
+    async listPursueBrokerContacts(command = {}) {
+      const { recipientAddress } = validateBrokerContactLookup(command);
+      // Every form of the address (normalizeBrokerAddress).
+      const ofAddress = async (table, column, columns) => {
+        const rows = (pattern) => collectPagedRows(() => {
+          const query = client.from(table).select(columns).order('id', { ascending: true });
+          return pattern === null ? query : query.ilike(column, pattern);
+        }, BROKER_CONTACT_ROWS);
+        if (recipientAddress === null) return rows(null);
+        const found = new Map();
+        for (const pattern of brokerAddressPatterns(recipientAddress)) {
+          for (const row of await rows(pattern)) found.set(row.id, row);
+        }
+        return [...found.values()]
+          .filter((row) => normalizeBrokerAddress(row[column]) === recipientAddress)
+          .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+      };
+      const conversations = await ofAddress('deal_hunter_broker_conversations', 'recipient_address',
+        'id, recipient_address, gmail_thread_id, state');
+      const inChunks = async (table, column, values, columns, orderBy = 'id', narrow = (query) => query) => {
+        const rows = [];
+        for (let index = 0; index < values.length; index += 100) {
+          rows.push(...await collectPagedRows(() => narrow(client.from(table).select(columns)
+            .in(column, values.slice(index, index + 100))).order(orderBy, { ascending: true }),
+          BROKER_CONTACT_ROWS));
+        }
+        return rows;
+      };
+      const ofConversations = (table, columns) =>
+        inChunks(table, 'conversation_id', conversations.map((row) => row.id), columns);
+      const campaigns = await ofConversations('deal_hunter_cim_campaigns',
+        'id, conversation_id, opportunity_id, state, reason_code, terminal_revision, row_version, created_at, enrollment_id');
+      const enrollmentCreated = new Map((await inChunks('deal_hunter_pursuit_enrollments', 'id',
+        [...new Set(campaigns.map((row) => row.enrollment_id))], 'id, created_at'))
+        .map((row) => [row.id, row.created_at]));
+      const cimRequests = await ofAddress('deal_hunter_cim_requests', 'recipient_email',
+        'id, recipient_email, status, request_state, responded_at, created_at, updated_at, first_requested_at, first_provider_accepted_at, provider_message_id, responded_from_own_mailbox:metadata->>respondedFromOwnMailbox');
+      // Inbound CRM emails, with the CRM record's broker for those without a saved sender. For one
+      // broker: every email logged by hand, whose typed sender is read in full, and the others
+      // from a form of the address.
+      const inboundCrmEmails = async () => {
+        const rows = (narrow) => collectPagedRows(() => narrow(client.from('crm_communications')
+          .select('id, submission_id, direction, channel, from_address, occurred_at, typed_sender:metadata->manualParticipants->>from')
+          .eq('direction', 'inbound').eq('channel', 'email')).order('id', { ascending: true }),
+        BROKER_CONTACT_ROWS);
+        const found = new Map();
+        for (const narrow of recipientAddress === null ? [(query) => query]
+          : [(query) => query.eq('source', 'manual'), (query) => query.is('from_address', null),
+            ...brokerAddressPatterns(recipientAddress).map((pattern) => (query) => query.ilike('from_address', pattern))]) {
+          for (const row of await rows(narrow)) found.set(row.id, row);
+        }
+        const brokerOf = new Map((await inChunks('contact_submissions', 'id',
+          [...new Set([...found.values()].filter((row) => row.submission_id && emailAddressesIn(row.from_address).length === 0)
+            .map((row) => row.submission_id))], 'id, broker_email')).map((row) => [row.id, row.broker_email]));
+        return [...found.values()].map((row) => ({ ...row, broker_email: brokerOf.get(row.submission_id) ?? null }));
+      };
+      // Outbound CRM emails the provider accepted. For one broker, only those to a form of the
+      // address a listing or CIM request used: the only ones that count (groupBrokerContacts).
+      const sentCrmEmails = async () => {
+        const rows = (form) => collectPagedRows(() => {
+          const query = client.from('crm_communications')
+            .select('id, direction, channel, delivery_state, to_addresses, occurred_at')
+            .eq('direction', 'outbound').eq('channel', 'email')
+            .in('delivery_state', [...SENT_COMMUNICATION_STATES]).order('id', { ascending: true });
+          // to_addresses is jsonb: PostgREST needs JSON text (cs.["a@b.c"]). An array would be sent
+          // as cs.{a@b.c}, which Postgres rejects as invalid JSON.
+          return form === null ? query : query.contains('to_addresses', JSON.stringify([form]));
+        }, BROKER_CONTACT_ROWS);
+        if (recipientAddress === null) return rows(null);
+        const forms = [...new Set([recipientAddress, ...conversations.map((row) => row.recipient_address),
+          ...cimRequests.map((row) => row.recipient_email)]
+          .map((value) => String(value ?? '').trim().toLowerCase()).filter(Boolean))].sort();
+        const byId = new Map();
+        for (const form of forms) for (const row of await rows(form)) byId.set(row.id, row);
+        return [...byId.values()].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+      };
+      // The address the latest campaign of each of `values` writes to; `column` is the campaign's.
+      const recipientsOf = async (column, values) => {
+        const found = (await inChunks('deal_hunter_cim_campaigns', column, values,
+          `id, ${column}, conversation_id, generation`))
+          .sort((left, right) => Number(left.generation) - Number(right.generation));
+        const addressOf = new Map((await inChunks('deal_hunter_broker_conversations', 'id',
+          [...new Set(found.map((row) => row.conversation_id))], 'id, recipient_address'))
+          .map((row) => [row.id, row.recipient_address]));
+        return new Map(found.map((row) => [row[column], addressOf.get(row.conversation_id)]));
+      };
+      // Every broker address the listing of each of `deals` names: its sources', and the owner's
+      // latest note when verified.
+      const listingBrokersOf = async (deals) => {
+        const rows = (table, columns) => inChunks(table, 'opportunity_id', deals, `id, opportunity_id, value${columns}`,
+          'id', (query) => query.eq('field', 'broker_email'));
+        const notes = new Map((await rows('deal_hunter_opportunity_facts', ', verified, updated_at'))
+          .sort((left, right) => Date.parse(left.updated_at) - Date.parse(right.updated_at)
+            || (left.id < right.id ? -1 : 1)).map((row) => [row.opportunity_id, row]));
+        const found = new Map(deals.map((deal) => [deal, []]));
+        for (const row of [...await rows('deal_hunter_opportunity_source_observations', ''),
+          ...[...notes.values()].filter((note) => note.verified)]) found.get(row.opportunity_id).push(row.value);
+        return found;
+      };
+      // What the owner said in the tracker, with the deal's broker: the address its campaign writes
+      // to, else every one its CRM record and its listing name.
+      const trackerEvents = async () => {
+        const events = await collectPagedRows(() => client.from('deal_hunter_pursuit_stage_events')
+          .select('id, opportunity_id, kind, stage, created_at')
+          .in('kind', ['stage-move', 'reply-type']).order('id', { ascending: true }), BROKER_CONTACT_ROWS);
+        const deals = [...new Set(events.filter(trackerSaysBrokerReplied).map((row) => row.opportunity_id))];
+        const recipientOf = await recipientsOf('opportunity_id', deals);
+        const unwritten = deals.filter((deal) => !recipientOf.has(deal));
+        const listingOf = await listingBrokersOf(unwritten);
+        const recordOf = new Map((await inChunks('deal_hunter_opportunities', 'opportunity_id', unwritten,
+          'opportunity_id, primary_submission_id', 'opportunity_id'))
+          .filter((row) => row.primary_submission_id).map((row) => [row.opportunity_id, row.primary_submission_id]));
+        const brokerOf = new Map((await inChunks('contact_submissions', 'id', [...new Set(recordOf.values())],
+          'id, broker_email')).map((row) => [row.id, row.broker_email]));
+        return events.map((row) => ({ ...row, broker_address: recipientOf.get(row.opportunity_id)
+          ?? [brokerOf.get(recordOf.get(row.opportunity_id)), ...listingOf.get(row.opportunity_id) ?? []].join(' ') }));
+      };
+      // The CRM records the owner set to a stage that says the broker replied, with that broker.
+      const repliedRecords = async () => {
+        const records = await collectPagedRows(() => client.from('contact_submissions')
+          .select('id, broker_email, updated_at:metadata->acquisitionCommand->>updatedAt')
+          .in('metadata->acquisitionCommand->>pipelineStage', BROKER_REPLIED_PIPELINE_STAGES)
+          .order('id', { ascending: true }), BROKER_CONTACT_ROWS);
+        const recipientOf = await recipientsOf('crm_submission_id', records.map((row) => row.id));
+        const linked = await inChunks('deal_hunter_opportunities', 'primary_submission_id',
+          records.map((row) => row.id).filter((id) => !recipientOf.has(id)), 'opportunity_id, primary_submission_id',
+          'opportunity_id');
+        const listingOf = await listingBrokersOf(linked.map((row) => row.opportunity_id));
+        return records.map((row) => ({ ...row, broker_address: recipientOf.get(row.id) ?? [row.broker_email,
+          ...linked.filter((deal) => deal.primary_submission_id === row.id)
+            .flatMap((deal) => listingOf.get(deal.opportunity_id))].join(' ') }));
+      };
+      const pursuits = [];
+      const running = dealsWithOpenCampaign(campaigns);
+      for (let index = 0; index < running.length; index += PURSUIT_BUNDLE_MAX_IDS) {
+        pursuits.push(...await this.listPursuitBundles({
+          opportunityIds: running.slice(index, index + PURSUIT_BUNDLE_MAX_IDS) }));
+      }
+      return groupBrokerContacts({
+        pursuits,
+        conversations,
+        campaigns: campaigns.map(({ enrollment_id: enrollmentId, ...row }) => ({ ...row,
+          enrollment_created_at: enrollmentCreated.get(enrollmentId) ?? null })),
+        transmissions: await ofConversations('deal_hunter_cim_transmissions',
+          'id, conversation_id, state, created_at, provider_seam_entered_at, provider_invocation_authorized_at'),
+        // Broker answers are few; the grouping matches them by conversation and by sender.
+        replies: await collectPagedRows(() => client.from('deal_hunter_gmail_reply_messages').select('*')
+          .in('classification', ['reply', 'stop']).order('gmail_message_id', { ascending: true }),
+        BROKER_CONTACT_ROWS),
+        otherAnswers: brokerOtherAnswers({ communications: await inboundCrmEmails(), cimRequests,
+          stageEvents: await trackerEvents(), crmRecords: await repliedRecords() }),
+        // Emails sent another way (Stage 1 CIM requests, CRM email): the grouping keeps the ones
+        // to an address it knows and decides which count as sent.
+        priorEmails: conversations.length === 0 ? [] : brokerPriorEmails({
+          cimRequests,
+          communications: await sentCrmEmails(),
+        }),
+        address: recipientAddress,
+      });
+    },
+
     async getPursuitStageEventByIdempotencyKey(key) {
       const { data, error } = await client.from('deal_hunter_pursuit_stage_events').select('*')
         .eq('idempotency_key', String(key)).maybeSingle();
@@ -5947,11 +6140,13 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       return normalizeScheduledJobRow(data);
     },
 
-    async listScheduledJobs({ limit = 100, jobName = '' } = {}) {
+    /** The latest runs: of `jobName` only, or of every job but `excludeJobName`. */
+    async listScheduledJobs({ limit = 100, jobName = '', excludeJobName = '' } = {}) {
       let query = client
         .from('scheduled_job_runs')
         .select('*');
       if (jobName) query = query.eq('job_name', String(jobName));
+      else if (excludeJobName) query = query.neq('job_name', String(excludeJobName));
       const { data, error } = await query
         .order('updated_at', { ascending: false })
         .limit(Math.max(1, Math.min(Number(limit) || 100, 500)));

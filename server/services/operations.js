@@ -10,6 +10,7 @@ import { getCommunicationOperationsStatus } from './communications.js';
 import { getCimIdentityOperationsStatus } from './cimOpportunityIdentity.js';
 import { readDailyDealHunterMarker } from './dailyDealHunterReconciliation.js';
 import { projectDailyDealHunterJobStatus, shouldRunDailyDealHunterEmail } from './dealHunterScheduler.js';
+import { BROKER_SEND_DAY_JOB_NAME } from './pursueBrokerContact.js';
 import { getPursueCimOperations, projectPursueCimOperations } from './pursueCimOperations.js';
 
 function safeError(error) {
@@ -489,7 +490,8 @@ export async function getOperationsCenter({ storage = getStorage(), config = get
   const cimIdentityCheck = checks.cimIdentity || getCimIdentityOperationsStatus;
   const pursueCimCheck = checks.pursueCim || getPursueCimOperations;
   const tasks = [
-    () => storage.listScheduledJobs?.({ limit: 50 }) || [],
+    // Not the sender's one-a-day claims: they are bookkeeping, stored as failed once given back.
+    () => storage.listScheduledJobs?.({ limit: 50, excludeJobName: BROKER_SEND_DAY_JOB_NAME }) || [],
     () => storage.listAdminAuditEvents?.({ limit: 100 }) || [],
     () => storage.listSecureDocumentCleanupJobs?.({ limit: 100 }) || storage.listPendingSecureDocumentCleanupJobs?.(100) || [],
     () => storage.listSourceHealthSnapshots?.({ limit: 30 }) || [],

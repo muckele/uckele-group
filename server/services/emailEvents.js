@@ -5,6 +5,7 @@ import { safeCompareText } from '../utils/security.js';
 import { commitCrmActivityMutation } from './activity.js';
 import {
   applyEmailLifecycleToCommunication,
+  fromOwnMailbox,
   ingestResendReceivedEmail,
 } from './communications.js';
 import { canonicalDailyDealHunterMailbox } from './dailyDealHunterDigest.js';
@@ -531,11 +532,16 @@ export async function recordEmailEvent(input, { storage = getStorage() } = {}) {
 async function stopCanonicalCimSequencesForReply(event, storage) {
   if (event?.event_type !== 'replied' || !event.opportunity_id || !storage.listDealHunterCimRequests) return;
   const requests = await storage.listDealHunterCimRequests({ opportunityIds: [event.opportunity_id], limit: 500 });
+  // The owner's own message is marked as such, never as the broker's answer (markCimResponded).
+  const own = await fromOwnMailbox(storage, event.metadata?.fromEmail);
   for (const request of requests) {
     if (request.metadata?.canonicalReplyEventId === event.id) continue;
+    const { respondedFromOwnMailbox, ...metadata } = request.metadata || {};
+    const answered = !respondedFromOwnMailbox && (request.status === 'responded'
+      || request.request_state === 'responded' || Boolean(request.responded_at));
     const active = Boolean(request.next_follow_up_at)
       || !['stopped', 'completed'].includes(request.follow_up_state)
-      || request.request_state !== 'responded';
+      || request.request_state !== 'responded' || (respondedFromOwnMailbox && !own);
     if (!active) continue;
     const updated = {
       ...request,
@@ -546,7 +552,8 @@ async function stopCanonicalCimSequencesForReply(event, storage) {
       updated_at: event.created_at,
       last_activity_at: event.created_at,
       metadata: {
-        ...(request.metadata || {}),
+        ...metadata,
+        ...(own && !answered ? { respondedFromOwnMailbox: true } : {}),
         canonicalReplyEventId: event.id,
         canonicalReplyOpportunityId: event.opportunity_id,
       },

@@ -18,6 +18,7 @@ import { syncPursueGmailCapabilities } from '../../server/services/pursueGmailCa
 import { runPursueCimSender } from '../../server/services/pursueCimSender.js';
 import { createSqliteStorage } from '../../server/storage/sqlite.js';
 import {
+  BROKER,
   SENDER,
   enableSendControls,
   fixtureMemberAuthority,
@@ -69,7 +70,9 @@ function temporaryPath(t, prefix) {
 /**
  * @param {object} options
  * @param {string} options.start  the clock's first instant
- * @param {Array<{suffix: string, dueAt: string, dueLocal: string}>} options.campaigns
+ * @param {Array<{suffix: string, dueAt: string, dueLocal: string, broker?: string}>} options.campaigns
+ *   `broker` is the campaign's broker address. By default the first campaign goes to BROKER and
+ *   every other one to its own broker, so the one-email-a-day rule never holds them back.
  * @param {object} [options.config]  sender config (default: production-gmail-v1)
  * @param {string} [options.providerProfile]  the profile Live sending records its chain under
  * @param {boolean} [options.replyPollerRuns]  record a completed reply-poller run before each
@@ -87,14 +90,21 @@ export async function createSenderFixture(t, { start, campaigns, config: configO
   const database = new Database(sqlitePath);
   t.after(() => database.close());
   const seeded = {};
-  for (const { suffix, dueAt, dueLocal } of campaigns) {
+  const brokers = new Map();
+  for (const [index, { suffix, dueAt, dueLocal, broker: given }] of campaigns.entries()) {
+    const broker = given ?? (index === 0 ? BROKER : `broker-${suffix}@example.test`);
+    brokers.set(`opp-gmail-${suffix}`, broker);
     const ids = seedCampaign(database, suffix,
-      fixtureRecipientFingerprint(`opp-gmail-${suffix}`), { followUp: false, now: start });
+      fixtureRecipientFingerprint(`opp-gmail-${suffix}`, broker), { followUp: false, now: start, broker });
     database.prepare(`UPDATE deal_hunter_cim_campaigns SET permission_version = ?,
       permission_digest = ?, permission_revision = 1 WHERE id = ?`)
       .run(CONTACT_POLICY_VERSION, contactPolicyDigest(), ids.campaignId);
     database.prepare(`UPDATE deal_hunter_cim_campaign_touches SET due_at = ?, due_local = ?
       WHERE id = ?`).run(dueAt, dueLocal, ids.touchId);
+    // The owner pursued the listing when the fixture starts: a broker's mail counts from then.
+    database.prepare('UPDATE deal_hunter_cim_campaigns SET created_at = ? WHERE id = ?').run(start, ids.campaignId);
+    database.prepare('UPDATE deal_hunter_pursuit_enrollments SET created_at = ? WHERE id = ?')
+      .run(start, ids.enrollmentId);
     seeded[suffix] = ids;
   }
   database.prepare(`INSERT INTO deal_hunter_cim_safety_settings (id, updated_at, outreach_paused,
@@ -110,11 +120,12 @@ export async function createSenderFixture(t, { start, campaigns, config: configO
     actor: 'fixture-owner', now: start, ...(providerProfile ? { providerProfile } : {}) });
   const mailProvider = createFakeCimProvider({ now: () => clock.peek(), senderAddress: SENDER });
   const config = configOverride || gmailConfig();
-  const loadMemberAuthority = async ({ opportunityId }) => fixtureMemberAuthority(opportunityId);
+  const loadMemberAuthority = async ({ opportunityId }) =>
+    fixtureMemberAuthority(opportunityId, brokers.get(opportunityId));
   const submissionOf = (opportunityId) => Object.values(seeded)
     .find((ids) => ids.opportunityId === opportunityId)?.submissionId;
   const loadInitialAuthority = async ({ opportunityId }) => ({
-    ...fixtureMemberAuthority(opportunityId), sourceRows: [], score: null,
+    ...fixtureMemberAuthority(opportunityId, brokers.get(opportunityId)), sourceRows: [], score: null,
     opportunity: { canonical_name: 'Acme Plumbing' },
     submission: { id: submissionOf(opportunityId) },
   });

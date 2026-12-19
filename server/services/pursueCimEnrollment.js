@@ -1,6 +1,7 @@
 import { sha256, stableCanonicalJson } from '../utils/security.js';
 import { readCimCurrentAuthority } from './cimCampaignSafety.js';
 import { isGenericMailbox } from './cimAutomation.js';
+import { cimSearchableAddress } from './cimMailProvider.js';
 import { calculateNextCimSlot, CIM_CAMPAIGN_POLICY_VERSION } from './cimCampaignPolicy.js';
 import {
   loadBrokerMaterialsAuthority,
@@ -9,8 +10,12 @@ import {
 import { ensureDealHunterSubmissionForCim } from './dealHunter.js';
 import { validateIanaTimezone } from './opportunityTimezone.js';
 import { appendDerivedOpportunityTimezoneRevision } from './opportunityTimezoneRevision.js';
+import {
+  BROKER_ADDRESS_UNSEARCHABLE, BROKER_ALREADY_REPLIED, brokerAnswered, readBrokerContact,
+} from './pursueBrokerContact.js';
 import { CONTACT_POLICY_VERSION, contactPolicyDigest } from './pursueCimContactPolicy.js';
 import { TERMINAL_CAMPAIGN_STATES } from './pursueCimCampaignSummary.js';
+import { ownerClosedDeal } from './pursuitTracker.js';
 
 export { CONTACT_POLICY_VERSION, contactPolicyDigest };
 
@@ -171,6 +176,23 @@ async function contactRuleBasis({ storage, authority, recipient, suppression }) 
     permissionScope: pursuitPermissionCohortDigest(authority, recipient), policyHash: policyDigest } };
 }
 
+/**
+ * What the owner closed the deal with since the pursue (ownerClosedDeal), or null. `submission` is
+ * its linked CRM record, which the tracker reads only once the deal has a campaign.
+ */
+async function closedSincePursue(storage, opportunityId, submission) {
+  const [pursuit] = await storage.listPursuitBundles({ opportunityIds: [opportunityId] });
+  const { diligence, acquisitionCommand } = submission?.metadata ?? {};
+  return pursuit ? ownerClosedDeal({ ...pursuit, crm: pursuit.crm ?? {
+    diligenceStage: diligence?.stage, diligenceUpdatedAt: diligence?.updated_at,
+    pipelineStage: acquisitionCommand?.pipelineStage, pipelineUpdatedAt: acquisitionCommand?.updatedAt,
+  } }) : null;
+}
+
+/**
+ * Creates the campaign of a pursued deal, or records why there is none yet. A deal the owner closed
+ * since the pursue starts nothing and keeps its enrollment as it is; `closed` says what closed it.
+ */
 export async function orchestratePursuitEnrollment({ storage, opportunityId, enrollment,
   decision, recipientContactRef, actor, now = new Date(), readSourceHealth } = {}) {
   if (!enrollment || !['queued', 'waiting-on-eligibility'].includes(enrollment.state)
@@ -184,7 +206,15 @@ export async function orchestratePursuitEnrollment({ storage, opportunityId, enr
   let phase = 'authority';
   try {
     authority = await loadBrokerMaterialsAuthority({ opportunityId, storage, now: at });
-    if (authority.preparationBlockers.some((item) =>
+    const closed = await closedSincePursue(storage, opportunityId, authority.submission);
+    if (closed) {
+      // A broker who answered is never emailed again, also once the deal is moved back.
+      const { selected } = selectRecipient(authority, recipientContactRef, at);
+      if (!selected || !brokerAnswered(await readBrokerContact(storage, selected.email))) {
+        return { enrollment, recipientOptions: [], closed };
+      }
+      reason = BROKER_ALREADY_REPLIED;
+    } else if (authority.preparationBlockers.some((item) =>
       ['broker_materials_authority_unavailable', 'canonical_authority_unavailable'].includes(item.code))) {
       reason = 'current_authority_unavailable'; nextState = 'waiting-on-eligibility';
     } else {
@@ -206,6 +236,12 @@ export async function orchestratePursuitEnrollment({ storage, opportunityId, enr
           const recipient = choice.selected;
           const suppression = await storage.getActiveEmailSuppression(recipient.email);
           if (suppression) reason = 'recipient_suppressed';
+          // The app must be able to see this broker's answer, or it never emails them.
+          else if (!cimSearchableAddress(recipient.email)) reason = BROKER_ADDRESS_UNSEARCHABLE;
+          // Once a broker has emailed the owner, no listing of theirs gets automated email.
+          else if (brokerAnswered(await readBrokerContact(storage, recipient.email))) {
+            reason = BROKER_ALREADY_REPLIED;
+          }
           const derivation = await deriveTimezoneFromState({ storage, opportunityId,
             authority, now: at.toISOString() });
           const envelope = await storage.readPursuitEnrollmentAuthority({ opportunityId,

@@ -169,6 +169,23 @@ describe('CrmCommunications', () => {
     expect(screen.queryByRole('button', { name: 'Save Communication' })).not.toBeInTheDocument();
   });
 
+  test("asks for the sender's email address only when logging an email that came in", () => {
+    render(<CrmCommunications onLogCommunication={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Log Communication' }));
+    const from = () => screen.getByLabelText('From');
+    const hint = "The sender's email address. Leave it empty if this record's broker sent the email.";
+    const choose = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+    expect(from()).toHaveAttribute('placeholder', 'person@example.com or contact name');
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    choose('Direction', 'inbound');
+    expect(from()).toHaveAttribute('placeholder', 'person@example.com');
+    expect(from()).toHaveAccessibleDescription(hint);
+    choose('Channel', 'phone');
+    expect(from()).toHaveAttribute('placeholder', 'person@example.com or contact name');
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  });
+
   test('allows historical logging on an archived lead without exposing workflow scheduling controls', () => {
     render(<CrmCommunications onLogCommunication={vi.fn()} workflowUpdatesDisabled />);
 

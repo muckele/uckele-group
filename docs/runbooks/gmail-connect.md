@@ -1,8 +1,8 @@
 # Connect Gmail and turn on Pursue email sending
 
 This runbook is for the owner. It sets up the app to send Pursue emails (the first email
-to a listing broker and the follow-ups) from your own Google Workspace Gmail, and to stop
-a campaign when the broker replies.
+to a listing broker and the follow-ups) from your own Google Workspace Gmail, at most one a
+day to any broker, and to stop for good once the broker emails you.
 
 Everything ships **off**. Nothing is sent until you finish every step below, in order.
 The Operations page has an **Email sending** card. It shows what is still missing, in plain
@@ -51,8 +51,10 @@ means only people in your Workspace can use it, and Google does not need to revi
 
    4. Click **Update**, then **Save**.
    - `gmail.send` lets the app send the Pursue emails. `gmail.readonly` lets it see replies in
-     those threads so it can stop follow-ups, and read your Gmail signature so the emails end
-     with it. The app never deletes or changes your mail or your settings.
+     those threads and new emails from the brokers it has emailed, so it can stop emailing them,
+     and read your Gmail signature so the emails end with it. It searches only for those brokers'
+     addresses, reads no other mail, and never stores what an email says. The app never deletes
+     or changes your mail or your settings.
 6. Create the client.
    1. Open **Clients** (older screens: **APIs & Services → Credentials → Create credentials →
       OAuth client ID**).
@@ -119,7 +121,7 @@ means only people in your Workspace can use it, and Google does not need to revi
    | Setting | Value for now | What it does when `true` |
    | --- | --- | --- |
    | `DEAL_HUNTER_PURSUE_SENDER_ENABLED` | `false` | Runs the sender every 15 minutes: first emails, follow-ups, and closing campaigns at day 28. |
-   | `DEAL_HUNTER_PURSUE_REPLY_POLLER_ENABLED` | `false` | Checks Gmail every 5 minutes for replies, and stops follow-ups when a broker replies. |
+   | `DEAL_HUNTER_PURSUE_REPLY_POLLER_ENABLED` | `false` | Checks Gmail every 5 minutes for anything from a broker the app has emailed, and stops all automated email to that broker. |
    | `DEAL_HUNTER_CIM_PROVIDER_ENABLED` | `false` | Lets any CIM email reach a mail provider at all. |
    | `DEAL_HUNTER_CIM_PROVIDER_PROFILE` | empty | Which sending setup to use: `controlled-mailbox-v1` for the test in step 5, then `production-gmail-v1` for real sending in step 6. |
    | `DEAL_HUNTER_CIM_MAILBOX_PROVIDER` | empty | Only for step 5: `gmail` sends the controlled test through your connected Gmail. |
@@ -209,9 +211,11 @@ Follow Part A and Part B above. Restart or redeploy so the app picks up the new 
    - If Gmail can't be reached, the signature loaded earlier keeps being used and the card says
      the last refresh didn't work.
 4. Click **Turn on contact rule** and confirm.
-   - While it is on, the app may email a listing's broker once about that listing without
-     asking you about each broker. Generic mailboxes (like `info@`), suppressed addresses and
-     brokers already contacted about the listing are skipped.
+   - While it is on, the app may email the brokers of listings you pursue, a first email and
+     follow-ups, without asking you about each broker. Each broker gets at most one email a day,
+     across all their listings, and any reply stops all emails to that broker for good. Generic
+     mailboxes (like `info@`), suppressed addresses, brokers already contacted about the listing
+     and brokers who have already emailed you are skipped.
 
 ### 5. Send one controlled test to yourself
 
@@ -311,6 +315,8 @@ address (a personal address works).
    - Within about 5 minutes, **Last runs** shows the reply check with `1 replies`, and the
      listing's campaign shows as responded.
    - No more follow-ups are sent. You can check again after the next follow-up's due date.
+   - Your test inbox now counts as a broker who has answered, so **Request SIM** on another test
+     listing with the same address is refused. To repeat the test, use a different test inbox.
 9. Finish the test and switch to real sending:
    1. Click **Turn off Live sending** and confirm.
    2. Change the sending setup to production and remove the test-only settings with the
@@ -383,6 +389,120 @@ and contact your engineer. Don't go on to step 6.
 
 ---
 
+## What the app sends, and when it stops
+
+- **One email a day to one broker.** A broker gets at most one automated email per calendar day
+  (in the listing's local time), first emails and follow-ups together, however many of their
+  listings you are pursuing. The one that was due first goes out. The others keep their place and
+  go out on a later weekday. An email that may or may not have reached Gmail counts for its day.
+  If the app stops at the very moment it is about to send, that broker gets nothing more that day.
+- **Once a broker emails you, the app stops emailing them, for good.** It doesn't matter what they
+  say ("It's under LOI", "No longer available"), which listing it is about, or whether they reply
+  or start a new email. Every campaign to that address stops, and scheduled emails are cancelled.
+  - The listing they answered shows as responded. Their other listings show **This broker
+    emailed you, so emails stopped**. After that it's between you and the broker, in Gmail.
+  - A new email that doesn't show which listing it answers (it isn't a reply to one of the app's
+    emails) is credited to none of them: every listing of theirs shows that same line.
+  - **Request SIM** on another of their listings starts nothing and says: "This broker has already
+    emailed you, so the app won't email them. Write to them yourself." Automatic Pursue skips them.
+  - Their email counts from when you started pursuing the listing, or from the app's first email
+    to that address if that came earlier: a Pursue email, a Request CIM email Gmail or the mail
+    provider accepted, or another email the app logged as sent to them. Email in Gmail from before
+    all of those doesn't count.
+  - It doesn't have to arrive in Gmail. An inbound email in the CRM counts whenever it is from, even
+    years ago: one that came in through Resend, or one you logged with **Log Communication**. So does
+    an older CIM request marked responded. When you log an email, **From** takes the sender's email
+    address; if you enter several, it counts for each of them. Leave it empty and it counts as from
+    whoever is the CRM record's broker at that moment. Once an answer has stopped a campaign, the
+    broker stays stopped even if you delete or edit that CRM record. The app can't tell an
+    out-of-office from an answer when it comes in through Resend, so that stops them too. A message
+    from your own connected Gmail address is never the broker's answer.
+  - What you say in the Pursued deals tracker counts at once. Moving a deal to **Broker replied**, or
+    saying what kind of reply came (**Not available** too), tells the app its broker wrote, so every
+    campaign to them stops for good. Moving the deal to any later stage, **Passed** included, stops
+    that deal's emails only. Moving the deal back restarts nothing: a stopped campaign stays stopped,
+    and a broker you said replied stays stopped. That's why the tracker asks before it moves a deal
+    to **Broker replied**.
+  - The deal's broker is the address its campaign writes to. A deal without a campaign counts for the
+    broker on its CRM record and the one its listing names, so editing or deleting the record doesn't
+    free a broker the listing still names. If neither names one, the tracker says the app doesn't know
+    this deal's broker: press **Stop SIM requests** on their other deals yourself.
+  - The stage on the deal's CRM record counts the same way, at the next reply check (within 5 minutes,
+    and always before the next email). Set it to NDA sent or any later stage, Passed included, and that
+    deal's emails stop. Your latest word wins: move the deal back to **SIM requested** in the tracker
+    before that check and they go on. A stage that was already on the record when you pressed
+    **Request SIM** stops nothing, although the tracker still shows it.
+  - A request can still be waiting (for example, while the CRM records can't be read in full) when you
+    move its deal past **SIM requested**. It then starts nothing, and pressing **Request SIM** again
+    says which stage the deal is in. Move it back to **SIM requested** in the tracker first; if the
+    stage is on its CRM record, change it there.
+  - A phone call you log is not an email: it holds the listing you log it on, and no other.
+  - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
+    under LOI" their system sends, even one stamped as an automatic reply, or their newsletter. An
+    out-of-office or vacation reply, a read receipt and a delivery failure (bounce) never do. The
+    app knows a read receipt by its report type, and an out-of-office by two things together: it
+    is stamped as automatic mail, and its subject starts with "Automatic reply:", "Autoreply",
+    "Auto-reply", "Away:", "Out of Office", "Out of the office", "I'm out of the office", "On
+    vacation", "OOO" or "Read:". An email the broker typed doesn't carry that stamp, so it stops
+    them whatever its subject. An out-of-office with any other subject, such as one in another
+    language, stops them too.
+  - While a campaign runs, the listing says how many automatic replies arrived and that emails
+    continue. **Last runs** counts them too.
+  - `bob+deals@firm.com` and `bob@firm.com` are the same broker, for the one-a-day limit and for
+    stopping. So are `jane.doe@gmail.com`, `janedoe@gmail.com` and `janedoe@googlemail.com`, because
+    Gmail ignores dots; at any other domain a dot makes it a different broker. Emails still go to
+    the exact address on the listing.
+  - If they answer with a stop word ("stop", "remove me"), their address is also suppressed for
+    other outreach, as before.
+  - After you reply yourself in one listing's thread, the app keeps reading that thread while the
+    broker has other listings in a campaign: a reply there from anyone but you stops the others.
+  - A broker who starts a new email from an address the app never wrote to isn't recognized.
+    Replies in a campaign's thread count from any address.
+- **An address the app can't search for isn't emailed.** Gmail can't search for a few unusual
+  addresses (one that starts with `-`, or contains `{` or `}`). **Request SIM** on such a listing
+  starts nothing and says: "The app can't check your inbox for mail from this broker's address,
+  so it won't email them. Write to them yourself." A campaign to such an address that was already
+  running shows **The app can't check this broker's mail** and sends nothing.
+- **A campaign can be on hold.** Every run skips it, and the listing shows **On Hold**, why, and
+  what to do. The Pursued deals tracker says **On hold** too; the Inbox list doesn't.
+  - You can clear three of them, and the listing says how. If more than one applies, clear them all.
+    The deal changed since you reviewed it, or its priority is no longer high: **Operations** →
+    **Opportunity triage** → **All scored**, search for the deal, then press **Mark reviewed** or
+    set its priority back to **high**. The contact rule is off: turn it on in **Operations** →
+    **Email sending**. A follow-up that came due meanwhile goes out the next weekday morning.
+  - For every other reason the listing doesn't offer to send again: press **Stop CIM campaign** and
+    write to the broker yourself if you're still interested. Those are: the listing's own facts or
+    time zone changed after the campaign started, a call or message is logged for the deal, you
+    passed on the deal, it scores under 45 or is marked for removal (**Mark reviewed** doesn't
+    change that), the broker's contact details changed, the deal has an older CIM request, its
+    materials arrived, the address bounced or opted out, or the app can't tell which deal the
+    listing belongs to.
+  - **The app can't send this right now** means a check it makes before every email doesn't pass,
+    for a reason without its own wording. It tries again in every run.
+  - **This campaign can't be checked right now** means the app couldn't read the records it needs;
+    the tracker then says **Status unavailable**. Nothing is sent without that check.
+  - Pursuing the deal again clears none of them: the app says a campaign is already running.
+- **The next email is late** shows on a listing whose next email has been due for more than four
+  days with no hold and no pause. It's often waiting its turn: a broker gets one email a day across
+  all their listings. If it stays, look at **Last runs** in **Operations** → **Email sending**.
+- **The app checks before it sends.** Besides the check every 5 minutes, the sender looks for new
+  broker email itself whenever something is due, and again for that one broker right before each
+  email goes out.
+  - If the whole check fails, nothing is sent in that run, first emails included. **Last runs**
+    then says "Couldn't check your inbox, so nothing was sent.", and the next run, 15 minutes
+    later, tries again.
+  - If only one broker's email can't be searched or read, only that broker's emails wait; the
+    others go out. That broker is tried again in the next run. **Last runs** says "Couldn't check
+    your inbox for N brokers, so they weren't emailed."
+  - A broker with many emails waiting (for example, one a day across many listings) doesn't hold
+    up other brokers' emails.
+- The first check after installing this release looks back to that start for each broker with a
+  campaign running, so campaigns to brokers who already wrote to you stop then. One thing it
+  doesn't look back for: a reply from a colleague's address in the thread of a listing that had
+  already ended before this release.
+- **Only one machine may run the sender.** Fly runs exactly one machine, the one with the data
+  volume; don't add machines while Live sending is on.
+
 ## Stopping and troubleshooting
 
 - **To stop all Pursue sending right away:** click **Turn off Live sending** and confirm. It
@@ -391,9 +511,12 @@ and contact your engineer. Don't go on to step 6.
   button always reads **Resume all CIM outreach** and can't pause the Gmail sender, so use
   **Turn off Live sending**.
 - **To stop checking replies too:** turn off Live sending first, then set
-  `DEAL_HUNTER_PURSUE_REPLY_POLLER_ENABLED=false`. Without reply checks a broker's reply could
-  not stop a campaign, so follow-ups are held while reply checking is off or hasn't run in the
-  last 30 minutes; first emails would still go out if Live sending stayed on.
+  `DEAL_HUNTER_PURSUE_REPLY_POLLER_ENABLED=false`. Follow-ups are held while reply checking is off or
+  hasn't run in the last 30 minutes. First emails would still go out if Live sending stayed on,
+  after the sender's own check for new broker email.
+- **"Couldn't check your inbox, so nothing was sent." in Last runs.** The sender couldn't check
+  Gmail for new broker email, so it sent nothing. It tries again every 15 minutes. If the card
+  offers **Reconnect Gmail**, click it; if it keeps happening, contact your engineer.
 - **To disconnect Gmail:** click **Disconnect** and confirm. Sending and reply checks stop until
   you connect again. You can also remove the app's access at
   <https://myaccount.google.com/permissions>; the card then says to reconnect.

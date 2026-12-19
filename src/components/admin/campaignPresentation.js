@@ -5,13 +5,25 @@ function label(value) {
   return String(value || '').replace(/[-_]/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
+/** True when every run skips the running campaign, or when that couldn't be read (the report's `hold`). */
+export function campaignOnHold(cimRelease) {
+  return Boolean(cimRelease?.hold?.length);
+}
+
+/** What a campaign on hold shows instead of its state; '' for any other campaign. */
+export function campaignHoldLabel(cimRelease) {
+  if (!campaignOnHold(cimRelease)) return '';
+  return cimRelease.hold.includes('unreadable') ? 'Not Checked' : 'On Hold';
+}
+
 /**
  * The campaign the listing shows: the release report when it has loaded (it carries the
- * expiry projection), else the summary the queue row or detail carried.
+ * expiry projection and any hold), else the summary the queue row or detail carried.
  */
 export function listingCampaign({ cimRelease = null, opportunity = null } = {}) {
   if (cimRelease?.campaign) {
-    return { state: cimRelease.status?.code === 'expired' ? 'expired' : cimRelease.campaign.state,
+    return { state: cimRelease.status?.code === 'expired' ? 'expired'
+      : campaignHoldLabel(cimRelease).toLowerCase().replace(' ', '-') || cimRelease.campaign.state,
       reasonCode: cimRelease.campaign.reasonCode || '' };
   }
   return opportunity?.campaign || null;
@@ -19,6 +31,84 @@ export function listingCampaign({ cimRelease = null, opportunity = null } = {}) 
 
 export function campaignWorkflowLabel(campaign) {
   return `Campaign ${label(campaign.state)}`;
+}
+
+const runningStates = new Set(['initial-pending', 'active-follow-up']);
+
+/** True while the campaign's next email is still ahead: not ended, expired or held for the owner. */
+function campaignRunning(cimRelease) {
+  return runningStates.has(cimRelease?.campaign?.state) && cimRelease.status?.code !== 'expired';
+}
+
+/** For a running campaign that got automatic replies: how many, and that they stop nothing. */
+export function automaticRepliesNote(cimRelease) {
+  const count = Number(cimRelease?.automaticReplies) || 0;
+  if (count < 1 || !campaignRunning(cimRelease) || cimRelease.recipientAuthority?.searchable === false) return '';
+  const arrived = count === 1 ? "1 automatic reply arrived, like an out-of-office. It doesn't stop this campaign"
+    : `${count} automatic replies arrived, like an out-of-office. They don't stop this campaign`;
+  return `${arrived}${cimRelease.pause?.paused || cimRelease.lateSince || campaignOnHold(cimRelease) ? '' : ', so emails continue'}.`;
+}
+
+const CANNOT_RESTART = "This campaign can't start again. Press Stop CIM campaign, then write to the broker yourself if you're still interested.";
+// Title and advice for each hold nothing on the card clears (FOR_GOOD in pursueCimHold.js). None
+// of them may say that emails go out again.
+const HELD_FOR_GOOD = {
+  'contact-logged': ['A call or message is logged for this deal',
+    "The app doesn't email a broker about a deal once someone has been in touch about it. Press Stop CIM campaign, then write to the broker yourself if you're still interested."],
+  passed: ['You passed on this deal', 'Press Stop CIM campaign to end the campaign.'],
+  'materials-in': ['This deal already has materials, or is past asking for them',
+    'Press Stop CIM campaign to end the campaign.'],
+  'address-suppressed': ["The broker's address can't be emailed",
+    'An email to it bounced, or they asked not to be emailed. Press Stop CIM campaign, then reach the broker another way.'],
+  'listing-changed': ['The listing changed after this campaign started', CANNOT_RESTART],
+  'timezone-changed': ["The deal's time zone changed after this campaign started", CANNOT_RESTART],
+  'marked-for-removal': ['The deal scores too low, or is marked for removal',
+    "The app doesn't email about these deals, and Mark reviewed doesn't change that. Press Stop CIM campaign, then write to the broker yourself if you're still interested."],
+  'broker-changed': ["The broker's contact details changed after this campaign started",
+    "The app won't email the old contact or the new one for this campaign. Press Stop CIM campaign, then write to the broker yourself."],
+  'older-request': ['This deal already has an older CIM request',
+    "The app doesn't ask twice for the same deal. Press Stop CIM campaign, then follow up on that request yourself."],
+  'identity-unclear': ["The app can't tell which deal this listing belongs to",
+    'It may be the same business as another deal. Press Stop CIM campaign, then write to the broker yourself.'],
+};
+const HELD_FOR_ANOTHER_REASON = ["The app can't send this right now",
+  "A check it makes before every email doesn't pass. It tries again in every run, but this may not clear. Press Stop CIM campaign to end the campaign, or write to the broker yourself."];
+// Holds the owner can clear, and the title for each combination of them.
+const CLEARABLE_HOLDS = ['contact-rule-off', 'review-out-of-date', 'priority-not-high'];
+const CLEARABLE_TITLES = {
+  'contact-rule-off': 'The contact rule is off',
+  'review-out-of-date': 'The deal changed since you last reviewed it',
+  'priority-not-high': "The deal's priority is no longer high",
+  'contact-rule-off review-out-of-date': 'The contact rule is off, and the deal changed since you last reviewed it',
+  'contact-rule-off priority-not-high': "The contact rule is off, and the deal's priority is no longer high",
+  'review-out-of-date priority-not-high': 'The deal changed, and its priority is no longer high',
+  'contact-rule-off review-out-of-date priority-not-high':
+    'The contact rule is off, the deal changed, and its priority is no longer high',
+};
+
+/**
+ * The next-action card for a held campaign: why nothing goes out and what the owner can do. It
+ * says how to send again only when doing that is enough: every reason is one the owner can clear.
+ */
+export function heldCampaignPresentation({ hold }) {
+  if (hold.includes('unreadable')) {
+    return { kind: 'Campaign not checked', title: "This campaign can't be checked right now",
+      detail: "The app couldn't read whether its next email can go out. Open this deal again in a few minutes. Nothing is sent without that check." };
+  }
+  const card = (title, action) => ({ kind: 'Campaign on hold', title,
+    detail: `Nothing is being sent to the broker. ${action}` });
+  const forGood = hold.find((reason) => !CLEARABLE_HOLDS.includes(reason));
+  if (forGood) return card(...(HELD_FOR_GOOD[forGood] ?? HELD_FOR_ANOTHER_REASON));
+  const [ruleOff, review, priority] = CLEARABLE_HOLDS.map((reason) => hold.includes(reason));
+  const steps = [
+    'open Operations',
+    ...(ruleOff ? ['turn on the contact rule under Email sending'] : []),
+    ...(review || priority ? ['find the deal in Opportunity triage'] : []),
+    ...(review ? ['press Mark reviewed'] : []),
+    ...(priority ? ['set its priority to high'] : []),
+  ];
+  return card(CLEARABLE_TITLES[CLEARABLE_HOLDS.filter((reason) => hold.includes(reason)).join(' ')],
+    `To send again, ${steps.slice(0, -1).join(', ')} and ${steps.at(-1)}.`);
 }
 
 const ownerStopReasons = new Set(['campaign_stopped', 'watch-selected', 'pass-selected']);
@@ -43,6 +133,10 @@ export function stoppedCampaignPresentation(cimRelease) {
   if (reason === 'owner_replied') {
     return { kind: 'Campaign stopped', title: 'You replied in the Gmail thread',
       detail: 'The campaign stopped because you took over the conversation. Continue in Gmail.' };
+  }
+  if (reason === 'broker_replied_elsewhere') {
+    return { kind: 'Campaign stopped', title: 'This broker emailed you, so emails stopped',
+      detail: 'Once a broker writes to you, the app stops emailing them about every listing. Answer them yourself, in Gmail or from the CRM record.' };
   }
   if (reason === 'recipient_suppressed') {
     return { kind: 'Campaign stopped', title: 'The broker address is suppressed',

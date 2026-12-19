@@ -1,6 +1,7 @@
 // The mail provider seam for Pursue CIM campaigns (spec §4.3). Two implementations exist:
 // gmailCimProvider.js (Gmail REST) and fakeCimProvider.js (tests). Callers depend only on
 // the shape documented here.
+import { brokerAddressSearchForms, normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 
 /**
  * @typedef {'accepted'|'definitive-failure'|'ambiguous'|'quota'|'not-attempted'} CimSendOutcome
@@ -33,7 +34,9 @@
  * @property {string[]} labelIds e.g. `SENT`, `INBOX`
  * @property {{ from: string|null, messageId: string|null, inReplyTo: string|null,
  *   references: string|null, autoSubmitted: string|null, xAutoreply: string|null,
- *   xAutorespond: string|null, precedence: string|null, contentType: string|null }} headers
+ *   xAutorespond: string|null, precedence: string|null, contentType: string|null,
+ *   subject: string|null, xAutoResponseSuppress: string|null,
+ *   xMsExchangeInboxRulesLoop: string|null, xMsExchangeAutoResponse: string|null }} headers
  * @property {string|null} [bodyPrefix] first 4096 chars of the text/plain part (null when there is
  *   none); present only when the caller passed `withBodyPrefix: true`. For classification only:
  *   never store it.
@@ -52,13 +55,26 @@
  *     When the checkpoint is missing or expired, `checkpointExpired` is true and `messages` holds
  *     every message of the requested threads; process idempotently by message id.
  *     Throws a code-only error on failure, so the caller never advances its checkpoint.
+ *   listMessagesFrom({ senders: [{ address, after, variants? }], recordedIds?, withBodyPrefix? })
+ *     -> { messages: Array<CimThreadMessage & { listMail: boolean }>, failed: string[] }
+ *     Every message from one of `senders`, received at or after that sender's `after` instant, in
+ *     any thread or folder. A sender is one broker: its From matches when it is the same address
+ *     as `address` under normalizeBrokerAddress (case, a +tag and Gmail's dots aside); `variants`
+ *     are the exact forms to ask for besides `address`. Searches the mailbox for each sender on
+ *     its own, from its own `after`, never for anyone else and never for its own address.
+ *     `recordedIds(ids)` names the messages already handled, which are not read. `listMail` marks a mailing-list
+ *     message (List-Id or List-Unsubscribe); its body is never read, so `bodyPrefix` is null.
+ *     `failed` lists the senders (as normalized addresses) whose mail could not be searched or
+ *     read completely, so "nothing new" is never a guess for them; the others are complete.
+ *     Throws a code-only error only when the mailbox cannot be reached at all (the connection).
  *   readMessageId({ messageId }) -> string (optional) the Message-ID header the provider gave
  *     an accepted message, which may differ from ours; throws a code-only error when unread.
  *   readSignature() -> { ok: true, sendAsEmail, html } | { ok: false, code } (optional) the
  *     owner's signature HTML for the configured send-as address, unsanitized ('' when there is
  *     none); never throws. Pursue emails end with it after emailSignatureHtml.js sanitizes it.
  */
-export const CIM_MAIL_PROVIDER_METHODS = Object.freeze(['readiness', 'send', 'findSent', 'listThreadChanges']);
+export const CIM_MAIL_PROVIDER_METHODS = Object.freeze(['readiness', 'send', 'findSent', 'listThreadChanges',
+  'listMessagesFrom']);
 export const CIM_SEND_OUTCOMES = Object.freeze(['accepted', 'definitive-failure', 'ambiguous', 'quota',
   'not-attempted']);
 export const CIM_THREAD_MESSAGE_HEADERS = Object.freeze({
@@ -71,6 +87,15 @@ export const CIM_THREAD_MESSAGE_HEADERS = Object.freeze({
   xAutorespond: 'X-Autorespond',
   precedence: 'Precedence',
   contentType: 'Content-Type',
+  subject: 'Subject',
+  xAutoResponseSuppress: 'X-Auto-Response-Suppress',
+  xMsExchangeInboxRulesLoop: 'X-MS-Exchange-Inbox-Rules-Loop',
+});
+// Headers known only by the start of their name (Exchange's X-MS-Exchange-Organization-AutoResponse*
+// family). The first one present gives the value; a provider reads them from the full message,
+// so they are present only with `withBodyPrefix`.
+export const CIM_THREAD_MESSAGE_HEADER_PREFIXES = Object.freeze({
+  xMsExchangeAutoResponse: 'X-MS-Exchange-Organization-AutoResponse',
 });
 export const CIM_BODY_PREFIX_CHARS = 4096;
 
@@ -94,6 +119,53 @@ export function senderDomain(senderAddress) {
   if (at < 1) return null;
   const domain = address.slice(at + 1).toLowerCase();
   return DOMAIN.test(domain) ? domain : null;
+}
+
+// No space, quote, bracket, colon or comma, and no leading "-": nothing that could widen or
+// change a mailbox search. Real broker addresses have none of these. The app never emails an
+// address it cannot search for (enrollment and the sender refuse it), because a broker whose mail
+// it cannot check could not stop it.
+const SEARCHABLE_ADDRESS = /^[^\s"(){}[\]<>:;,\\@-][^\s"(){}[\]<>:;,\\@]*@[^\s"(){}[\]<>:;,\\@]+$/;
+
+/** True when `value`, trimmed and lowercased, can be asked for in a Gmail search. */
+export function cimSearchableAddress(value) {
+  const address = String(value ?? '').trim().toLowerCase();
+  return address.length <= 320 && SEARCHABLE_ADDRESS.test(address);
+}
+
+/**
+ * The searches of listMessagesFrom, one per broker: `{ searches, failed }`. `searches` maps the
+ * broker's address (normalizeBrokerAddress) to `{ after, terms }`: the earliest instant (ms) that
+ * counts and the addresses to ask for (the broker's address in its brokerAddressSearchForms and
+ * every exact form the app wrote to, such as a +tag), earliest first. The mailbox's own address is
+ * left out. A broker with an address unsafe in a search, or without a date bound, is never asked
+ * for: it is in `failed`.
+ */
+export function cimMessageSenders(senders, ownAddress) {
+  const own = normalizeBrokerAddress(ownAddress);
+  const searches = new Map();
+  const failed = new Set();
+  for (const sender of Array.isArray(senders) ? senders : []) {
+    const address = normalizeBrokerAddress(sender?.address);
+    if (!address || address === own) continue;
+    const terms = [...new Set([...brokerAddressSearchForms(address),
+      ...(Array.isArray(sender?.variants) ? sender.variants : [])
+        .map((variant) => String(variant ?? '').trim().toLowerCase())])].filter(Boolean);
+    const after = Date.parse(sender?.after ?? '');
+    if (!terms.every(cimSearchableAddress) || !Number.isFinite(after)) {
+      failed.add(address);
+      continue;
+    }
+    const known = searches.get(address);
+    searches.set(address, { after: Math.min(after, known?.after ?? Infinity),
+      terms: [...new Set([...(known?.terms ?? []), ...terms])] });
+  }
+  for (const address of failed) searches.delete(address);
+  return {
+    searches: new Map([...searches].sort(([leftAddress, left], [rightAddress, right]) =>
+      left.after - right.after || (leftAddress < rightAddress ? -1 : 1))),
+    failed: [...failed].sort(),
+  };
 }
 
 /** `<{transmissionId}@{sender domain}>`, or null when either part is unsafe in a header. */

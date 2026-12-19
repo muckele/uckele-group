@@ -3,6 +3,7 @@
 // only; nothing here sends or writes.
 import { randomUUID } from 'node:crypto';
 import { PURSUIT_REPLY_TYPES, PURSUIT_STAGES, pursuitStageRequestDigest } from '../storage/pursuitTrackerStorageContract.js';
+import { stopEmailsAfterTrackerEvent } from './pursueBrokerContact.js';
 import { getPursueCimReleaseReport } from './pursueCimRelease.js';
 import { buildGmailThreadUrl, foldPursuitStage, STAGE_LABELS, stageAfterReplyType } from './pursuitTracker.js';
 
@@ -31,10 +32,12 @@ async function mapWithConcurrency(items, limit, fn) {
   return results;
 }
 
-// The three inputs the stop route needs, from a release report.
+// The status and the three inputs the stop route needs, from a release report.
 function releaseOf(report) {
   return {
-    status: report.status,
+    // Never a normal status for a campaign whose hold couldn't be read.
+    status: report.hold.includes('unreadable') ? null : report.status,
+    onHold: report.hold.length > 0,
     canStop: report.actions.canStop,
     campaign: report.campaign ? { id: report.campaign.id, state: report.campaign.state,
       rowVersion: report.campaign.rowVersion, terminalRevision: report.campaign.terminalRevision } : null,
@@ -42,8 +45,9 @@ function releaseOf(report) {
 }
 
 /**
- * One tracker row. `release` is `{ status, canStop, campaign }`, or null when its report could
- * not be read. Only an admin gets `gmailThreadUrl` and `needsAction.replyId`.
+ * One tracker row. `release` is `{ status, onHold, canStop, campaign }`, or null when its report could
+ * not be read; `status` is null when only its hold couldn't be. Only an admin gets `gmailThreadUrl`
+ * and `needsAction.replyId`.
  */
 export function buildPursuedDealRow({ bundle, projection, release, role, gmailAddress }) {
   const isAdmin = role === 'admin';
@@ -203,9 +207,11 @@ function validateOwnerEventInput(kind, input) {
 
 /**
  * One owner write on a pursued deal (spec 2026-11-04 §6.2): `kind` is `reply-type`,
- * `stage-move` or `acknowledge`. Tracker only: it appends an owner event and never touches a
- * campaign, a CRM record or an owner decision (§6.3). The deal's current stage is folded fresh at
- * request time; the response row is read back the same role-safe way as the list (also on replay).
+ * `stage-move` or `acknowledge`. It appends an owner event and never touches a CRM record or an
+ * owner decision (§6.3). What the owner says in it counts for the emails, which stop at once:
+ * every one to the broker when they replied, else this deal's (`emailsStopped`,
+ * stopEmailsAfterTrackerEvent). The deal's current stage is folded fresh at request time; the
+ * response row is read back the same role-safe way as the list (also on replay).
  */
 export async function recordPursuitOwnerEvent({ storage, config, opportunityId, kind, input, actor, role,
   now = new Date() } = {}) {
@@ -232,8 +238,10 @@ export async function recordPursuitOwnerEvent({ storage, config, opportunityId, 
   const requestDigest = pursuitStageRequestDigest({ ...command, stage: kind === 'stage-move' ? stage : null });
   const result = await storage.recordPursuitStageEvent({ ...command, requestDigest });
   if (!result.applied && !result.replay) return refusal(result.conflict);
+  const emailsStopped = kind === 'acknowledge' ? null
+    : await stopEmailsAfterTrackerEvent({ storage, event: result.event, now: at, actor });
 
   const row = await getPursuedDealRow({ storage, config, opportunityId, role, now: at });
   if (!row) return refusal('not_pursued');
-  return { ok: true, status: 200, row, replay: result.replay };
+  return { ok: true, status: 200, row, replay: result.replay, emailsStopped };
 }
