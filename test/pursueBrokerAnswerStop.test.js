@@ -203,8 +203,9 @@ test('a reply with a changed subject starts a new Gmail thread and still answers
 
 test('an auto-reply or a bounce about one listing leaves the others running', async (t) => {
   const w = await twoListingsSent(t);
-  w.replyTo('a', 'Out of office until Monday.', { autoSubmitted: 'auto-replied' });
-  w.writes('Out of office until Monday.', { autoSubmitted: 'auto-replied' });
+  const outOfOffice = { subject: 'Out of office until Monday', autoSubmitted: 'auto-replied' };
+  w.replyTo('a', 'Back Monday.', outOfOffice);
+  w.writes('Back Monday.', outOfOffice);
   const auto = await w.poll();
   assert.deepEqual([auto.autoReplies, auto.stoppedElsewhere], [2, 0], JSON.stringify(auto));
   assert.deepEqual(['a', 'b'].map((suffix) => w.campaign(suffix).state), ['active-follow-up', 'active-follow-up']);
@@ -252,6 +253,21 @@ test('an automatic email from the broker\'s own address, like an NDA from their 
     [['stopped', 'broker_replied_elsewhere'], ['stopped', 'broker_replied_elsewhere']]);
   assert.equal(w.campaign('c').state, 'active-follow-up');
 });
+
+// Their CRM answers for them and stamps it as an automatic reply.
+for (const stamp of [{ autoSubmitted: 'auto-replied' }, { xAutoreply: 'yes' }, { precedence: 'auto_reply' }]) {
+  test(`the broker's "under LOI, sign this NDA" stamped ${JSON.stringify(stamp)} stops every listing`, async (t) => {
+    const w = await twoListingsSent(t);
+    w.replyTo('a', 'This business is under LOI. For other listings, please sign the attached NDA.',
+      { subject: 'Re: CIM / NDA request', ...stamp });
+    const summary = await w.poll();
+    assert.deepEqual([summary.responded, summary.autoReplies, summary.stoppedElsewhere], [1, 0, 1],
+      JSON.stringify(summary));
+    assert.deepEqual(w.ended('a'), ['responded', 'reply_received']);
+    assert.deepEqual(w.ended('b'), ['stopped', 'broker_replied_elsewhere']);
+    await nothingMoreTo(w);
+  });
+}
 
 for (const [name, body, headers] of [
   // R4: Exchange marks its out-of-office as auto-generated; the subject says what it is.

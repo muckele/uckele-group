@@ -3,12 +3,13 @@
 //   ours        its Message-ID is one of our transmissions (or its Gmail id is a stored send)
 //   owner       From is the connected mailbox, and it is not a transmission
 //   bounce      a mailer-daemon sender, or multipart/report; report-type=delivery-status
-//   auto-reply  an out-of-office or vacation reply, or a read receipt (isOutOfOffice; a subject
-//               alone is never enough): never a broker's reply; and, unless it comes from a
-//               broker's own address, any other automatic mail: Auto-Submitted other than "no",
-//               Precedence bulk / junk
-//   reply       automatic mail from a broker's own address (an NDA their system sends, their
-//               newsletter), never read for stop words: the broker wrote
+//   auto-reply  an out-of-office or vacation reply, or a read receipt (isOutOfOffice): never a
+//               broker's reply; and, unless it comes from a broker's own address, any other
+//               automatic mail: an auto-reply stamp, Auto-Submitted other than "no", Precedence
+//               bulk / junk
+//   reply       automatic mail from a broker's own address (an NDA or an "it's under LOI" their
+//               system sends, their newsletter), however it is stamped; never read for stop
+//               words: the broker wrote
 //   stop        a stop word as a whole word in the first 4096 characters of the text part
 //   reply       anything else from someone else (the match is on the thread, not the sender)
 // The body prefix is read here and nowhere else; it is never returned or stored.
@@ -17,7 +18,7 @@ import { CIM_BODY_PREFIX_CHARS } from './cimMailProvider.js';
 export const PURSUE_CIM_REPLY_CLASSES = Object.freeze(['ours', 'owner', 'bounce', 'auto-reply',
   'stop', 'reply']);
 
-const AUTO_PRECEDENCE = new Set(['auto_reply', 'bulk', 'junk']);
+const AUTO_PRECEDENCE = new Set(['bulk', 'junk']);
 // Whole words: a letter, digit, underscore or hyphen on either side breaks the match, so
 // "non-stop", "stopped" and "unsubscribed" are not stop words.
 const STOP_WORDS = /(?<![\p{L}\p{N}_-])(?:stop|unsubscribe|remove\s+me|do\s+not\s+contact)(?![\p{L}\p{N}_-])/iu;
@@ -63,31 +64,38 @@ function isBounce(from, contentType) {
 
 // The start of an out-of-office reply's or a read receipt's subject, as Outlook, Exchange, Gmail
 // and common vacation responders write it.
-const OUT_OF_OFFICE_SUBJECT = /^\s*(?:automatic\s+reply\s*:|auto[-\s]?reply|away\s*:|out\s+of\s+(?:the\s+)?office|ooo(?![\p{L}\p{N}])|read\s*:)/iu;
+const OUT_OF_OFFICE_SUBJECT = /^\s*(?:automatic\s+reply\s*:|auto[-\s]?reply|away\s*:|(?:i(?:['’]m|\s+am)\s+(?:currently\s+)?)?(?:out\s+of\s+(?:the\s+)?office|on\s+vacation)|ooo(?![\p{L}\p{N}])|read\s*:)/iu;
 
-/**
- * An out-of-office or vacation reply, or a read receipt. Some marks say so alone: RFC 3834
- * auto-replied, X-Autoreply, X-Autorespond, Precedence auto_reply, a disposition-notification
- * report. A subject that says so counts only on mail stamped Auto-Submitted (other than "no"),
- * as Outlook and Exchange stamp their out-of-office "auto-generated". Nothing weaker will do: a
- * person may type "OOO until Monday" above a real answer, Outlook may add X-Auto-Response-Suppress
- * to typed mail, and a broker's newsletter is bulk; a missed reply is worse than a false stop.
- * These are read before other automatic mail.
- */
-function isOutOfOffice(headers) {
-  const autoSubmitted = headerText(headers.autoSubmitted).toLowerCase();
-  if (/^auto-replied\s*(?:;|$)/.test(autoSubmitted)) return true;
-  if (['xAutoreply', 'xAutorespond'].some((key) => headerText(headers[key]))) return true;
-  if (headerText(headers.precedence).toLowerCase() === 'auto_reply') return true;
-  if (reportType(headers.contentType) === 'disposition-notification') return true;
-  return OUT_OF_OFFICE_SUBJECT.test(headerText(headers.subject)) && Boolean(autoSubmitted) && autoSubmitted !== 'no';
+/** Stamped as an automatic reply: X-Autoreply, X-Autorespond or Precedence auto_reply. */
+function hasAutoReplyStamp(headers) {
+  return ['xAutoreply', 'xAutorespond'].some((key) => headerText(headers[key]))
+    || headerText(headers.precedence).toLowerCase() === 'auto_reply';
 }
 
-/** Any other automatic mail: generated or notified by a system, or bulk. */
-function isAutomatic(headers) {
+/** Auto-Submitted says a system sent it (any value but "no"; RFC 3834). */
+function isAutoSubmitted(headers) {
   const autoSubmitted = headerText(headers.autoSubmitted).toLowerCase();
-  if (autoSubmitted && autoSubmitted !== 'no') return true;
-  return AUTO_PRECEDENCE.has(headerText(headers.precedence).toLowerCase());
+  return Boolean(autoSubmitted) && autoSubmitted !== 'no';
+}
+
+/**
+ * An out-of-office or vacation reply, or a read receipt: a disposition-notification report, or a
+ * subject that says so on mail stamped automatic, as Outlook and Exchange stamp their
+ * out-of-office "auto-generated". Neither half will do alone: a broker's CRM stamps "under LOI,
+ * sign this NDA" auto-replied, a person may type "OOO until Monday" above a real answer, Outlook
+ * may add X-Auto-Response-Suppress to typed mail, and a broker's newsletter is bulk; a missed
+ * reply is worse than a false stop. These are read before other automatic mail.
+ */
+function isOutOfOffice(headers) {
+  if (reportType(headers.contentType) === 'disposition-notification') return true;
+  return OUT_OF_OFFICE_SUBJECT.test(headerText(headers.subject))
+    && (isAutoSubmitted(headers) || hasAutoReplyStamp(headers));
+}
+
+/** Any other automatic mail: generated, notified or answered by a system, or bulk. */
+function isAutomatic(headers) {
+  return isAutoSubmitted(headers) || hasAutoReplyStamp(headers)
+    || AUTO_PRECEDENCE.has(headerText(headers.precedence).toLowerCase());
 }
 
 function comparableLine(line) {

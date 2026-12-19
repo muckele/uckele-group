@@ -1020,7 +1020,7 @@ test('PostgreSQL reply poller: gmail-thread evidence, ours, owner, bounce, auto-
   inject('owner', { from: SENDER, messageId: '<CAowner@mail.gmail.com>' }, 'Calling you now.');
   inject('bounce', { from: 'MAILER-DAEMON@googlemail.com',
     contentType: 'multipart/report; report-type=delivery-status' }, 'Delivery failed.');
-  inject('auto', { autoSubmitted: 'auto-replied' }, 'Out of office.');
+  inject('auto', { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-replied' }, 'Out of office.');
   const poll = () => runPursueCimReplyPoll({ storage, mailProvider: mailbox, now });
 
   const first = await poll();

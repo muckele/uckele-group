@@ -407,14 +407,15 @@ and contact your engineer. Don't go on to step 6.
     to that address if that came earlier: a Pursue email, a Request CIM email Gmail or the mail
     provider accepted, or another email the app logged as sent to them. Email from before all of
     those doesn't count.
-  - An automatic email from the broker's own address counts as them writing: an NDA their system
-    sends, or their newsletter. An out-of-office or vacation reply, a read receipt and a delivery
-    failure (bounce) never do. The app knows an out-of-office by its standard auto-reply headers,
-    and a read receipt by its report type. A subject starting "Automatic reply:", "Autoreply",
-    "Auto-reply", "Away:", "Out of Office", "Out of the office", "OOO" or "Read:" counts only on
-    mail stamped Auto-Submitted, as Outlook and Exchange stamp their out-of-office. An email the
-    broker typed doesn't carry that stamp, so it stops them whatever its subject. An out-of-office
-    the app can't recognize, such as one in another language, stops them too.
+  - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
+    under LOI" their system sends, even one stamped as an automatic reply, or their newsletter. An
+    out-of-office or vacation reply, a read receipt and a delivery failure (bounce) never do. The
+    app knows a read receipt by its report type, and an out-of-office by two things together: it
+    is stamped as automatic mail, and its subject starts with "Automatic reply:", "Autoreply",
+    "Auto-reply", "Away:", "Out of Office", "Out of the office", "I'm out of the office", "On
+    vacation", "OOO" or "Read:". An email the broker typed doesn't carry that stamp, so it stops
+    them whatever its subject. An out-of-office with any other subject, such as one in another
+    language, stops them too.
   - `bob+deals@firm.com` and `bob@firm.com` are the same broker, for the one-a-day limit and for
     stopping. Emails still go to the exact address on the listing.
   - If they answer with a stop word ("stop", "remove me"), their address is also suppressed for

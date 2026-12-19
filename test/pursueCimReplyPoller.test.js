@@ -142,7 +142,7 @@ test('owner reply stops with owner_replied', async (t) => {
 test('auto-reply is logged and follow-ups continue', async (t) => {
   const world = await sentWorld(t);
   const before = world.terminalEvents();
-  const autoReply = world.inject({ autoSubmitted: 'auto-replied' },
+  const autoReply = world.inject({ subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-replied' },
     'I am out of the office. Please stop by next week.');
   const summary = await world.poll();
   assert.equal(summary.autoReplies, 1, JSON.stringify(summary));
@@ -212,7 +212,7 @@ test('a reply that only quotes our "stop" footer does not suppress', async (t) =
 
 test('expired checkpoint falls back to per-thread reads and processes no message twice', async (t) => {
   const world = await sentWorld(t);
-  world.inject({ xAutoreply: 'yes' }, 'Out of office.');
+  world.inject({ subject: 'Out of office', xAutoreply: 'yes' }, 'Back Monday.');
   const first = await world.poll();
   assert.equal(first.processed, 2, JSON.stringify(first));
   assert.equal(first.autoReplies, 1);
@@ -549,7 +549,7 @@ test('no message body is persisted', async (t) => {
   const world = await sentWorld(t);
   const marker = 'BODY-MARKER-7f3a9c';
   world.inject({ from: `Assistant <${COLLEAGUE}>` }, `Here is the teaser. ${marker} Call me anytime.`);
-  world.inject({ autoSubmitted: 'auto-replied' }, `Out of office ${marker}-auto`);
+  world.inject({ subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-replied' }, `Out of office ${marker}-auto`);
   const summary = await world.poll();
   assert.equal(summary.processed, 3, JSON.stringify(summary));
   const tables = world.database.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)

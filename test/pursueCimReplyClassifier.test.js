@@ -75,7 +75,7 @@ test('each auto-reply header marks an auto-reply', () => {
   }
 });
 
-test('an automatic email from a broker\'s own address is their reply; only an out-of-office is not', () => {
+test('an automatic email from a broker\'s own address is their reply, however it is stamped; only an out-of-office subject is not', () => {
   // The broker's system sends an NDA, or their newsletter goes out marked as bulk mail: the broker
   // wrote. It is never read as an opt-out, whatever its footer says.
   for (const headers of [{ autoSubmitted: 'auto-generated' }, { autoSubmitted: 'auto-notified' },
@@ -83,10 +83,22 @@ test('an automatic email from a broker\'s own address is their reply; only an ou
     assert.equal(classify(message({ headers, bodyPrefix: 'Sign here. To unsubscribe, click below.' }),
       { fromBroker: true }), 'reply', JSON.stringify(headers));
   }
-  // An out-of-office or vacation reply is not.
-  for (const headers of [{ autoSubmitted: 'auto-replied' }, { autoSubmitted: 'Auto-Replied; vacation' },
-    { xAutoreply: 'yes' }, { xAutorespond: 'Out of office' }, { precedence: 'auto_reply' }]) {
-    assert.equal(classify(message({ headers }), { fromBroker: true }), 'auto-reply', JSON.stringify(headers));
+  // An auto-reply stamp alone hides nothing: their CRM answers with it too ("under LOI, sign this NDA").
+  for (const stamp of [{ autoSubmitted: 'auto-replied' }, { autoSubmitted: 'Auto-Replied; vacation' },
+    { xAutoreply: 'yes' }, { xAutorespond: 'yes' }, { precedence: 'auto_reply' }]) {
+    for (const subject of [null, 'Re: Acme Plumbing', 'NDA for Acme Plumbing', 'Vacation rentals: NDA attached']) {
+      const headers = { ...stamp, subject };
+      assert.equal(classify(message({ headers, bodyPrefix: 'It is under LOI. Sign the NDA. To unsubscribe, click below.' }),
+        { fromBroker: true }), 'reply', JSON.stringify(headers));
+      assert.equal(classify(message({ headers }), { fromBroker: false }), 'auto-reply', JSON.stringify(headers));
+    }
+    // The same stamp under an out-of-office subject is an out-of-office.
+    for (const subject of ['Automatic reply: Acme Plumbing', 'Out of Office Re: Acme Plumbing',
+      "I'm out of the office until Monday", 'I am currently out of office', 'On vacation until 11/4']) {
+      const headers = { ...stamp, subject };
+      assert.equal(classify(message({ headers, bodyPrefix: 'Please stop by later.' }), { fromBroker: true }),
+        'auto-reply', JSON.stringify(headers));
+    }
   }
   // Nor is a delivery failure, from the broker's address or not.
   assert.equal(classify(message({ headers: { contentType: 'multipart/report; report-type=delivery-status',
@@ -95,11 +107,6 @@ test('an automatic email from a broker\'s own address is their reply; only an ou
 
 test('out-of-office replies and read receipts are never a broker\'s reply', () => {
   const outOfOffice = [
-    // Marks that alone mean an automatic reply.
-    { autoSubmitted: 'Auto-Replied; vacation' },
-    { xAutoreply: 'yes' },
-    { xAutorespond: 'Out of office' },
-    { precedence: 'auto_reply' },
     { contentType: 'multipart/report; report-type=disposition-notification; boundary="b"' },
     // An out-of-office or read-receipt subject on mail stamped Auto-Submitted.
     { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-generated' },
