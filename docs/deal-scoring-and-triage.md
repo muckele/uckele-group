@@ -4,9 +4,9 @@ Phase 3A turns Deal Hunter scoring into a durable, explainable operator decision
 
 ## What the score is, and is not
 
-`fitScore` is the `deal-hunter-fit-v2.1` score. Phase 3A did not change the acquisition scoring philosophy; it recorded the one already in production. Phase 3A.1 corrected which keyword occurrences count (see [Semantic matching](#semantic-matching)) without touching a single weight, threshold, band, cap or gate. An optional ledger is threaded through the existing scorer and observes each rule as it fires, so the number in the queue is the number the scorer computed, by construction rather than by approximation. A 506-case frozen corpus asserts this case by case.
+`fitScore` is the `deal-hunter-fit-v3` score. v3 applies the owner's criteria of 2026-12-16 (see [Acquisition criteria](#acquisition-criteria)). Before it, Phase 3A recorded the scoring already in production, and Phase 3A.1 (`v2.1`) corrected which keyword occurrences count (see [Semantic matching](#semantic-matching)). An optional ledger is threaded through the existing scorer and observes each rule as it fires, so the number in the queue is the number the scorer computed, by construction rather than by approximation. A 506-case frozen corpus asserts this case by case.
 
-A future scoring philosophy change must ship under a new rules version. It must not be called `deal-hunter-fit-v2`.
+A future scoring philosophy change must ship under a new rules version. It must not reuse an earlier version's name.
 
 Three readings are kept separate and are never combined into one number:
 
@@ -18,9 +18,25 @@ Three readings are kept separate and are never combined into one number:
 
 A high score with low confidence is a research task, not a contact task. That is why confidence is a separate column and a separate sort key rather than a discount applied to the score.
 
+## Acquisition criteria
+
+The limits live in one place, `server/services/acquisitionCriteria.js`, and the scorer and the must-have checks both read them. The paused Stage 2 reads the earnings limits from there too.
+
+| Limit | Value |
+| --- | --- |
+| Annual earnings | $350K to $1.25M |
+| Asking price | up to $2M |
+| Price to earnings multiple | up to 4x |
+| Annual revenue | $1M to $5M |
+| Years in business | 5 or more |
+
+A value outside a limit keeps the listing below high fit. A cell that cannot be read as one clear number goes to the owner, never to automatic Pursue: two amounts, "over $1M", "from $900K", "under 10 years", or two sources that disagree about a limit.
+
+A problem in the listing text (a lawsuit, a turnaround or distressed sale, falling revenue or profit) also keeps it below high fit when the listing plainly says it. Wording that may mean a problem goes to the owner.
+
 ## Dimensions
 
-Every point, cap, and gate is attributed to one of seven dimensions. These describe the existing v2 rules; they are not a new weighting.
+Every point, cap, and gate is attributed to one of seven dimensions. The dimensions are the same in every rules version.
 
 | Dimension | Covers |
 | --- | --- |
@@ -144,17 +160,21 @@ A refresh is bounded and resumable. Pass `opportunityIds` to scope it. A failure
 
 | | Value |
 | --- | --- |
-| Previous rules version | `deal-hunter-fit-v2` |
-| Current rules version | `deal-hunter-fit-v2.1` |
-| Semantic matcher version | `deal-semantic-matcher-v1` |
+| Previous rules version | `deal-hunter-fit-v2.1` |
+| Current rules version | `deal-hunter-fit-v3` |
+| Semantic matcher version | `deal-semantic-matcher-v2` |
+| Scoring profile version | `deal-hunter-profile-v2` |
+| Criteria profile version | `uckele-criteria-v2` |
 
 A rules bump stales every stored `score_fingerprint`, so every opportunity is rescored. That is intended: a score computed under retired semantics must not be served as current. What is **not** intended is treating that rewrite as something a human must re-review.
 
 `changed_since_review` therefore compares `reviewed_semantic_digest` against `semantic_digest` — conclusions against conclusions. A rescore that reproduces the same conclusions is a **version-only rewrite**: the row is updated, no `opportunity.rescored` event is emitted, and the operator's review stands. Rows reviewed before digests existed fall back to the previous fingerprint comparison.
 
+A pursued listing whose conclusions did change keeps its email campaign on hold until the owner clicks **Request SIM** again. That approves the listing as it reads now, and the same campaign goes on.
+
 Before any broad rescore, run the preview (`POST /api/admin/deal-hunter/scores/refresh/preview`). It writes nothing and reports newly scored, unchanged, version-only, semantic change, score/classification/gate change, evidence-only change, high-fit and watchlist movement both ways, newly gated and gates lifted, and how many operator-prioritized and reviewed rows are affected. Execute only once those counts look right.
 
-**Rollback:** v2.1 is additive in storage terms — two nullable columns and a corrected matcher. Reverting the code returns scoring to v2 semantics; stored rows keep their `rules_version`, so a row's provenance is always legible. The demonstrated v2 false positives would return.
+**Rollback:** v3 adds no columns. Reverting the code returns scoring to v2.1 semantics; stored rows keep their `rules_version`, so a row's provenance is always legible. The Postgres inbox function names the criteria version, so a Postgres rollback also needs the previous version of that function.
 
 ## Machine ownership versus operator ownership
 
