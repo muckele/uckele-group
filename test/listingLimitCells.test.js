@@ -249,6 +249,49 @@ test('sources that disagree on a limit go to the owner when one of them is outsi
   assert.ok(implied.notes.includes('Sources disagree on profit multiple'));
 });
 
+// Fewer filled fields, so this copy is the one that is dropped.
+const dropped = (overrides) => ({ 'Annual Revenue': '', 'Years Established': '', County: '', 'Broker Name': '', ...overrides });
+
+test('what the dropped copy of a listing says still reaches the owner', () => {
+  for (const [kept, other, note] of [
+    [{ Franchise: 'No' }, { Franchise: 'Yes' }, 'Another copy says this is a franchise'],
+    [{}, { Description: 'This is a franchise resale with royalties to the franchisor.' }, 'Another copy says this is a franchise'],
+    [{}, { Industry: 'Restaurants' }, 'Another copy lists the industry as "Restaurants" · Another copy names restaurant'],
+    [{}, { Industry: 'Manufacturing' }, 'Another copy lists the industry as "Manufacturing"'],
+    [{}, { Description: 'A lawsuit is pending against the company.' }, 'Another copy says: lawsuit'],
+    [{}, { Description: 'Revenue is down 30% this year.' }, 'Another copy says: revenue is down'],
+  ]) {
+    for (const [first, second] of [[kept, dropped(other)], [dropped(other), kept]]) {
+      const result = merged(first, second);
+      assert.deepEqual([result.group, result.notes.join(' · ')], ['review', note], note);
+    }
+  }
+  // A third copy does not lose what the second one said.
+  const copies = [read({ Franchise: 'No' }), read({ ...dropped({ Franchise: 'Yes' }), 'Listing URL': 'https://b.example.invalid/9' }),
+    read({ ...dropped({}), 'Listing URL': 'https://c.example.invalid/8' })];
+  const [deal, ...rest] = dedupeDeals(copies.map((copy, index) => ({ ...copy, sourceId: `sheet-${index}`, id: `sheet-${index}:${copy.id}` })));
+  assert.equal(rest.length, 0);
+  assert.equal(deal.sourceRecords.length, 3);
+  assert.deepEqual(judge(deal).notes, ['Another copy says this is a franchise']);
+});
+
+test('a dropped copy that says nothing against the listing changes nothing', () => {
+  for (const other of [{}, { Franchise: 'No' }, { Industry: '' }, { Industry: 'Other' }, { Industry: 'Service Businesses' },
+    { Industry: 'Building & Construction' }, { Industry: 'Plumbing' }, { Description: '' },
+    { Industry: '', Description: 'Serves restaurants and retail stores.' }, { Description: 'No lawsuits. Not a franchise.' }]) {
+    const result = merged({}, dropped(other));
+    assert.deepEqual([result.group, result.notes], ['auto', []], JSON.stringify(other));
+  }
+});
+
+test('a description taken from the other copy is scored', () => {
+  const alone = imported();
+  const result = merged({ Description: '' }, dropped({ Description: strong }));
+  assert.deepEqual([result.group, result.score], ['auto', alone.score]);
+  const sued = merged({ Description: '' }, dropped({ Description: `${strong} A lawsuit is pending against the company.` }));
+  assert.equal(sued.group, 'below-review');
+});
+
 test('sources that agree, or differ inside the limits, stay automatic', () => {
   assert.equal(merged({}, {}).group, 'auto');
   assert.equal(merged({}, { 'Asking Price': '$1,590,000', 'Years Established': '22' }).group, 'auto');

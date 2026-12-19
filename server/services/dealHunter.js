@@ -941,9 +941,7 @@ function normalizeDealRecord(rawRow = {}, source = {}) {
   const scoringDescription = normalizeMultilineText(getField(written, descriptionHeaders), scoringTextMaxLength);
   const yearsCell = normalizeText(getField(written, yearsHeaders), 200);
   const scoringYearsEstablished = parseYearsEstablished(yearsCell);
-  // One field per line: a name such as "Owner Not Involved" never runs into the description.
-  const fullText = normalizeMultilineText([name, industry, scoringDescription, city, county, state, remoteFlag, franchiseFlag]
-    .filter(Boolean).join('\n'), 24000);
+  const fullText = textToScore({ name, industry, scoringDescription, city, county, state, remoteFlag, franchiseFlag });
 
   return {
     id,
@@ -1074,6 +1072,12 @@ function withoutPlaces(text, deal) {
   return result;
 }
 
+/** One field per line: a name such as "Owner Not Involved" never runs into the description. */
+function textToScore(deal) {
+  return normalizeMultilineText([deal.name, deal.industry, deal.scoringDescription ?? deal.description, deal.city, deal.county,
+    deal.state, deal.remoteFlag, deal.franchiseFlag].filter(Boolean).join('\n'), 24000);
+}
+
 function categoryText(deal) {
   return withoutPlaces(deal.fullText, deal);
 }
@@ -1116,6 +1120,39 @@ function excludedCategoryMatches(deal) {
   const aboutOthers = trade || (namesTargetIndustry(identity)
     && everywhere.every((term) => onlyNamesCustomersOrTools(deal.scoringDescription ?? deal.description, term)));
   return aboutOthers ? { excluded: [], mentioned: everywhere } : { excluded: everywhere, mentioned: [] };
+}
+
+// "Other", "Service Businesses" and "Building & Construction" do not say the listing is something else.
+const genericIndustryWords = /\b(?:other|all|general|misc(?:ellaneous)?|various|unknown|n\/?a|not|specified|services?|business(?:es)?|compan(?:y|ies)|industr(?:y|ies)|personal|consumer|home|commercial|residential|building|buildings|construction|contractors?|trades?|maintenance|repairs?|and)\b/gi;
+
+/**
+ * What a dropped copy of a listing says against it and the kept copy does not, as questions for the
+ * owner: { gates, industry }. Both are read in full, so this runs only where two copies merge.
+ */
+function otherCopyQuestions(kept, dropped) {
+  // A copy without an industry is read as the same trade.
+  const other = { ...dropped, industry: dropped.industry || kept.industry };
+  other.fullText = textToScore(other);
+  if (other.fullText === kept.fullText) return {};
+  const problems = (deal) => {
+    const narrative = matchDealNarrative(deal.fullText, profile);
+    return [...narrative.matches.financialRisk, ...narrative.unclearRedFlags];
+  };
+  const excluded = excludedCategoryMatches(other).excluded;
+  // Copies mostly carry the same description, and then there is nothing more to read.
+  const sameWords = ['name', 'scoringDescription'].every((field) => other[field] === kept[field]);
+  const risks = sameWords ? [] : problems(other);
+  const notTarget = (industry) => /[a-z]/i.test(String(industry || '').replace(genericIndustryWords, ' ')) && !namesTargetIndustry(industry);
+  const gates = [
+    franchiseEvidence(other) === 'named' && franchiseEvidence(kept) !== 'named' ? 'Another copy says this is a franchise' : '',
+    excluded.length > 0 && excludedCategoryMatches(kept).excluded.length === 0 ? `Another copy names ${excluded[0]}` : '',
+    risks.length > 0 && problems(kept).length === 0 ? `Another copy says: ${risks.slice(0, 3).join('; ')}` : '',
+  ].filter(Boolean).join(' · ');
+  return {
+    ...(gates ? { gates } : {}),
+    ...(notTarget(other.industry) && !notTarget(kept.industry)
+      ? { industry: `Another copy lists the industry as "${normalizeText(other.industry, 60)}"` } : {}),
+  };
 }
 
 function dealFieldPresent(value) {
@@ -2675,6 +2712,13 @@ function mergeCanonicalDealOsRecords(current, incoming) {
     }
   }
 
+  const toRead = (record) => {
+    const deal = { ...record, scoringDescription: record.descriptionAsWritten ?? record.description };
+    return { ...deal, fullText: textToScore(deal) };
+  };
+  const questions = { ...otherCopyQuestions(toRead(merged), toRead(incoming)), ...merged.limitQuestions };
+  if (Object.keys(questions).length > 0) merged.limitQuestions = questions;
+
   merged.brokerContacts = normalizeBrokerContacts([...(current.brokerContacts || []), ...(incoming.brokerContacts || [])]);
   const preferred = merged.brokerContacts[0];
   if (preferred) {
@@ -3616,7 +3660,8 @@ function mergeSyndicatedDeals(canonical, duplicate, decision) {
     }
   }
 
-  const limitQuestions = limitQuestionsBetween(canonical, duplicate);
+  merged.fullText = textToScore(merged);
+  const limitQuestions = { ...otherCopyQuestions(merged, duplicate), ...limitQuestionsBetween(canonical, duplicate) };
   const canonicalListingIdentity = normalizeListingIdentity(canonical.listingUrl);
   const contacts = normalizeBrokerContacts([
     ...(canonical.brokerContacts || []).map((contact) => contactWithProvenance(contact, canonical, {

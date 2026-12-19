@@ -110,11 +110,8 @@ const limitChecks = Object.freeze([
   ['yearsEstablished', evaluateAge],
 ]);
 
-// A limit whose cell or sources do not settle it is the owner's to decide (see readLimitCells).
-function evaluateLimit([field, evaluate], deal, profile) {
+function evaluateLimit(evaluate, deal, profile) {
   const result = evaluate(asJudged(deal), profile);
-  const note = deal.limitQuestions?.[field];
-  if (note) return { ...result, ownerDecides: true, note };
   // Unknown only because a cell it is worked out from could not be read, not because nothing was said.
   const unread = result.outcome === 'unknown' && deal.scoringAmounts && evaluate(deal, profile).outcome !== 'unknown';
   return unread ? { ...result, ownerDecides: true } : result;
@@ -137,14 +134,13 @@ export function limitQuestionsBetween(deal = {}, other = {}) {
     .filter(([, value]) => value !== null && value !== undefined && value !== '')) };
   const readings = [filled, ...theirs.map(([field, value]) => ({ ...filled, [field]: value })),
     { ...filled, ...Object.fromEntries(theirs) }];
-  const questions = {};
+  const questions = { ...other.limitQuestions, ...deal.limitQuestions };
   for (const [field, evaluate] of limitChecks) {
+    if (questions[field]) continue;
     const results = readings.map((reading) => evaluate(reading, profile));
     const disagree = results.some((result) => result.outcome === 'pass')
       && results.some((result) => result.outcome === 'fail' || result.ownerDecides);
-    const note = deal.limitQuestions?.[field] || other.limitQuestions?.[field]
-      || (disagree ? `Sources disagree on ${limitCellLabels[field].toLowerCase()}` : '');
-    if (note) questions[field] = note;
+    if (disagree) questions[field] = `Sources disagree on ${limitCellLabels[field].toLowerCase()}`;
   }
   return questions;
 }
@@ -182,11 +178,15 @@ function evaluateGates(deal) {
 }
 
 export function evaluateDealCriteria(deal = {}, { profile = getDealCriteriaProfile() } = {}) {
+  // What a cell or another copy of the listing leaves open is the owner's to decide (see
+  // readLimitCells and otherCopyQuestions).
+  const asked = (field, entry) => (deal.limitQuestions?.[field]
+    ? { ...entry, ownerDecides: true, note: deal.limitQuestions[field] } : entry);
   const mustHaves = [
-    ...limitChecks.map((check) => evaluateLimit(check, deal, profile)),
+    ...limitChecks.map(([field, evaluate]) => asked(field, evaluateLimit(evaluate, deal, profile))),
     evaluateGeography(deal, profile),
-    evaluateIndustry(deal),
-    evaluateGates(deal),
+    asked('industry', evaluateIndustry(deal)),
+    asked('gates', evaluateGates(deal)),
   ];
   const failed = mustHaves.filter((entry) => entry.outcome === 'fail').map((entry) => entry.id);
   const unknown = mustHaves.filter((entry) => entry.outcome === 'unknown').map((entry) => entry.id);
