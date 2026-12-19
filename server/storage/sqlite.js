@@ -11854,7 +11854,7 @@ ${cimCapacityConsumeTriggerSql}
           return groupBrokerContacts({
             conversations: read(`SELECT v.id, v.recipient_address, v.gmail_thread_id, v.state
               FROM deal_hunter_broker_conversations v${scope}`),
-            campaigns: read(`SELECT c.id, c.conversation_id, c.opportunity_id, c.state,
+            campaigns: read(`SELECT c.id, c.conversation_id, c.opportunity_id, c.state, c.reason_code,
                 c.terminal_revision, c.row_version, c.created_at,
                 e.created_at AS enrollment_created_at
               FROM deal_hunter_cim_campaigns c

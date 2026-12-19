@@ -808,6 +808,27 @@ test('a broker\'s answer recorded outside Gmail counts, the same from both adapt
   assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: 'nobody@firm.test' }), []);
 });
 
+test('a campaign stopped because its broker wrote is their answer on its own, the same from both adapters', async (t) => {
+  const { storage, database } = openStorage(t);
+  const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',
+    supabaseServiceRoleKey: 'synthetic' } }, { client: postgrestOver(database) });
+  const ended = [['a', 'stopped', 'broker_replied_elsewhere', true], ['b', 'responded', 'reply_received', true],
+    ['c', 'stopped', 'campaign_stopped', false], ['d', 'stopped', 'owner_replied', false]];
+  for (const [suffix, state, reason] of ended) {
+    seedConversation(database, suffix);
+    database.prepare('UPDATE deal_hunter_cim_campaigns SET state = ?, reason_code = ? WHERE id = ?')
+      .run(state, reason, `campaign-${suffix}`);
+  }
+  const all = await storage.listPursueBrokerContacts();
+  assert.deepEqual(all.map((contact) => [contact.address, brokerAnswered(contact)]),
+    ended.map(([suffix, , , answered]) => [`broker-${suffix}@example.test`, answered]));
+  assert.deepEqual(await supabase.listPursueBrokerContacts(), all);
+  for (const contact of all) {
+    assert.deepEqual(await storage.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+    assert.deepEqual(await supabase.listPursueBrokerContacts({ recipientAddress: contact.address }), [contact]);
+  }
+});
+
 test('a broker\'s mail counts from the listing\'s enrollment or the app\'s first email to them, whichever came first', async (t) => {
   const { storage, database } = openStorage(t);
   const supabase = createSupabaseStorage({ storage: { supabaseUrl: 'https://example.test',

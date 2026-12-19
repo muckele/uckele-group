@@ -365,6 +365,8 @@ const OPEN_CAMPAIGN_STATES = new Set(['queued', 'waiting-on-eligibility', 'initi
 // Accepted, still at the provider, or with an unknown outcome: the broker may have this email.
 export const POSSIBLY_SENT_TRANSMISSION_STATES = Object.freeze(['accepted', 'provider-pending', 'ambiguous']);
 export const BROKER_ANSWER_CLASSIFICATIONS = Object.freeze(['reply', 'stop']);
+// Why a campaign stopped when its broker answered about another listing, or in a new email.
+export const BROKER_REPLIED_ELSEWHERE = 'broker_replied_elsewhere';
 // An outbound CRM email in one of these states was accepted by the provider: the app sent it.
 export const SENT_COMMUNICATION_STATES = Object.freeze(['accepted', 'delivered', 'delayed', 'bounced',
   'complained', 'replied']);
@@ -506,7 +508,8 @@ function byInstant(left, right, instantKey, idKey) {
  * - `otherAnswers`: what the broker wrote outside the owner's Gmail (brokerOtherAnswers), as
  *   `{ id, at }`, oldest first;
  * - `responded`: a conversation or campaign to the address already ended because the broker
- *   answered, including one recorded before messages were logged.
+ *   answered, on any listing. That alone counts for good, whatever later happens to the message or
+ *   the CRM record it came from;
  * - `variants`: every exact form of the address the app wrote to, lowercased, with the address
  *   itself, so a mailbox search can ask for each;
  * - `firstContactAt`: from when the broker's mail counts: the earliest of the enrollment and
@@ -546,7 +549,7 @@ export function groupBrokerContacts({ conversations = [], campaigns = [], transm
   for (const row of campaigns) {
     const contact = ofConversation.get(row.conversation_id);
     if (!contact) continue;
-    if (row.state === 'responded') contact.responded = true;
+    if (row.state === 'responded' || row.reason_code === BROKER_REPLIED_ELSEWHERE) contact.responded = true;
     if (!OPEN_CAMPAIGN_STATES.has(row.state)) continue;
     contact.starts.push(row.created_at, row.enrollment_created_at);
     contact.openCampaigns.push({ campaignId: row.id, conversationId: row.conversation_id,

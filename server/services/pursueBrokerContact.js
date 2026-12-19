@@ -6,7 +6,7 @@
 // so a restart, a replay or an email sent from another listing never gets past them.
 import { createHash, randomUUID } from 'node:crypto';
 
-import { normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
+import { BROKER_REPLIED_ELSEWHERE, normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 
 // The sender's skip code for an email that waits for another day.
 export const BROKER_DAILY_LIMIT = 'recipient_daily_limit';
@@ -18,8 +18,6 @@ const JOB_RETRY_DELAY_MS = 30 * 60 * 1000;
 export const BROKER_ALREADY_REPLIED = 'broker_already_replied';
 export const BROKER_ALREADY_REPLIED_MESSAGE = 'This broker has already emailed you, so the app '
   + "won't email them. Write to them yourself.";
-// Why a campaign stopped when its broker answered about another listing, or in a new email.
-export const BROKER_REPLIED_ELSEWHERE = 'broker_replied_elsewhere';
 // An address the mailbox search cannot take (cimSearchableAddress): the app could never see that
 // broker's answer, so it never emails them. The enrollment reason and the sender's skip code.
 export const BROKER_ADDRESS_UNSEARCHABLE = 'broker_address_unsearchable';

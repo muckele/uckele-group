@@ -4436,7 +4436,7 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       const ofConversations = (table, columns) =>
         inChunks(table, 'conversation_id', conversations.map((row) => row.id), columns);
       const campaigns = await ofConversations('deal_hunter_cim_campaigns',
-        'id, conversation_id, opportunity_id, state, terminal_revision, row_version, created_at, enrollment_id');
+        'id, conversation_id, opportunity_id, state, reason_code, terminal_revision, row_version, created_at, enrollment_id');
       const enrollmentCreated = new Map((await inChunks('deal_hunter_pursuit_enrollments', 'id',
         [...new Set(campaigns.map((row) => row.enrollment_id))], 'id, created_at'))
         .map((row) => [row.id, row.created_at]));

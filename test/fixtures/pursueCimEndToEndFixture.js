@@ -602,6 +602,15 @@ async function ownerLogs(world, opportunityId, input) {
   assert.equal(logged.ok, true, JSON.stringify(logged));
 }
 
+/** The owner edits the broker's email on a listing's CRM record. */
+async function ownerEditsBroker(world, opportunityId, brokerEmail) {
+  const { crm_submission_id: id } = await world.campaignFor(opportunityId);
+  const { updated_at: expected } = await world.storage.getSubmission(id);
+  const edited = await updateSubmissionWorkflow(id, { broker_email: brokerEmail, expected_updated_at: expected },
+    { storage: world.storage, actor: OWNER });
+  assert.equal(edited?.broker_email, brokerEmail, JSON.stringify(edited));
+}
+
 /** The broker answers an older Request CIM email through its Resend reply address (the signed webhook). */
 async function brokerRepliesThroughResend(world, opportunityId) {
   const { crm_submission_id: submissionId } = await world.campaignFor(opportunityId);
@@ -652,6 +661,59 @@ function answerOutsideGmailEndsEverything(answer) {
       assert.deepEqual(await world.scheduled(campaign), []);
     }
   };
+}
+
+/** Request SIM on another listing of the broker who answered starts nothing, and nothing goes out. */
+async function answeredBrokerStaysStopped(world, days) {
+  const another = await seedDeal(world, { opportunityId: 'opp-another', name: 'Valley Fire Protection', fitScore: 84,
+    criteriaGroup: 'review' });
+  assert.equal((await ownerRequestsSim(world, another)).notice?.code, 'broker_already_replied');
+  assert.equal(await world.campaignFor(another), undefined);
+  await nothingGoesOut(world, days);
+}
+
+/** Once an answer stopped a campaign, deleting the CRM record it was logged on frees no one. */
+async function stopOutlivesItsRecord(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  // Another CRM record of the same broker, tied to no campaign, so it can be deleted.
+  const { crm_submission_id: linked } = await world.campaignFor(opportunityId);
+  const at = world.clock.peek().toISOString();
+  const record = { ...await world.storage.getSubmission(linked), id: randomUUID(), created_at: at, updated_at: at,
+    source: 'contact-form', deal_hunter_opportunity_id: null, metadata: {} };
+  await world.storage.insertSubmission(record);
+  const logged = await createManualCommunication({ submissionId: record.id, storage: world.storage, actor: OWNER,
+    input: { direction: 'inbound', channel: 'email', subject: 'Re: your listing', body: "It's under LOI",
+      fromAddress: BROKER_EMAIL, occurred_at: at } });
+  assert.equal(logged.ok, true, JSON.stringify(logged));
+  await nothingGoesOut(world, ['2030-01-08']);
+  const campaign = await world.campaignFor(opportunityId);
+  assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
+
+  await world.storage.deleteSubmission(record.id);
+  assert.deepEqual(await world.all("SELECT id FROM crm_communications WHERE direction = 'inbound'"), []);
+  await answeredBrokerStaysStopped(world, ['2030-01-09', '2030-01-10']);
+}
+
+/**
+ * An email logged without its sender is from who the record's broker was then. Editing the record
+ * later neither frees that broker nor blocks the new one, who never wrote.
+ */
+async function loggedSenderOutlivesBrokerEdit(t, createBackend) {
+  const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
+  world.clock.set(pacific('2030-01-07', '12:00'));
+  // Nothing of theirs is running when the email is logged, so no stop remembers it.
+  const { id, row_version: rowVersion, terminal_revision: terminalRevision } = await world.campaignFor(opportunityId);
+  assert.equal((await stopPursueCimCampaign({ storage: world.storage, opportunityId, campaignId: id,
+    expectedRowVersion: Number(rowVersion), expectedTerminalRevision: Number(terminalRevision),
+    idempotencyKey: randomUUID(), actor: OWNER, now: world.clock.peek().toISOString() })).ok, true);
+  await ownerLogs(world, opportunityId, { fromAddress: '' });
+  await ownerEditsBroker(world, opportunityId, 'kim@otherfirm.test');
+  await answeredBrokerStaysStopped(world, ['2030-01-08']);
+  const kims = await seedDeal(world, { opportunityId: 'opp-kim', name: 'Harbor Electric', fitScore: 85,
+    criteriaGroup: 'review', brokerEmail: 'kim@otherfirm.test' });
+  assert.equal((await ownerRequestsSim(world, kims)).enrollment.state, 'campaign-created');
+  assert.equal((await sendAt(world, pacific('2030-01-09', '08:05'))).sentInitial, 1);
 }
 
 /** A logged phone call is not an email: it holds the listing it is logged on, and no other. */
@@ -1101,13 +1163,8 @@ const LISTING_CHANGES = [
 
 /** Each thing the owner or a scoring run does that stops a campaign's emails with no way to restart them. */
 const HOLDS_FOR_GOOD = [
-  ["the broker's email on the CRM record was edited", async (world, opportunityId) => {
-    const { crm_submission_id: id } = await world.campaignFor(opportunityId);
-    const { updated_at: expected } = await world.storage.getSubmission(id);
-    const edited = await updateSubmissionWorkflow(id, { broker_email: 'jordan@newfirm.test',
-      expected_updated_at: expected }, { storage: world.storage, actor: OWNER });
-    assert.equal(edited?.broker_email, 'jordan@newfirm.test', JSON.stringify(edited));
-  }, ['broker-changed']],
+  ["the broker's email on the CRM record was edited", (world, opportunityId) =>
+    ownerEditsBroker(world, opportunityId, 'jordan@newfirm.test'), ['broker-changed']],
   ['the owner logged a call from the broker', (world, opportunityId) =>
     ownerLogs(world, opportunityId, { channel: 'phone', fromAddress: BROKER_EMAIL }), ['contact-logged']],
   ['the deal now scores too low', (world, opportunityId) => world.run(`UPDATE deal_hunter_opportunity_scores
@@ -1253,6 +1310,10 @@ export const END_TO_END_SCENARIOS = Object.freeze([
   ...ANSWERS_OUTSIDE_GMAIL.map(([name, answer]) => [
     `${name} ends every listing of that broker, and a later Request SIM is refused`,
     answerOutsideGmailEndsEverything(answer)]),
+  ['a broker whose answer stopped a campaign stays stopped when the CRM record it was logged on is deleted',
+    stopOutlivesItsRecord],
+  ["an email logged without its sender stays the old broker's when the record's broker changes",
+    loggedSenderOutlivesBrokerEdit],
   ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],
   ['Live sending off mid-campaign stops the next follow-up; on again resumes it', liveSendingOffAndOn],

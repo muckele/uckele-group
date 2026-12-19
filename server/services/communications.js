@@ -503,6 +503,11 @@ export async function createManualCommunication({ submissionId = '', input = {},
     } : null),
   }, { strict: true });
   if (normalized.error) return { ok: false, status: 400, error: normalized.error };
+  // An inbound email logged without its sender is from the record's broker. Saved now, so editing
+  // the record later changes nothing about who wrote.
+  if (normalized.direction === 'inbound' && normalized.channel === 'email' && !manualParticipants.from) {
+    normalized.from_address = extractEmail(submission.broker_email) || null;
+  }
 
   if (normalized.cim_request_id) {
     const request = await storage.getDealHunterCimRequestById?.(normalized.cim_request_id);

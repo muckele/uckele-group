@@ -412,7 +412,8 @@ and contact your engineer. Don't go on to step 6.
   - It doesn't have to arrive in Gmail. An inbound email in the CRM counts whenever it is from, even
     years ago: one that came in through Resend, or one you logged with **Log Communication**. So does
     an older CIM request marked responded. If you log an email without its sender, it counts as from
-    the CRM record's broker. The app can't tell an out-of-office from an answer when it comes in
+    whoever was the CRM record's broker at that moment. Once an answer has stopped a campaign, the
+    broker stays stopped even if you delete or edit that CRM record. The app can't tell an out-of-office from an answer when it comes in
     through Resend, so that stops them too.
   - A phone call you log is not an email: it holds the listing you log it on, and no other.
   - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
