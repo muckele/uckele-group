@@ -159,6 +159,45 @@ function json(value) {
   return `${quote(JSON.stringify(value))}::jsonb`;
 }
 
+// Records, inside PostgreSQL, the order in which the watched request rows were
+// written. The order the psql child processes exit is not evidence: when one
+// transaction commits just after another, Node can see either exit first.
+function createRequestWriteLog(containerName, database, name, requestIds) {
+  psql(containerName, database, `
+    create table public.${name} (
+      sequence bigint generated always as identity primary key,
+      request_id text not null
+    );
+    create function public.${name}() returns trigger language plpgsql as $$
+    begin
+      insert into public.${name} (request_id) values (new.id);
+      return null;
+    end;
+    $$;
+    create trigger ${name}
+    after insert or update on public.deal_hunter_cim_requests
+    for each row when (new.id in (${requestIds.map(quote).join(', ')}))
+    execute function public.${name}();
+  `);
+}
+
+function firstWriteOrder(containerName, database, name, labelsByRequestId) {
+  return psql(containerName, database, `
+    select request_id from public.${name}
+    group by request_id
+    order by min(sequence);
+  `).stdout.trim().split('\n').filter(Boolean)
+    .map((requestId) => labelsByRequestId[requestId] ?? requestId);
+}
+
+function dropRequestWriteLog(containerName, database, name) {
+  psql(containerName, database, `
+    drop trigger if exists ${name} on public.deal_hunter_cim_requests;
+    drop function if exists public.${name}();
+    drop table if exists public.${name};
+  `);
+}
+
 function parseJsonResult(result) {
   const output = result.stdout.trim().split('\n').filter(Boolean).at(-1);
   return output ? JSON.parse(output) : null;
@@ -877,6 +916,8 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
     const holdTable = `task2_owner_hold_${fixtureNumber}`;
     const holdFunction = `task2_owner_hold_${fixtureNumber}`;
     const holdTrigger = `task2_owner_hold_${fixtureNumber}`;
+    const writeLog = `task2_owner_write_log_${fixtureNumber}`;
+    const newerRequestId = `A:${fixture.requestId}-new-owner`;
     psql(containerName, database, `
       create table public.${holdTable} (id integer primary key);
       insert into public.${holdTable} values (1);
@@ -892,6 +933,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
       execute function public.${holdFunction}();
     `);
     try {
+      createRequestWriteLog(containerName, database, writeLog, [fixture.requestId, newerRequestId]);
       const blockerMarker = `task2-owner-blocker-${fixtureNumber}`;
       const blocker = psqlAsync(containerName, database, `
         begin;
@@ -900,16 +942,12 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
         commit;
       `);
       waitForActiveQuery(containerName, database, blockerMarker);
-      const completionOrder = [];
       const finalizer = psqlAsync(containerName, database, finalizeStatement(fixture, {
         expectedRequestUpdatedAt: claimed.request.updated_at,
         expectedCommunicationId: communicationId,
         acceptedAt,
         nextFollowUpAt: '2026-09-03T16:00:00.000Z',
-      })).then((result) => {
-        completionOrder.push('finalizer');
-        return result;
-      });
+      }));
 
       let finalizerOwnsOpportunity = false;
       for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -926,7 +964,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
       assert.equal(finalizerOwnsOpportunity, true, 'finalizer holds the opportunity advisory lock before request mutation');
 
       const newerRequest = {
-        id: `A:${fixture.requestId}-new-owner`,
+        id: newerRequestId,
         created_at: '2026-09-01T17:05:00.000Z',
         updated_at: '2026-09-01T17:05:00.000Z',
         opportunity_id: fixture.opportunityId,
@@ -946,10 +984,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
       };
       const writer = psqlAsync(containerName, database, `
         select public.upsert_deal_hunter_cim_request(${json(newerRequest)});
-      `).then((result) => {
-        completionOrder.push('writer');
-        return result;
-      });
+      `);
 
       let writerWaitsOnOpportunity = false;
       for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -971,7 +1006,10 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
       assert.equal(blockerResult.status, 0, blockerResult.stderr);
       assert.equal(finalizerResult.status, 0, finalizerResult.stderr);
       assert.equal(writerResult.status, 0, writerResult.stderr);
-      assert.deepEqual(completionOrder, ['finalizer', 'writer']);
+      assert.deepEqual(firstWriteOrder(containerName, database, writeLog, {
+        [fixture.requestId]: 'finalizer',
+        [newerRequestId]: 'writer',
+      }), ['finalizer', 'writer']);
       assert.equal(parseJsonResult(finalizerResult).applied, true);
       assert.equal(parseJsonResult(writerResult).id, newerRequest.id);
       assert.equal(getRequest(containerName, database, fixture.requestId).follow_up_count, 1);
@@ -981,6 +1019,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
         drop function if exists public.${holdFunction}();
         drop table if exists public.${holdTable};
       `);
+      dropRequestWriteLog(containerName, database, writeLog);
     }
   });
 
@@ -1038,6 +1077,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
     const holdTable = `task2_repair_owner_hold_${fixtureNumber}`;
     const holdFunction = `task2_repair_owner_hold_${fixtureNumber}`;
     const holdTrigger = `task2_repair_owner_hold_${fixtureNumber}`;
+    const writeLog = `task2_repair_owner_write_log_${fixtureNumber}`;
     psql(containerName, database, `
       create table public.${holdTable} (id integer primary key);
       insert into public.${holdTable} values (1);
@@ -1053,6 +1093,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
       execute function public.${holdFunction}();
     `);
     try {
+      createRequestWriteLog(containerName, database, writeLog, [fixture.requestId, sourceFixture.requestId]);
       const blockerMarker = `task2-repair-owner-blocker-${fixtureNumber}`;
       const blocker = psqlAsync(containerName, database, `
         begin;
@@ -1061,16 +1102,12 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
         commit;
       `);
       waitForActiveQuery(containerName, database, blockerMarker);
-      const completionOrder = [];
       const finalizer = psqlAsync(containerName, database, finalizeStatement(fixture, {
         expectedRequestUpdatedAt: claimed.request.updated_at,
         expectedCommunicationId: communicationId,
         acceptedAt,
         nextFollowUpAt: '2026-09-03T16:00:00.000Z',
-      })).then((result) => {
-        completionOrder.push('finalizer');
-        return result;
-      });
+      }));
 
       let finalizerOwnsOpportunity = false;
       for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -1088,10 +1125,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
 
       const writer = psqlAsync(containerName, database, `
         select public.apply_deal_hunter_cim_identity_repair(${json(repairBatch)});
-      `).then((result) => {
-        completionOrder.push('writer');
-        return result;
-      });
+      `);
 
       let writerWaitsOnOpportunity = false;
       for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -1113,7 +1147,10 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
       assert.equal(blockerResult.status, 0, blockerResult.stderr);
       assert.equal(finalizerResult.status, 0, finalizerResult.stderr);
       assert.equal(writerResult.status, 0, writerResult.stderr);
-      assert.deepEqual(completionOrder, ['finalizer', 'writer']);
+      assert.deepEqual(firstWriteOrder(containerName, database, writeLog, {
+        [fixture.requestId]: 'finalizer',
+        [sourceFixture.requestId]: 'writer',
+      }), ['finalizer', 'writer']);
       assert.equal(parseJsonResult(finalizerResult).applied, true);
       assert.equal(parseJsonResult(writerResult).requests, 1);
       assert.equal(getRequest(containerName, database, fixture.requestId).follow_up_count, 1);
@@ -1124,6 +1161,7 @@ test('real PostgreSQL enforces Phase 3 Task 2 storage authority and parity', {
         drop function if exists public.${holdFunction}();
         drop table if exists public.${holdTable};
       `);
+      dropRequestWriteLog(containerName, database, writeLog);
     }
   });
 
