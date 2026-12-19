@@ -4486,7 +4486,7 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       // to, else the one on its CRM record.
       const trackerEvents = async () => {
         const events = await collectPagedRows(() => client.from('deal_hunter_pursuit_stage_events')
-          .select('id, opportunity_id, kind, reply_type, stage, created_at')
+          .select('id, opportunity_id, kind, stage, created_at')
           .in('kind', ['stage-move', 'reply-type']).order('id', { ascending: true }), BROKER_CONTACT_ROWS);
         const deals = [...new Set(events.filter(trackerSaysBrokerReplied).map((row) => row.opportunity_id))];
         const ofDeals = (await inChunks('deal_hunter_cim_campaigns', 'opportunity_id', deals,

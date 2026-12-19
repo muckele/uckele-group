@@ -660,15 +660,18 @@ const ANSWERS_OUTSIDE_GMAIL = [
   // The form's From is optional: without it, the email counts as from the record's broker.
   ['an email the owner logs in the CRM without its sender', (world, opportunityId) =>
     ownerLogs(world, opportunityId, { fromAddress: '' })],
-  ['"Broker replied", set by the owner in the tracker,', async (world, opportunityId) => {
-    const said = await ownerSaysInTracker(world, opportunityId, { stage: 'broker-replied' });
+  ...[['Broker replied', { stage: 'broker-replied' }], ['NDA requested', { replyType: 'nda-requested' }],
+    ['SIM received', { replyType: 'sim-received' }], ['Not available', { replyType: 'not-available' }],
+    ['Question', { replyType: 'question' }], ['Other', { replyType: 'other' }],
+  ].map(([name, input]) => [`"${name}", said by the owner in the tracker,`, async (world, opportunityId) => {
+    const said = await ownerSaysInTracker(world, opportunityId, input);
     assert.equal(said.emailsStopped, 'broker');
     // At once, not at the next reply check.
     const campaign = await world.campaignFor(opportunityId);
     assert.deepEqual([campaign.state, campaign.reason_code], ['stopped', 'broker_replied_elsewhere']);
     // Setting it back changes nothing about the broker having answered.
     assert.equal((await ownerSaysInTracker(world, opportunityId, { stage: 'cim-requested' })).emailsStopped, null);
-  }],
+  }]),
 ];
 
 /** An answer that never reaches the owner's Gmail ends every listing of that broker too. */
@@ -750,14 +753,14 @@ async function loggedSenderOutlivesBrokerEdit(t, createBackend) {
 }
 
 /** The owner closing one deal in the tracker ends that deal's emails at once, and no others. */
-function trackerEndsItsOwnDeal(input) {
+function trackerEndsItsOwnDeal(stage) {
   return async (t, createBackend) => {
     const { world, opportunityId } = await runningCampaign(t, createBackend, { firstEmailSent: true });
     const other = await seedDeal(world, { opportunityId: 'opp-other', name: 'Harbor Electric', fitScore: 85,
       criteriaGroup: 'review' });
     assert.equal((await ownerRequestsSim(world, other)).enrollment.state, 'campaign-created');
     world.clock.set(pacific('2030-01-07', '12:00'));
-    const said = await ownerSaysInTracker(world, opportunityId, input);
+    const said = await ownerSaysInTracker(world, opportunityId, { stage });
     assert.equal(said.emailsStopped, 'deal');
     assert.equal(said.row.release.canStop, false);
     const ended = async () => {
@@ -1403,9 +1406,9 @@ export const END_TO_END_SCENARIOS = Object.freeze([
     stopOutlivesItsRecord],
   ["an email logged without its sender stays the old broker's when the record's broker changes",
     loggedSenderOutlivesBrokerEdit],
-  ...[['Passed', { stage: 'passed' }], ['Not available', { replyType: 'not-available' }], ['NDA', { stage: 'nda-sent' }]]
-    .map(([name, input]) => [`"${name}", set by the owner in the tracker, ends that deal's emails and no others`,
-      trackerEndsItsOwnDeal(input)]),
+  ...[['Passed', 'passed'], ['NDA', 'nda-sent']].map(([name, stage]) => [
+    `a deal the owner moves to "${name}" in the tracker ends that deal's emails and no others`,
+    trackerEndsItsOwnDeal(stage)]),
   ["the owner's own message to an older CIM request's reply address is not the broker's answer", ownMessageIsNoAnswer],
   ['a phone call logged on one listing holds that listing only', loggedCallHoldsItsOwnListing],
   ['wording change after approval pauses sending until re-approved', wordingChangePauses],

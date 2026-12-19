@@ -159,7 +159,7 @@ export async function stopEmailsAfterTrackerEvent({ storage, event, now, actor }
     const before = campaignsOfDeal(await storage.listPursueBrokerContacts());
     await stopAnsweredBrokerCampaigns({ storage, now, actor });
     const contacts = await storage.listPursueBrokerContacts();
-    if (trackerSaysBrokerReplied({ kind: event.kind, reply_type: event.replyType, stage: event.stage })) {
+    if (trackerSaysBrokerReplied(event)) {
       const broker = contacts.find((contact) => contact.otherAnswers
         .some((answer) => answer.id === `tracker-event:${event.id}`));
       if (!broker) return 'unmatched';

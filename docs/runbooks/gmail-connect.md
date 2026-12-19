@@ -417,9 +417,9 @@ and contact your engineer. Don't go on to step 6.
     broker stays stopped even if you delete or edit that CRM record. The app can't tell an
     out-of-office from an answer when it comes in through Resend, so that stops them too. A message
     from your own connected Gmail address is never the broker's answer.
-  - What you say in the Pursued deals tracker counts at once. Moving a deal to **Broker replied**
-    tells the app its broker wrote, so every campaign to them stops for good, and the tracker says
-    so. Moving it to any later stage, **Passed** included, or marking a reply **Not available** stops
+  - What you say in the Pursued deals tracker counts at once. Moving a deal to **Broker replied**, or
+    saying what kind of reply came (**Not available** too), tells the app its broker wrote, so every
+    campaign to them stops for good. Moving the deal to any later stage, **Passed** included, stops
     that deal's emails only. Moving the deal back restarts nothing: a stopped campaign stays stopped,
     and a broker you said replied stays stopped.
   - A phone call you log is not an email: it holds the listing you log it on, and no other.

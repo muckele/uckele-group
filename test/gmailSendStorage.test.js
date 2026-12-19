@@ -906,8 +906,9 @@ test('what the owner says in the tracker counts, the same from both adapters', a
   // "Broker replied" is their answer for good, also once the deal is moved back.
   says('a-1', 'a', 'stage-move', 'broker-replied', 1);
   says('a-2', 'a', 'stage-move', 'cim-requested', 2);
-  // "Passed" and "Not available" are about that deal alone, until it is moved back.
+  // Every kind of reply is an answer, "Not available" too, which also closes the deal.
   says('b-1', 'b', 'reply-type', 'not-available', 1);
+  // "Passed" is about that deal alone, until it is moved back.
   says('c-1', 'c', 'stage-move', 'passed', 1);
   says('c-2', 'c', 'acknowledge', 'm-1', 2);
   says('d-1', 'd', 'stage-move', 'passed', 1);
@@ -921,7 +922,7 @@ test('what the owner says in the tracker counts, the same from both adapters', a
   assert.deepEqual(all.map((contact) => [contact.address.slice(7, 8), contact.otherAnswers,
     contact.openCampaigns[0].closedBy]), [
     ['a', [{ id: 'tracker-event:a-1', at: minutes(1) }], null],
-    ['b', [], { id: 'tracker-event:b-1', at: minutes(1) }],
+    ['b', [{ id: 'tracker-event:b-1', at: minutes(1) }], { id: 'tracker-event:b-1', at: minutes(1) }],
     ['c', [], { id: 'tracker-event:c-1', at: minutes(1) }],
     ['d', [], null], ['e', [], null],
     ['f', [{ id: 'tracker-event:recorded-1', at: minutes(1) }], null], ['g', [], null]]);

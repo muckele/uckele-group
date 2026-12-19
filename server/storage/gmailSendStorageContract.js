@@ -425,11 +425,10 @@ export function emailAddressesIn(value) {
 
 /**
  * Whether a tracker event (`stage-move` or `reply-type`) is the owner saying this broker answered:
- * "Broker replied", or which kind of reply came. "Not available" ends that deal alone.
+ * the deal moved to "Broker replied", or any kind of reply ("Not available" is one too).
  */
 export function trackerSaysBrokerReplied(event) {
-  return event.kind === 'reply-type' ? event.reply_type !== 'not-available'
-    : event.kind === 'stage-move' && event.stage === 'broker-replied';
+  return event.kind === 'reply-type' || (event.kind === 'stage-move' && event.stage === 'broker-replied');
 }
 
 /**

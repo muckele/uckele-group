@@ -11853,7 +11853,7 @@ ${cimCapacityConsumeTriggerSql}
           const read = (sql) => database.prepare(sql).all(parameters);
           // What the owner said in the tracker, with the deal's broker: the address its campaign
           // writes to, else the one on its CRM record.
-          const stageEvents = database.prepare(`SELECT e.id, e.opportunity_id, e.kind, e.reply_type, e.stage,
+          const stageEvents = database.prepare(`SELECT e.id, e.opportunity_id, e.kind, e.stage,
               e.created_at, COALESCE((SELECT v.recipient_address FROM deal_hunter_cim_campaigns c
                 JOIN deal_hunter_broker_conversations v ON v.id = c.conversation_id
                 WHERE c.opportunity_id = e.opportunity_id ORDER BY c.generation DESC LIMIT 1),
