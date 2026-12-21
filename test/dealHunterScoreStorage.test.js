@@ -445,7 +445,7 @@ test('Supabase fingerprint lookup projects the same complete currentness contrac
     engine_version: 'deal-scoring-engine-v1',
     profile_version: 'deal-hunter-profile-v1',
     completeness_policy_version: 'deal-hunter-completeness-v1',
-    criteria_profile_version: 'uckele-criteria-v1',
+    criteria_profile_version: 'uckele-criteria-v2',
     reviewed_at: null,
   };
   const chain = {
@@ -746,6 +746,27 @@ test('Supabase: an operator review decision persists the semantic digest alongsi
   assert.equal(updated.changed_since_review, false);
 });
 
+// Postgres compares after the write: the RPC can't. What it stored is the version the owner saw, so
+// the newer one still reads as changed since the review.
+test('both stores refuse a review of a score that is no longer the stored one', async (t) => {
+  const review = { opportunityId: 'opp-score-1', reviewed: true, reviewedBy: 'owner@example.invalid',
+    reviewedFingerprint: 'fingerprint-seen', reviewedSemanticDigest: 'digest-seen',
+    expectedScoreFingerprint: 'fingerprint-seen' };
+  const changed = { code: 'DEAL_HUNTER_SCORE_CHANGED', status: 409 };
+  const postgres = supabaseStorageOver(storedScoreRow());
+  await assert.rejects(postgres.setDealHunterOpportunityOperatorDecision(review), changed);
+  assert.equal((await postgres.getDealHunterOpportunityScore('opp-score-1')).changed_since_review, true);
+
+  const sqlite = withStorage(t);
+  await seedOpportunity(sqlite);
+  await sqlite.writeDealHunterOpportunityScore(scorePayload(), evidencePayload());
+  const before = await sqlite.getDealHunterOpportunityScore('opp-score-1');
+  await assert.rejects(sqlite.setDealHunterOpportunityOperatorDecision(review), changed);
+  assert.deepEqual(await sqlite.getDealHunterOpportunityScore('opp-score-1'), before);
+  const seen = { ...review, expectedScoreFingerprint: before.score_fingerprint };
+  assert.equal((await sqlite.setDealHunterOpportunityOperatorDecision(seen)).reviewed, true);
+});
+
 test('Supabase: omitting reviewedSemanticDigest persists null, never an empty string', async () => {
   const storage = supabaseStorageOver(storedScoreRow());
   const updated = await storage.setDealHunterOpportunityOperatorDecision({
@@ -843,6 +864,41 @@ test('Supabase: exact deal-key lookup requires current Inbox and canonical autho
     ['current_triage_eligible', true],
     ['deal_hunter_opportunities.status', 'active'],
   ]);
+});
+
+test('Supabase compares the score a Request SIM was shown before it records the decision', async () => {
+  const command = { opportunityId: 'opp-score-1', action: 'pursue', idempotencyKey: 'click-1' };
+  const decide = async (sent, { recorded = null } = {}) => {
+    const calls = [];
+    const rows = { deal_hunter_owner_decision_events: recorded,
+      deal_hunter_opportunity_scores: { score_fingerprint: 'fingerprint-a' } };
+    const storage = supabaseModule.createSupabaseStorage({ storage: {} }, { client: {
+      from(table) {
+        calls.push(table);
+        const query = { select: () => query, eq: () => query,
+          maybeSingle: async () => ({ data: rows[table], error: null }) };
+        return query;
+      },
+      async rpc(name, { p_command: received }) {
+        calls.push(received);
+        return { data: { applied: !recorded, replay: Boolean(recorded), conflict: false,
+          decision: { id: 'decision-1' }, enrollment: null }, error: null };
+      },
+    } });
+    const { applied, replay, conflict, reason } = await storage.recordOwnerDecision({ ...command, ...sent });
+    return { calls, answer: [applied, replay, conflict, reason] };
+  };
+  const reads = ['deal_hunter_owner_decision_events', 'deal_hunter_opportunity_scores'];
+  for (const expectedScoreFingerprint of ['fingerprint-old', '', null]) {
+    assert.deepEqual(await decide({ expectedScoreFingerprint }),
+      { calls: reads, answer: [false, false, true, 'score-changed'] });
+  }
+  assert.deepEqual(await decide({ expectedScoreFingerprint: 'fingerprint-a' }),
+    { calls: [...reads, command], answer: [true, false, false, undefined] });
+  // A click already recorded is answered with its replay, re-scored since or not.
+  assert.deepEqual(await decide({ expectedScoreFingerprint: 'fingerprint-old' }, { recorded: { id: 'decision-1' } }),
+    { calls: [...reads, command], answer: [false, true, false, undefined] });
+  assert.deepEqual(await decide({}), { calls: [command], answer: [true, false, false, undefined] });
 });
 
 test('Supabase queue uses the bounded RPC and preserves its database summary', async () => {

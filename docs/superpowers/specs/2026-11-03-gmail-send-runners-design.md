@@ -234,10 +234,10 @@ When the rule is off, the existing per-recipient path is unchanged and still wor
 ### 8.1 Templates
 
 Templates live in `server/services/pursueCimTemplates.js`:
-- the initial email is `pursue-cim-initial-v4`;
-- the follow-ups are `pursue-cim-follow-up-v3`, with variants A, B, C, D and Final.
+- the initial email is `pursue-cim-initial-v5`;
+- the follow-ups are `pursue-cim-follow-up-v4`, with variants A, B, C, D and Final.
 
-v2 (2026-11-05) replaced the v1 body copy with the owner's operator-voice wording. Initial v3 (2026-11-06) uses the owner's own buyer-profile draft: four labeled sections, each label on its own line, with a $350K-$1.25M SDE/EBITDA range. Initial v4 and follow-up v3 (2026-11-13, owner decision) drop the footer completely (no "stop" line, no postal address) and end every email with `Best,` and the owner's Gmail signature instead of app-rendered name/title/phone lines. The subject, greeting and body copy are unchanged, so threading is unaffected. Replies saying "stop" are still detected and honored exactly as before; the reply classifier keeps recognizing the old footer, which threads sent before v4 still quote.
+v2 (2026-11-05) replaced the v1 body copy with the owner's operator-voice wording. Initial v3 (2026-11-06) uses the owner's own buyer-profile draft: four labeled sections, each label on its own line, with a $350K-$1.25M SDE/EBITDA range. Initial v4 and follow-up v3 (2026-11-13, owner decision) drop the footer completely (no "stop" line, no postal address) and end every email with `Best,` and the owner's Gmail signature instead of app-rendered name/title/phone lines. The subject, greeting and body copy are unchanged, so threading is unaffected. Initial v5 and follow-up v4 (2026-12-16, owner request) shorten the first email, name Built and Kept as the owner's current company with Golden Behavior Connection in the past tense, and offer proof of funds in follow-up B. Replies saying "stop" are still detected and honored exactly as before; the reply classifier keeps recognizing the old footer, which threads sent before v4 still quote.
 
 Follow-up *n* (n ≥ 1) uses variant `['A','B','C','D'][(n-1) % 4]`. The last follow-up uses **Final** instead. "Last" means `calculateNextCimSlot` would land at or after the campaign's expiry.
 
@@ -282,21 +282,13 @@ Placeholders: `{business}`, `{greeting}` (`Hi {broker first name},`, or `Hi ther
 
 > {greeting}
 >
-> I'm reaching out regarding {business}. Based on what I've seen so far, it looks like a business I'd like to evaluate further.
+> I'm interested in {business} and would like to review the CIM. If you need an NDA first, please send it over and I'll sign it right away.
 >
-> Acquisition focus:
-> I'm actively pursuing the acquisition of a cash-flowing service business in the $350K-$1.25M SDE/EBITDA range. I'm most interested in businesses with recurring or repeat demand, established teams, and opportunities to professionalize operations. I'm based in Southern California and open to strong opportunities nationwide.
+> I'm an owner-operator looking to potentially acquire a service business that I'd run myself. I'm currently founder and engineer at Built and Kept, which builds software and websites for small and medium-sized businesses. I previously co-founded and ran Golden Behavior Connection, an ABA therapy company launched in 2023, where I oversaw operations, staffing, compliance and finances.
 >
-> Operating approach:
-> I acquire with the intent to be an active owner. I step in initially to learn the business, stabilize operations, and build trust with the team and customers. As the business grows, I focus on strengthening systems, leadership, and accountability, with the goal of building a durable management structure over time.
+> I can provide proof of funds, I'm working with an SBA 7(a) lender, and I'm ready to move forward quickly once I've reviewed the financials.
 >
-> Background:
-> I'm the co-founder and President of Golden Behavior Connection, an ABA therapy company launched in 2023. I've built the business from the ground up, overseeing day-to-day operations, staffing, compliance, revenue cycle management, and financial performance. In parallel, my prior roles at Tripadvisor, Better Mortgage, and Wayfair sharpened my discipline around sales execution, process improvement, and operating with clear metrics.
->
-> Ability to close:
-> I'm aligned with an SBA 7(a) lender, have the required equity prepared, and am positioned to submit an LOI quickly once financials are reviewed. Proof of funds and lender information are available upon request.
->
-> If this sounds aligned, I'd welcome the opportunity to review the CIM and discuss next steps.
+> Could you send the CIM, or the NDA if that comes first?
 >
 > Best,
 > {gmail signature}
@@ -309,7 +301,7 @@ Placeholders: `{business}`, `{greeting}` (`Hi {broker first name},`, or `Hi ther
 **Follow-up B**
 > {greeting}
 >
-> Any update on {business}? My funding is in place, so I can give you a quick read once I see the CIM.
+> Any update on {business}? I can send proof of funds, and I can give you a quick read once I see the CIM.
 
 **Follow-up C**
 > {greeting}

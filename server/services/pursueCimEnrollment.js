@@ -180,7 +180,7 @@ async function contactRuleBasis({ storage, authority, recipient, suppression }) 
  * What the owner closed the deal with since the pursue (ownerClosedDeal), or null. `submission` is
  * its linked CRM record, which the tracker reads only once the deal has a campaign.
  */
-async function closedSincePursue(storage, opportunityId, submission) {
+export async function closedSincePursue(storage, opportunityId, submission) {
   const [pursuit] = await storage.listPursuitBundles({ opportunityIds: [opportunityId] });
   const { diligence, acquisitionCommand } = submission?.metadata ?? {};
   return pursuit ? ownerClosedDeal({ ...pursuit, crm: pursuit.crm ?? {

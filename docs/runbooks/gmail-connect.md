@@ -431,11 +431,16 @@ and contact your engineer. Don't go on to step 6.
     and always before the next email). Set it to NDA sent or any later stage, Passed included, and that
     deal's emails stop. Your latest word wins: move the deal back to **SIM requested** in the tracker
     before that check and they go on. A stage that was already on the record when you pressed
-    **Request SIM** stops nothing, although the tracker still shows it.
+    **Request SIM** stops nothing, although the tracker still shows it. But saving any other change
+    under **Diligence & Decisioning** (decision, checklist, financing, questions or memo) gives the
+    old stage there today's date. The app then reads that stage as your latest word, and the deal's
+    emails stop for good.
   - A request can still be waiting (for example, while the CRM records can't be read in full) when you
     move its deal past **SIM requested**. It then starts nothing, and pressing **Request SIM** again
     says which stage the deal is in. Move it back to **SIM requested** in the tracker first; if the
     stage is on its CRM record, change it there.
+  - Automatic Pursue leaves a deal alone when its CRM record is already past **SIM requested**,
+    however old that stage is. You can still press **Request SIM** on it yourself.
   - A phone call you log is not an email: it holds the listing you log it on, and no other.
   - An automatic email from the broker's own address counts as them writing: an NDA or an "it's
     under LOI" their system sends, even one stamped as an automatic reply, or their newsletter. An
@@ -464,12 +469,22 @@ and contact your engineer. Don't go on to step 6.
   so it won't email them. Write to them yourself." A campaign to such an address that was already
   running shows **The app can't check this broker's mail** and sends nothing.
 - **A campaign can be on hold.** Every run skips it, and the listing shows **On Hold**, why, and
-  what to do. The Pursued deals tracker says **On hold** too; the Inbox list doesn't.
-  - You can clear three of them, and the listing says how. If more than one applies, clear them all.
-    The deal changed since you reviewed it, or its priority is no longer high: **Operations** →
-    **Opportunity triage** → **All scored**, search for the deal, then press **Mark reviewed** or
-    set its priority back to **high**. The contact rule is off: turn it on in **Operations** →
-    **Email sending**. A follow-up that came due meanwhile goes out the next weekday morning.
+  what to do. The Inbox list and the Pursued deals tracker say it's on hold too.
+  - If the only reason is that the deal changed since you last reviewed it, check the deal and press
+    **Request SIM** again, on the deal or on its Inbox row. That approves the deal as you saw it, and
+    the same campaign goes on; it doesn't start over. The app then says whether its emails will
+    continue, or what still holds them.
+    - "This deal was re-scored since you opened it. Reload and look again." means nothing was
+      approved or started: the deal changed again while you had it open. The Inbox loads the new score
+      by itself; look at it and press again. The first **Request SIM** on a deal can say this too.
+    - If the broker has written or you closed the deal since the last reply check, the app says so
+      and approves nothing.
+  - You can clear two other reasons, and the listing says how. If more than one applies, clear them
+    all; **Request SIM** isn't offered then. The deal's priority is no longer high: **Operations** →
+    **Opportunity triage** → **All scored**, search for the deal, and set its priority back to
+    **high** (press **Mark reviewed** there too if the deal also changed). The contact rule is off:
+    turn it on in **Operations** → **Email sending**.
+  - A follow-up that came due meanwhile goes out the next weekday morning.
   - For every other reason the listing doesn't offer to send again: press **Stop CIM campaign** and
     write to the broker yourself if you're still interested. Those are: the listing's own facts or
     time zone changed after the campaign started, a call or message is logged for the deal, you
@@ -481,7 +496,6 @@ and contact your engineer. Don't go on to step 6.
     for a reason without its own wording. It tries again in every run.
   - **This campaign can't be checked right now** means the app couldn't read the records it needs;
     the tracker then says **Status unavailable**. Nothing is sent without that check.
-  - Pursuing the deal again clears none of them: the app says a campaign is already running.
 - **The next email is late** shows on a listing whose next email has been due for more than four
   days with no hold and no pause. It's often waiting its turn: a broker gets one email a day across
   all their listings. If it stays, look at **Last runs** in **Operations** → **Email sending**.

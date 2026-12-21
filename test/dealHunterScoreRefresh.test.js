@@ -25,6 +25,7 @@ const {
 const { listTriageQueue, setTriageOperatorDecision } = await import('../server/services/dealHunterTriage.js');
 const { createManualSubmission } = await import('../server/services/submissions.js');
 const { scoreOpportunity } = await import('../server/services/dealHunterScoring.js');
+const { evaluateDealCriteria } = await import('../server/services/dealCriteriaProfile.js');
 const { DEAL_SCORING_RULES_VERSION } = await import('../server/services/dealHunterScoringPolicy.js');
 
 function scoredDeal(overrides = {}) {
@@ -514,7 +515,7 @@ test('a reviewed deployed contradiction digest survives an otherwise version-onl
     resolution: 'preserved-canonical',
   };
   const originalDeal = scoredDeal({ fieldConflicts: [contradiction] });
-  const versionOnlyDeal = scoredDeal({ annualProfit: 350000, fieldConflicts: [contradiction] });
+  const versionOnlyDeal = scoredDeal({ annualProfit: 460000, fieldConflicts: [contradiction] });
   const originalResult = scoreOpportunity(originalDeal);
   const versionOnlyResult = scoreOpportunity(versionOnlyDeal);
   assert.notEqual(originalResult.fingerprint, versionOnlyResult.fingerprint);
@@ -651,7 +652,7 @@ test('preview and normal non-force refresh agree across every persistence class'
     {
       name: 'fingerprint-only',
       initial: {},
-      next: { annualProfit: 350000 },
+      next: { annualProfit: 460000 },
       expectedWrites: 1,
       previewField: 'versionOnly',
     },
@@ -822,12 +823,42 @@ test('refresh stores the criteria group and result', async (t) => {
 
   const row = await storage.getDealHunterOpportunityScore('opp-refresh-1');
   assert.ok(row.fit_score >= 90, `expected a high fit score, got ${row.fit_score}`);
-  assert.equal(row.criteria_profile_version, 'uckele-criteria-v1');
+  assert.equal(row.criteria_profile_version, 'uckele-criteria-v2');
   assert.equal(row.criteria_group, 'auto');
   const result = JSON.parse(row.criteria_result);
   assert.deepEqual(result.failed, []);
   assert.deepEqual(result.unknown, []);
-  assert.deepEqual(result.mustHaves.map((entry) => entry.id), ['profit', 'multiple', 'geography', 'industry', 'gates']);
+  assert.deepEqual(result.mustHaves.map((entry) => entry.id), [
+    'profit', 'multiple', 'price', 'revenue', 'age', 'geography', 'industry', 'gates']);
+});
+
+// The inbox and the automatic Pursue read this row, so it must judge all that the live deal says.
+test('the stored group and result are those of the whole deal, with what only the scorer reads', async (t) => {
+  const storage = withStorage(t);
+  const base = { name: 'Commercial HVAC Service Co', industry: 'HVAC' };
+  const careHomes = `${scoredDeal().description} Two licensed six-bed elder care homes. Trained staff and a general manager in place.`;
+  const cases = {
+    plain: [{}, 'auto'],
+    'scoringAmounts': [{ annualRevenue: 2024, scoringAmounts: { annualRevenue: 2_100_000 },
+      limitQuestions: { annualRevenue: 'Annual revenue is not one clear amount' } }, 'review'],
+    'scoringAmounts of merged copies': [{ askingPrice: 2_400_000, annualProfit: 600_000, scoringAmounts: { askingPrice: 1_800_000 },
+      limitQuestions: { askingPrice: 'Sources disagree on asking price' } }, 'review'],
+    limitQuestions: [{ limitQuestions: { gates: 'The Franchise column says "Servpro"' } }, 'review'],
+    scoringYearsEstablished: [{ yearsEstablished: 1, scoringYearsEstablished: 1999 }, 'auto'],
+    description: [{ name: 'Sunny Hills', industry: 'Home Care', description: careHomes }, 'review'],
+    scoringDescription: [{ name: 'Sunny Hills', industry: 'Home Care', scoringDescription: careHomes }, 'review'],
+  };
+  for (const [index, [label, [overrides, group]]] of Object.entries(cases).entries()) {
+    const opportunityId = `opp-refresh-${index + 1}`;
+    await seedOpportunity(storage, opportunityId);
+    const deal = scoredDeal({ ...base, opportunityId, dealKey: `deal-refresh-${index + 1}`, ...overrides });
+    assert.equal((await refreshOpportunityScores({ deals: [deal], storage })).ok, true, label);
+    const row = await storage.getDealHunterOpportunityScore(opportunityId);
+    const scored = scoreOpportunity(deal);
+    const whole = evaluateDealCriteria({ ...deal, fitScore: scored.fitScore, gates: scored.gates });
+    assert.deepEqual([row.criteria_group, whole.group], [group, group], label);
+    assert.deepEqual(JSON.parse(row.criteria_result).mustHaves, JSON.parse(JSON.stringify(whole.mustHaves)), label);
+  }
 });
 
 test('refreshOpportunityScores returns currentFingerprints for scored and unchanged candidates', async (t) => {
@@ -867,7 +898,7 @@ test('a stale criteria profile version forces a rewrite', async (t) => {
   assert.equal(result.counts.scored, 1);
   assert.equal(
     (await storage.getDealHunterOpportunityScore('opp-refresh-1')).criteria_profile_version,
-    'uckele-criteria-v1',
+    'uckele-criteria-v2',
   );
 });
 
@@ -1706,7 +1737,7 @@ test('the refresh preview separates material change from version-only change and
   assert.equal(preview.counts.semanticChange, 1);
   assert.equal(preview.counts.scoreChange, 1);
   assert.equal(preview.counts.estimatedWrites, 1);
-  assert.equal(preview.proposedRulesVersion, 'deal-hunter-fit-v2.1');
+  assert.equal(preview.proposedRulesVersion, 'deal-hunter-fit-v3');
   assert.ok(preview.samples.some((item) => item.opportunityId === 'opp-refresh-2'));
 
   // A preview is read-only.

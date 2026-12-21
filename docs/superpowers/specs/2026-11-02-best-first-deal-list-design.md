@@ -42,6 +42,10 @@ This design does not:
 
 Profile version `uckele-criteria-v1`.
 
+> Superseded on 2026-12-16 by `uckele-criteria-v2`: the owner's limits now live in
+> `server/services/acquisitionCriteria.js`, with price, revenue and age as must-haves, and other US
+> states allowed but always left to the owner.
+
 | Must-have | Rule |
 |---|---|
 | Annual profit | 300,000 ≤ profit ≤ 750,000 |

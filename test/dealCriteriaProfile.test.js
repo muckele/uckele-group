@@ -14,6 +14,8 @@ function deal(overrides = {}) {
     fitScore: 92,
     annualProfit: 450000,
     profitMultiple: 3.2,
+    annualRevenue: 1800000,
+    yearsEstablished: 12,
     location: 'Phoenix, AZ',
     industry: 'HVAC service',
     gates: [],
@@ -26,7 +28,7 @@ function mustHave(result, id) {
 }
 
 test('profit band edges', () => {
-  for (const [profit, outcome] of [[299999, 'fail'], [300000, 'pass'], [750000, 'pass'], [750001, 'fail'], [null, 'unknown'], ['n/a', 'unknown']]) {
+  for (const [profit, outcome] of [[349999, 'fail'], [350000, 'pass'], [1250000, 'pass'], [1250001, 'fail'], [null, 'unknown'], ['n/a', 'unknown']]) {
     assert.equal(mustHave(evaluateDealCriteria(deal({ annualProfit: profit })), 'profit'), outcome);
   }
 });
@@ -40,7 +42,7 @@ test('multiple edges and implied multiple', () => {
 });
 
 test('geography tokens and full state names', () => {
-  for (const [location, outcome] of [['Phoenix, AZ', 'pass'], ['Phoenix, Arizona', 'pass'], ['NYC Metro, NY', 'pass'], ['CAN', 'fail'], ['Austin, TX', 'fail'], ['', 'unknown']]) {
+  for (const [location, outcome] of [['Phoenix, AZ', 'pass'], ['Phoenix, Arizona', 'pass'], ['NYC Metro, NY', 'pass'], ['CAN', 'fail'], ['Austin, TX', 'pass'], ['Toronto, ON', 'fail'], ['', 'unknown']]) {
     assert.equal(mustHave(evaluateDealCriteria(deal({ location, state: '' })), 'geography'), outcome, location);
   }
 });
@@ -49,7 +51,8 @@ test('geography evaluates location and state together', () => {
   for (const [location, state, outcome] of [
     ['Greater Phoenix', 'AZ', 'pass'],
     ['', 'Nevada', 'pass'],
-    ['Austin', 'TX', 'fail'],
+    ['Austin', 'TX', 'pass'],
+    ['Toronto', 'ON', 'fail'],
     ['', '', 'unknown'],
     ['  ', ' ', 'unknown'],
   ]) {
@@ -66,9 +69,10 @@ test('industry and gates', () => {
 
 test('group precedence', () => {
   assert.equal(evaluateDealCriteria(deal({ fitScore: 74 })).group, 'below-review');
-  assert.equal(evaluateDealCriteria(deal({ fitScore: 95, annualProfit: 900000 })).group, 'near-miss');
+  assert.equal(evaluateDealCriteria(deal({ fitScore: 95, annualProfit: 1300000 })).group, 'near-miss');
   assert.equal(evaluateDealCriteria(deal({ fitScore: 95, annualProfit: null })).group, 'needs-info');
   assert.equal(evaluateDealCriteria(deal({ fitScore: 90 })).group, 'auto');
+  assert.equal(evaluateDealCriteria(deal({ fitScore: 95, location: 'Austin, TX' })).group, 'review');
   assert.equal(evaluateDealCriteria(deal({ fitScore: 89 })).group, 'review');
   assert.equal(evaluateDealCriteria(deal({ fitScore: 75 })).group, 'review');
 });
@@ -90,8 +94,9 @@ test('failed and passing must-haves carry the profile limits the owner is shown'
 
 test('unknown must-haves still state the limits', () => {
   const result = evaluateDealCriteria(deal({ annualProfit: null, profitMultiple: null, askingPrice: null }));
-  assert.deepEqual(result.mustHaves.find((entry) => entry.id === 'profit').limit, { min: 300000, max: 750000 });
+  assert.deepEqual(result.mustHaves.find((entry) => entry.id === 'profit').limit, { min: 350000, max: 1250000 });
   assert.deepEqual(result.mustHaves.find((entry) => entry.id === 'multiple').limit, { max: 4 });
+  assert.deepEqual(result.mustHaves.find((entry) => entry.id === 'price').limit, { max: 2000000 });
 });
 
 test('whitespace-only numbers are unknown, never zero (spec 4.2)', () => {
@@ -104,7 +109,7 @@ test('whitespace-only numbers are unknown, never zero (spec 4.2)', () => {
     'unknown');
   const blank = evaluateDealCriteria(deal({ annualProfit: '  ' }));
   assert.equal(blank.mustHaves.find((entry) => entry.id === 'profit').observed, null);
-  assert.deepEqual(blank.unknown, ['profit']);
+  assert.deepEqual(blank.unknown, ['profit', 'price']);
 });
 
 test('observed text is bounded to 200 characters (spec 5)', () => {
@@ -132,11 +137,12 @@ test('observed text truncation keeps a surrogate pair whole', () => {
 });
 
 test('every criteria version literal hard-coded in SQL is the current profile version', () => {
-  for (const file of ['supabase/schema.sql', 'supabase/migrations/20261102120000_best_first_deal_list.sql']) {
+  for (const file of ['supabase/schema.sql', 'supabase/migrations/20261216120000_deal_criteria_v2.sql']) {
     const sql = fs.readFileSync(path.join(root, file), 'utf8');
     // Any quoted '<name>-criteria-v<n>' literal, in code or comments.
     const literals = [...sql.matchAll(/'([a-z0-9]+(?:-[a-z0-9]+)*-criteria-v[0-9]+)'/gi)].map((match) => match[1]);
     assert.ok(literals.length > 0, `${file} names the criteria version it groups by`);
+    assert.ok(literals.includes(DEAL_CRITERIA_PROFILE_VERSION), file);
     assert.deepEqual([...new Set(literals)], [DEAL_CRITERIA_PROFILE_VERSION], file);
   }
 });

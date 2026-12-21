@@ -4202,6 +4202,16 @@ export function createPursueCimSqliteTransitions(database, {
           return { applied: false, replay: false, conflict: true, reason: 'already-passed',
             decision: null, enrollment: null };
         }
+        // The score on the owner's screen, when the click sends one (not part of the request digest, so
+        // a repeat of a recorded click is still a replay).
+        if (command.expectedScoreFingerprint !== undefined) {
+          const stored = database.prepare(`SELECT score_fingerprint FROM deal_hunter_opportunity_scores
+            WHERE opportunity_id = ?`).get(opportunityId);
+          if (command.expectedScoreFingerprint !== (stored?.score_fingerprint ?? '')) {
+            return { applied: false, replay: false, conflict: true, reason: 'score-changed',
+              decision: null, enrollment: null };
+          }
+        }
         const current = database.prepare(`
           SELECT e.*, d.id AS current_decision_id FROM deal_hunter_pursuit_enrollments e
           JOIN deal_hunter_owner_decision_events d ON d.id = e.decision_event_id

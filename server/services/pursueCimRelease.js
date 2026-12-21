@@ -323,6 +323,23 @@ export async function getPursueCimReleaseReport({ storage, opportunityId,
   };
 }
 
+/**
+ * Why nothing goes out for each of these listings' running campaigns (the report's `hold`), by
+ * opportunity id, for the deal lists. One that can't be read is `unreadable`, never free to send.
+ */
+export async function readCampaignHolds({ storage, opportunityIds, now }) {
+  const waiting = [...new Set(opportunityIds)];
+  const holds = new Map();
+  await Promise.all(Array.from({ length: Math.min(5, waiting.length) }, async () => {
+    while (waiting.length) {
+      const opportunityId = waiting.pop();
+      holds.set(opportunityId, await getPursueCimReleaseReport({ storage, opportunityId, now })
+        .then(({ hold }) => hold, () => ['unreadable']));
+    }
+  }));
+  return holds;
+}
+
 export async function stopPursueCimCampaign({ storage, opportunityId, campaignId,
   expectedRowVersion, expectedTerminalRevision, idempotencyKey, reason = '', actor,
   now = new Date().toISOString(), getPauseStatus = defaultGetPauseStatus } = {}) {

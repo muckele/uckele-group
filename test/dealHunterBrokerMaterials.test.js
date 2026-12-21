@@ -301,6 +301,20 @@ test('manual preparation requires current explicit Pursue and actionable source 
   }
 });
 
+test('a re-score that only moved the score fingerprint keeps the Pursue current', async () => {
+  const { score } = authorityStorage().state;
+  const pursued = async (overrides) => (await loadBrokerMaterialsAuthority({
+    opportunityId, storage: authorityStorage({ score: { ...score, ...overrides } }), now,
+  })).pursued;
+
+  assert.equal(await pursued({ score_fingerprint: 'score-v2' }), true, 'same conclusions under new rules');
+  assert.equal(await pursued({ score_fingerprint: 'score-v2', semantic_digest: 'semantic-v2' }), false, 'new conclusions');
+  assert.equal(await pursued({ semantic_digest: 'semantic-v2' }), false);
+  // A review older than conclusion digests falls back to the fingerprint.
+  assert.equal(await pursued({ reviewed_semantic_digest: null }), true);
+  assert.equal(await pursued({ reviewed_semantic_digest: null, score_fingerprint: 'score-v2' }), false);
+});
+
 test('trusted source and current CRM contacts remain selectable when the newest operator email fact is unverified', async () => {
   const storage = authorityStorage({
     facts: [

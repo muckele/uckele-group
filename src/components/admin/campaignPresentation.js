@@ -1,32 +1,44 @@
-// How a listing's Pursue campaign reads to the owner. Any campaign, running or finished,
-// means Request SIM has nothing to start, so it is hidden wherever this applies.
+// How a listing's Pursue campaign reads to the owner. Any campaign, running or finished, means
+// Request SIM has nothing to start, so it is hidden wherever this applies, except where pressing it
+// again is what lets a held campaign go on.
+import { requestSimClears } from '../../../shared/campaignHold.js';
 
 function label(value) {
   return String(value || '').replace(/[-_]/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
-/** True when every run skips the running campaign, or when that couldn't be read (the report's `hold`). */
-export function campaignOnHold(cimRelease) {
-  return Boolean(cimRelease?.hold?.length);
+/**
+ * True when every run skips the running campaign, or when that couldn't be read: the `hold` the
+ * server puts on the release report and on a row's campaign summary alike.
+ */
+export function campaignOnHold(held) {
+  return Boolean(held?.hold?.length);
 }
 
 /** What a campaign on hold shows instead of its state; '' for any other campaign. */
-export function campaignHoldLabel(cimRelease) {
-  if (!campaignOnHold(cimRelease)) return '';
-  return cimRelease.hold.includes('unreadable') ? 'Not Checked' : 'On Hold';
+export function campaignHoldLabel(held) {
+  if (!campaignOnHold(held)) return '';
+  return held.hold.includes('unreadable') ? 'Not Checked' : 'On Hold';
 }
 
 /**
- * The campaign the listing shows: the release report when it has loaded (it carries the
- * expiry projection and any hold), else the summary the queue row or detail carried.
+ * The campaign the listing shows, with any `hold`: the release report when it has loaded (it
+ * carries the expiry projection), else the summary the queue row or detail carried.
  */
 export function listingCampaign({ cimRelease = null, opportunity = null } = {}) {
-  if (cimRelease?.campaign) {
-    return { state: cimRelease.status?.code === 'expired' ? 'expired'
-      : campaignHoldLabel(cimRelease).toLowerCase().replace(' ', '-') || cimRelease.campaign.state,
-      reasonCode: cimRelease.campaign.reasonCode || '' };
-  }
-  return opportunity?.campaign || null;
+  const reported = cimRelease?.campaign;
+  const campaign = reported
+    ? { state: cimRelease.status?.code === 'expired' ? 'expired' : reported.state,
+      reasonCode: reported.reasonCode || '', hold: cimRelease.hold ?? [] }
+    : opportunity?.campaign;
+  if (!campaign) return null;
+  return campaignOnHold(campaign) && campaign.state !== 'expired'
+    ? { ...campaign, state: campaignHoldLabel(campaign).toLowerCase().replace(' ', '-') } : campaign;
+}
+
+/** True when the listing offers Request SIM: it has no campaign, or one that only waits for it. */
+export function offersRequestSim(campaign) {
+  return !campaign || requestSimClears(campaign.hold);
 }
 
 export function campaignWorkflowLabel(campaign) {
@@ -71,6 +83,8 @@ const HELD_FOR_GOOD = {
   'identity-unclear': ["The app can't tell which deal this listing belongs to",
     'It may be the same business as another deal. Press Stop CIM campaign, then write to the broker yourself.'],
 };
+export const UNSEARCHABLE_BROKER = Object.freeze({ kind: 'Next action', title: "The app can't check this broker's mail",
+  detail: "Their address can't be searched in your inbox, so the app couldn't tell when they answer and won't email them. Write to them yourself." });
 const HELD_FOR_ANOTHER_REASON = ["The app can't send this right now",
   "A check it makes before every email doesn't pass. It tries again in every run, but this may not clear. Press Stop CIM campaign to end the campaign, or write to the broker yourself."];
 // Holds the owner can clear, and the title for each combination of them.
@@ -95,10 +109,14 @@ export function heldCampaignPresentation({ hold }) {
     return { kind: 'Campaign not checked', title: "This campaign can't be checked right now",
       detail: "The app couldn't read whether its next email can go out. Open this deal again in a few minutes. Nothing is sent without that check." };
   }
+  if (hold.includes('address-unsearchable')) return UNSEARCHABLE_BROKER;
   const card = (title, action) => ({ kind: 'Campaign on hold', title,
     detail: `Nothing is being sent to the broker. ${action}` });
   const forGood = hold.find((reason) => !CLEARABLE_HOLDS.includes(reason));
   if (forGood) return card(...(HELD_FOR_GOOD[forGood] ?? HELD_FOR_ANOTHER_REASON));
+  if (requestSimClears(hold)) {
+    return card(CLEARABLE_TITLES['review-out-of-date'], 'To send again, check the deal and press Request SIM again.');
+  }
   const [ruleOff, review, priority] = CLEARABLE_HOLDS.map((reason) => hold.includes(reason));
   const steps = [
     'open Operations',
@@ -109,6 +127,17 @@ export function heldCampaignPresentation({ hold }) {
   ];
   return card(CLEARABLE_TITLES[CLEARABLE_HOLDS.filter((reason) => hold.includes(reason)).join(' ')],
     `To send again, ${steps.slice(0, -1).join(', ')} and ${steps.at(-1)}.`);
+}
+
+/** The answer to a Request SIM click (the server's notice), in the card's words when the campaign stays held. */
+export function requestSimAnswer(notice) {
+  if (!notice?.hold) return notice?.message ?? '';
+  const { title } = heldCampaignPresentation(notice);
+  const approved = notice.approved ? 'You approved this deal as it reads now' : '';
+  if (notice.hold.includes('unreadable')) {
+    return `${approved && `${approved}. `}${title}. Nothing is sent without that check.`;
+  }
+  return `${approved ? `${approved}, but its` : 'Its'} emails stay on hold. ${title}. The deal's card says what you can do.`;
 }
 
 const ownerStopReasons = new Set(['campaign_stopped', 'watch-selected', 'pass-selected']);

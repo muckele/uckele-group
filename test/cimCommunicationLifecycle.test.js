@@ -131,10 +131,10 @@ async function reviewedDeal(storage) {
   return deal;
 }
 
-async function preparedManualApproval(storage) {
+async function preparedManualApproval(storage, { rescore = null } = {}) {
   const deal = await reviewedDeal(storage);
   const scoredAt = new Date().toISOString();
-  await storage.writeDealHunterOpportunityScore({
+  const scorePayload = {
     opportunity_id: deal.opportunityId,
     scored_at: scoredAt,
     deal_key: deal.dealKey,
@@ -157,7 +157,8 @@ async function preparedManualApproval(storage) {
     profile_version: 'manual-approval-test',
     completeness_policy_version: 'manual-approval-test',
     dimensions: [], gates: [], applied_caps: [], missing_evidence: [], confidence_reasons: [], summary: {},
-  }, []);
+  };
+  await storage.writeDealHunterOpportunityScore(scorePayload, []);
   await storage.reconcileDealHunterCurrentScoreEligibility([deal.opportunityId]);
   const { setTriageOperatorDecision } = await import('../server/services/dealHunterTriage.js');
   const decision = await setTriageOperatorDecision({
@@ -168,6 +169,7 @@ async function preparedManualApproval(storage) {
     storage,
   });
   assert.equal(decision.ok, true, decision.error);
+  if (rescore) await storage.writeDealHunterOpportunityScore({ ...scorePayload, ...rescore }, []);
   const {
     loadBrokerMaterialsAuthority,
     prepareDealHunterBrokerMaterials,
@@ -508,6 +510,19 @@ test('manual approval final readiness drift persists one unscheduled durable fai
   assert.equal(page.total, 1, 'the exact communication remains durable for authoritative reconciliation');
 });
 
+
+test('manual approval still goes through after a re-score that only moved the score fingerprint', async (t) => {
+  const storage = testStorage(t);
+  const { preparation } = await preparedManualApproval(storage, {
+    rescore: { score_fingerprint: 'manual-score-new-rules', profile_version: 'manual-approval-test-v2' },
+  });
+
+  const result = await approvePreparedManual({ storage, preparation });
+
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal((await storage.getDealHunterCimRequestById(result.durableResult.cimRequest.id)).metadata.manualApproval.intent,
+    'manual_stage_1');
+});
 
 test('manual approval rejects sender display-name or email drift before provider work', async (t) => {
   const { getConfig } = await import('../server/config.js');

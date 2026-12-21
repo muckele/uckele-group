@@ -30,6 +30,7 @@ import {
   executeApprovedDealHunterCimRequest,
 } from './dealHunter.js';
 import { assertCrmSubmissionWritable } from './crmSubmissionSupersession.js';
+import { scoreChangedSinceReview } from './dealHunterReviewState.js';
 
 export const BROKER_MATERIALS_TEMPLATE_VERSION = 'deal-hunter-cim-manual-stage1-v1';
 
@@ -441,9 +442,7 @@ function safeRequestErrorSummary({ status = '', deliveryState = '' } = {}) {
 
 function pursuedState(score = {}) {
   const reviewed = Boolean(score.reviewed_at || score.reviewedAt || score.reviewed);
-  const changed = Boolean(score.changed_since_review || score.changedSinceReview)
-    || Boolean(score.reviewed_fingerprint && score.score_fingerprint && score.reviewed_fingerprint !== score.score_fingerprint)
-    || Boolean(score.reviewed_semantic_digest && score.semantic_digest && score.reviewed_semantic_digest !== score.semantic_digest);
+  const changed = scoreChangedSinceReview(score);
   return { pursued: text(score.operator_priority || score.operatorPriority, 40).toLowerCase() === 'high' && reviewed && !changed, reviewed, changed };
 }
 

@@ -75,6 +75,15 @@ test('Sheet CSV preserves complete multiline quoted cells, escaped quotes and fo
   ]);
 });
 
+test('a source row keeps its cells on one line, as they have always been stored', () => {
+  const long = 'Serves offices across the county. '.repeat(200);
+  const { deals: [deal] } = parseSheetCsvDeals('Name,Description,Notes\n'
+    + `Lines HVAC,"First line\n- second\tline  here","${long}"\n`);
+  assert.equal(deal.raw.Description, 'First line - second line here');
+  assert.equal(deal.raw.Notes, long.slice(0, 5000));
+  assert.doesNotMatch(JSON.stringify(deal.raw), /First line\\n/);
+});
+
 test('malformed Sheet CSV cannot replace the last complete source snapshot or scores', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-incomplete-sheet-csv-'));
   const sqlitePath = path.join(directory, 'observations.sqlite');

@@ -11,7 +11,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../utils/security.js';
-import { campaignFinished, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
+import { campaignFinished, campaignRunning, campaignSummaryFromRow, publicCampaignSummary } from './pursueCimCampaignSummary.js';
+import { scoreChangedError, scoreChangedSinceReview } from './dealHunterReviewState.js';
 import { freshInboxAreaIds } from './dealHunterFreshInboxPolicy.js';
 import { DEAL_CRITERIA_PROFILE_VERSION } from './dealCriteriaProfile.js';
 import { recordCrmActivity } from './activity.js';
@@ -41,15 +42,20 @@ import {
   projectDealHunterBrokerMaterials,
   resolveBrokerMaterialsRecipientContactRef,
 } from './dealHunterBrokerMaterials.js';
+import { requestSimClears } from '../../shared/campaignHold.js';
 import { financialFactFields, parseFinancialFact } from '../../shared/opportunityFinancialFacts.js';
 import {
   BROKER_ADDRESS_UNSEARCHABLE,
   BROKER_ADDRESS_UNSEARCHABLE_MESSAGE,
   BROKER_ALREADY_REPLIED,
   BROKER_ALREADY_REPLIED_MESSAGE,
+  brokerAnswered,
+  readBrokerContact,
 } from './pursueBrokerContact.js';
-import { orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
-import { STAGE_LABELS } from './pursuitTracker.js';
+import { closedSincePursue, orchestratePursuitEnrollment } from './pursueCimEnrollment.js';
+import { getPursueCimReleaseReport, readCampaignHolds } from './pursueCimRelease.js';
+import { readCentralPause } from './pursueEmailSending.js';
+import { ownerClosedDeal, STAGE_LABELS } from './pursuitTracker.js';
 
 export const triageViews = Object.freeze([
   'needs-review',
@@ -352,6 +358,15 @@ export function publicTriageRow(row = {}, { includeOperatorNote = false } = {}) 
   };
 }
 
+/** Rows whose running campaigns carry their `hold`, so a list says what the deal's card says. */
+async function withCampaignHolds(storage, rows) {
+  const opportunityIds = rows.filter((row) => campaignRunning(row.campaign)).map((row) => row.opportunityId);
+  if (opportunityIds.length === 0) return rows;
+  const holds = await readCampaignHolds({ storage, opportunityIds });
+  return rows.map((row) => (holds.get(row.opportunityId)?.length
+    ? { ...row, campaign: { ...row.campaign, hold: holds.get(row.opportunityId) } } : row));
+}
+
 function decodeFreshInboxCursor(value) {
   if (!value) return null;
   if (typeof value !== 'string' || value.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(value)) {
@@ -402,12 +417,13 @@ export async function listTriageQueue({
     try {
       const result = await storage.listDealHunterFreshInbox({ area, cursor: decoded,
         limit: pageSize, search, confidence, priority, state, sort });
+      const uniqueRows = await withCampaignHolds(storage, [...new Map(result.areas
+        .flatMap((item) => item.rows.map(publicTriageRow)).map((row) => [row.opportunityId, row])).values()]);
+      const campaigns = new Map(uniqueRows.map((row) => [row.opportunityId, row.campaign]));
       const areas = result.areas.map((item) => ({ ...item,
-        rows: item.rows.map(publicTriageRow),
+        rows: item.rows.map(publicTriageRow).map((row) => ({ ...row, campaign: campaigns.get(row.opportunityId) })),
         nextCursor: item.nextCursor
           ? Buffer.from(JSON.stringify(item.nextCursor)).toString('base64url') : null }));
-      const uniqueRows = [...new Map(areas.flatMap((item) => item.rows)
-        .map((row) => [row.opportunityId, row])).values()];
       const sourceHealth = await getCachedSourceHealth(storage,
         { persistSnapshot: false, refresh: false });
       const dailyDigest = await buildTriageDailyDigest({ storage, sourceHealth,
@@ -440,7 +456,7 @@ export async function listTriageQueue({
     view: normalizedView,
     sort: normalizedSort,
     direction: normalizedDirection,
-    rows: (result.rows || []).map(publicTriageRow),
+    rows: await withCampaignHolds(storage, (result.rows || []).map(publicTriageRow)),
     total: result.total,
     page: result.page,
     pageSize: result.pageSize,
@@ -976,8 +992,9 @@ export async function getTriageOpportunityDetail({
     annualProfitEvidence,
   });
   // The latest campaign, so the drawer knows before the release report loads that Request SIM
-  // has nothing to start.
-  opportunity.campaign = campaignSummaryFromRow(pursueCimDiscovery?.campaign, projectedAt);
+  // has nothing to start, and whether the campaign is on hold.
+  [{ campaign: opportunity.campaign }] = await withCampaignHolds(storage, [{ opportunityId: opportunity.opportunityId,
+    campaign: campaignSummaryFromRow(pursueCimDiscovery?.campaign, projectedAt) }]);
   const financialProperties = { annual_profit: 'annualProfit', annual_revenue: 'annualRevenue', asking_price: 'askingPrice' };
   const correctedFinancialFields = [];
   for (const field of financialFactFields) {
@@ -1051,18 +1068,22 @@ export async function getTriageOpportunityDetail({
   };
 }
 
+const scoreChanged = () => ({ ok: false, status: 409, code: 'score_changed', error: scoreChangedError().message });
+
 /**
  * Record an operator decision.
  *
  * Only priority, note, and review acknowledgement are writable. There is no
  * numeric score override: the machine's judgment and the human's judgment stay
- * separately legible.
+ * separately legible. With `expectedScoreFingerprint` (the score the owner was shown), nothing is
+ * recorded once the deal has been re-scored.
  */
 export async function setTriageOperatorDecision({
   opportunityId = '',
   priority,
   note,
   markReviewed = false,
+  expectedScoreFingerprint,
   expectedDiscoveryRevision,
   expectedMaterialRevision,
   actor = 'admin',
@@ -1088,6 +1109,10 @@ export async function setTriageOperatorDecision({
   if (!current) return { ok: false, status: 404, error: 'No score has been recorded for this opportunity.' };
 
   const decision = { opportunityId: id };
+  if (expectedScoreFingerprint !== undefined) {
+    if (!expectedScoreFingerprint || expectedScoreFingerprint !== current.score_fingerprint) return scoreChanged();
+    decision.expectedScoreFingerprint = expectedScoreFingerprint;
+  }
   if (expectedDiscoveryRevision !== undefined) {
     decision.expectedDiscoveryRevision = expectedDiscoveryRevision;
     decision.expectedMaterialRevision = expectedMaterialRevision;
@@ -1123,6 +1148,7 @@ export async function setTriageOperatorDecision({
     if (error?.code === 'DEAL_HUNTER_FRESHNESS_STALE') {
       return { ok: false, status: 409, code: 'stale_freshness_review', error: error.message };
     }
+    if (error?.code === 'DEAL_HUNTER_SCORE_CHANGED') return scoreChanged();
     throw error;
   }
   if (!updated) return { ok: false, status: 404, error: 'No current score has been recorded for this opportunity.' };
@@ -1219,7 +1245,7 @@ async function recordOwnerDecisionEvidence({
 /** Immutable acquisition intent; the score row returned below is only a compatibility projection. */
 export async function recordAcquisitionOwnerCommand({
   opportunityId, action, idempotencyKey, expectedDiscoveryRevision,
-  expectedMaterialRevision, reason, note, submissionId, recipientContactRef, actor,
+  expectedMaterialRevision, reason, note, submissionId, recipientContactRef, scoreFingerprint, actor,
   decisionPolicyVersion = OWNER_DECISION_POLICY_VERSION, autoPursueGuard,
   storage = getStorage(),
   getCachedSourceHealth = storage === getStorage() ? getSourceHealth : null,
@@ -1293,6 +1319,9 @@ export async function recordAcquisitionOwnerCommand({
       expectedMaterialRevision, actor: actor.trim(), policyVersion: decisionPolicyVersion,
       ...(recipientContactRef !== undefined
         ? { selectedContactReferenceDigest: sha256(recipientContactRef) } : {}),
+      // The score the owner was shown; a page from before this check sends none.
+      ...(action === 'pursue' && !automatic && scoreFingerprint !== undefined
+        ? { expectedScoreFingerprint: scoreFingerprint } : {}),
       now: new Date().toISOString(),
       ...(action === 'pass' ? { reason: normalizedReason, note: note?.trim() || '',
         submissionId: submissionId || '' } : {}),
@@ -1316,6 +1345,7 @@ export async function recordAcquisitionOwnerCommand({
     return { ok: false, status: 409, code: result.reason,
       error: 'Automatic Pursue was refused by the current owner decision or daily cap authority.' };
   }
+  if (result.conflict && result.reason === 'score-changed') return scoreChanged();
   if (result.conflict) {
     const stale = result.reason === 'stale_revision';
     return { ok: false, status: 409, code: stale ? 'stale_freshness_review' : 'owner_command_conflict',
@@ -1324,10 +1354,40 @@ export async function recordAcquisitionOwnerCommand({
           ? 'This opportunity has already been passed. Restore it before recording another decision.'
           : 'Owner command conflicts with current or previously recorded authority.' };
   }
+  // A repeat Pursue starts no second campaign. On one held only because its deal changed since the
+  // owner's review, it is the owner's approval of the score they were shown (`scoreFingerprint`), and
+  // the campaign goes on.
+  let confirmed = false;
+  let brokerReplied = false;
+  if (action === 'pursue' && !automatic && !result.applied && !result.replay
+    && requestSimClears(priorCampaign?.hold)) {
+    const ended = await campaignEndedMeanwhile(storage, opportunityId);
+    if (ended.closed) {
+      return { ok: false, status: 409, code: 'deal_closed', error: closedDealMessage(ended.closed) };
+    }
+    brokerReplied = ended.brokerReplied;
+    if (!brokerReplied) {
+      const approval = await setTriageOperatorDecision({ opportunityId, markReviewed: true,
+        expectedScoreFingerprint: scoreFingerprint ?? '', expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
+      if (!approval.ok) return approval;
+      confirmed = true;
+    }
+  }
   let enrollment = result.enrollment;
+  const waiting = action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state);
+  // A deal whose campaign never started and that was re-scored since: the store records no second
+  // decision, and nothing starts on the old review. This click approves the score it was shown, unless
+  // the owner closed the deal: the click is refused below, and approves nothing.
+  if (waiting && !automatic && !result.applied && !result.replay && scoreFingerprint !== undefined
+    && scoreChangedSinceReview(await storage.getDealHunterOpportunityScore(opportunityId))
+    && !await closedSincePursue(storage, opportunityId, await linkedSubmission(storage, opportunityId))) {
+    const approval = await setTriageOperatorDecision({ opportunityId, markReviewed: true,
+      expectedScoreFingerprint: scoreFingerprint, expectedDiscoveryRevision, expectedMaterialRevision, actor, storage, getCachedSourceHealth });
+    if (!approval.ok) return approval;
+  }
   let recipientOptions = [];
   let closed = null;
-  if (action === 'pursue' && ['queued', 'waiting-on-eligibility'].includes(enrollment?.state)) {
+  if (waiting) {
     const orchestration = await orchestratePursuitEnrollment({ storage, opportunityId,
       enrollment, decision: result.decision, recipientContactRef, actor: actor.trim() });
     enrollment = orchestration.enrollment;
@@ -1356,7 +1416,8 @@ export async function recordAcquisitionOwnerCommand({
   const opportunity = score ? { ...publicTriageRow({ ...score,
     dismissed_at: disposition?.dismissed_at, dismissed_reason: disposition?.reason,
   }, { includeOperatorNote: true }), campaign } : null;
-  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, enrollment }) : null;
+  const notice = action === 'pursue' ? requestSimNotice({ result, campaign, priorCampaign, confirmed, brokerReplied,
+    sendingOn: confirmed && await sendingIsOn(storage), enrollment }) : null;
   return { ok: true, status: 200, action, replay: Boolean(result.replay), opportunity,
     ...(notice ? { notice } : {}),
     ...(action === 'pass' ? { disposition: publicPassDisposition(disposition),
@@ -1365,6 +1426,30 @@ export async function recordAcquisitionOwnerCommand({
       ? { enrollment: { state: enrollment.state, createdAt: enrollment.created_at },
         recipientOptions } : {}),
   };
+}
+
+/**
+ * Whether a campaign that still runs is over: its broker answered, or the owner closed the deal, and
+ * the next reply check will stop it. Its hold doesn't say so.
+ */
+async function campaignEndedMeanwhile(storage, opportunityId) {
+  const { recipientAuthority } = await getPursueCimReleaseReport({ storage, opportunityId });
+  if (brokerAnswered(await readBrokerContact(storage, recipientAuthority.address))) return { brokerReplied: true };
+  const [pursuit] = await storage.listPursuitBundles({ opportunityIds: [opportunityId] });
+  return { brokerReplied: false, closed: pursuit ? ownerClosedDeal(pursuit) : null };
+}
+
+/** The CRM record a deal is linked to, or null. */
+async function linkedSubmission(storage, opportunityId) {
+  const { primary_submission_id: id } = await storage.getCurrentDealHunterOpportunity(opportunityId) ?? {};
+  return id ? storage.getSubmission(id) : null;
+}
+
+/** Whether Pursue email goes out at all: Live sending is on and outreach isn't paused, both in Operations. */
+async function sendingIsOn(storage) {
+  const [pause, controls] = await Promise.all([readCentralPause(storage),
+    storage.getPursueSendControls().catch(() => null)]);
+  return !pause.paused && controls?.liveSending?.enabled === true;
 }
 
 /** Why Request SIM starts nothing on a deal the owner closed (ownerClosedDeal), and what reopens it. */
@@ -1382,7 +1467,9 @@ function closedDealMessage({ id, stage }) {
 async function latestCampaignSummary(storage, opportunityId) {
   if (typeof storage.readPursueCimProjection !== 'function') return undefined;
   try {
-    return campaignSummaryFromRow((await storage.readPursueCimProjection({ opportunityId }))?.campaign);
+    const campaign = campaignSummaryFromRow((await storage.readPursueCimProjection({ opportunityId }))?.campaign);
+    const [row] = await withCampaignHolds(storage, [{ opportunityId, campaign }]);
+    return row.campaign;
   } catch {
     return undefined;
   }
@@ -1398,15 +1485,27 @@ const REFUSED_BROKER_MESSAGES = Object.freeze({
  * Why a Request SIM click started nothing. A broker who has emailed the owner, or whose address
  * the mailbox search cannot take, gets no automated email (pursueBrokerContact.js). A finished
  * campaign is never restarted by a Pursue click (spec 7.2.4), and a repeat Pursue while one runs
- * returns the existing campaign (9.4).
+ * returns the existing campaign (9.4). `campaign` is read after the click, and emails are promised
+ * only when nothing holds it. What does hold it goes out as `hold`, for the screen to say in the
+ * card's words.
  */
-export function requestSimNotice({ result, campaign, priorCampaign, enrollment = null }) {
+export function requestSimNotice({ result, campaign, priorCampaign, confirmed = false, brokerReplied = false,
+  sendingOn = false, enrollment = null }) {
   if (campaignFinished(campaign)) {
     return { code: 'campaign_finished',
       message: 'This listing\'s email campaign has already ended, so Request SIM did not start another one. The listing shows what happens next.' };
   }
+  if (brokerReplied) return { code: BROKER_ALREADY_REPLIED, message: BROKER_ALREADY_REPLIED_MESSAGE };
   // Only a campaign that was there before the click; one this click created is not "already".
-  if (campaign && priorCampaign && !campaignFinished(priorCampaign) && !result.applied && !result.replay) {
+  const alreadyThere = priorCampaign && !campaignFinished(priorCampaign) && !result.applied && !result.replay;
+  const hold = campaign ? campaign.hold : confirmed ? ['unreadable'] : null;
+  if (alreadyThere && hold?.length) return { code: 'campaign_on_hold', hold, approved: confirmed };
+  if (confirmed) {
+    return { code: 'campaign_confirmed', message: sendingOn
+      ? 'You approved this deal as it reads now, so its emails will continue.'
+      : 'You approved this deal as it reads now. Its emails will continue once sending is on again in Operations.' };
+  }
+  if (campaign && alreadyThere) {
     return { code: 'campaign_running',
       message: 'An email campaign is already running for this listing, so nothing new was started.' };
   }

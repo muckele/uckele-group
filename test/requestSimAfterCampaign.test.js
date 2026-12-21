@@ -39,8 +39,24 @@ test('Request SIM while a campaign runs starts nothing and says so', async (t) =
   const { storage, db, opportunityId } = await campaignFixture(t);
   const result = await ownerCommand(storage, opportunityId, 'pursue');
   assert.equal(result.ok, true, result.error);
-  assert.equal(result.notice?.code, 'campaign_running');
-  assert.deepEqual(result.opportunity.campaign, { state: 'initial-pending', reasonCode: 'awaiting-window' });
+  assert.deepEqual(result.notice, { code: 'campaign_on_hold', hold: ['other'], approved: false });
+  // This fixture has no source evidence, so its campaign is on hold, and the row says so.
+  assert.deepEqual(result.opportunity.campaign, { state: 'initial-pending', reasonCode: 'awaiting-window', hold: ['other'] });
+  assert.equal(campaignCount(db), 1);
+});
+
+// The approval itself, on a campaign that can go on, is in test/fixtures/pursueCimEndToEndFixture.js.
+test('Request SIM approves nothing on a changed listing whose campaign something else holds too', async (t) => {
+  const { storage, db, opportunityId } = await campaignFixture(t);
+  db.prepare(`UPDATE deal_hunter_opportunity_scores SET score_fingerprint = 'score-new-rules',
+    semantic_digest = 'conclusions-new-rules' WHERE opportunity_id = ?`).run(opportunityId);
+  const before = await storage.getDealHunterOpportunityScore(opportunityId);
+
+  const result = await ownerCommand(storage, opportunityId, 'pursue');
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(result.opportunity.campaign.hold, ['other']);
+  assert.equal(result.opportunity.changedSinceReview, true);
+  assert.deepEqual(await storage.getDealHunterOpportunityScore(opportunityId), before);
   assert.equal(campaignCount(db), 1);
 });
 
@@ -122,6 +138,9 @@ test('a click that creates the campaign is not told one was already running', ()
     priorCampaign: created }).code, 'campaign_running');
   assert.equal(requestSimNotice({ result: { applied: false, replay: true }, campaign: created,
     priorCampaign: created }), null);
+  // Approved, but what became of the campaign can't be read: never a promise, never silence.
+  assert.deepEqual(requestSimNotice({ result: { applied: false, replay: false }, campaign: undefined,
+    priorCampaign: created, confirmed: true }), { code: 'campaign_on_hold', hold: ['unreadable'], approved: true });
   assert.equal(requestSimNotice({ result: { applied: true, replay: false },
     campaign: { state: 'stopped', reasonCode: 'watch-selected' }, priorCampaign: null }).code, 'campaign_finished');
 });

@@ -1,3 +1,4 @@
+import { scoreChangedError } from '../services/dealHunterReviewState.js';
 import { normalizeCurrentUnlinkedRestore } from '../services/currentUnlinkedRestore.js';
 import {
   normalizeGmailConnectionRow, normalizeOpenGmailConversationRow, normalizeSendControlRow,
@@ -1806,8 +1807,24 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
       if (command?.action === 'pass' && String(command.submissionId || '').trim()) {
         throw new CrmSupersessionUnavailableError();
       }
+      const { expectedScoreFingerprint, ...decision } = command;
+      // The RPC can't compare the score, so a re-score that lands between this read and the RPC is
+      // approved unseen. A click already recorded goes on to the RPC, which answers with its replay.
+      if (expectedScoreFingerprint !== undefined) {
+        const [recorded, score] = await Promise.all([
+          client.from('deal_hunter_owner_decision_events').select('id')
+            .eq('idempotency_key', decision.idempotencyKey).maybeSingle(),
+          client.from('deal_hunter_opportunity_scores').select('score_fingerprint')
+            .eq('opportunity_id', decision.opportunityId).maybeSingle()]);
+        if (recorded.error) throw recorded.error;
+        if (score.error) throw score.error;
+        if (!recorded.data && expectedScoreFingerprint !== (score.data?.score_fingerprint ?? '')) {
+          return { applied: false, replay: false, conflict: true, reason: 'score-changed',
+            decision: null, enrollment: null };
+        }
+      }
       const { data, error } = await client.rpc('pursue_cim_record_owner_decision_v1', {
-        p_command: command,
+        p_command: decision,
       });
       if (error) {
         if (/FL01_STALE_REVIEW/.test(error.message || '')) {
@@ -4129,6 +4146,10 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
         }
         throw error;
       }
+      // The RPC locks the row but can't compare, so this comes after the write. What it stored is the
+      // version the owner saw: a newer one still reads as changed since the review.
+      if (data && decision.expectedScoreFingerprint !== undefined
+        && decision.expectedScoreFingerprint !== data.score_fingerprint) throw scoreChangedError();
       return normalizeDealHunterOpportunityScoreRow(data);
     },
 
@@ -4853,7 +4874,7 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
 
     async listDealHunterFreshInbox({ area = 'inbox', cursor = null, limit = null,
       search = '', confidence = '', priority = '', state = '', sort = 'acquisition-priority',
-      asOf = new Date().toISOString() } = {}) {
+      asOf = new Date().toISOString(), autoPursueOnly = false } = {}) {
       if (area !== 'inbox' && !freshInboxAreaIds.includes(area)) {
         throw new Error('Unknown Acquisition Inbox area.');
       }
@@ -4885,6 +4906,18 @@ export function createSupabaseStorage(config, { client: clientOverride } = {}) {
           nextCursor: item.nextOffset ? { area: item.id, revision: item.revision,
             businessDate, filtersKey, lastOrdinal: item.nextOffset, lastId: item.lastId } : null };
       });
+      // The automatic Pursue runner also checks what every source says now. It filters the rows
+      // itself, so unlike SQLite this reads the whole area.
+      const pageRows = autoPursueOnly ? areas.flatMap((item) => item.rows) : [];
+      if (pageRows.length > 0) {
+        const observations = await collectPagedRows(() => client.from('deal_hunter_opportunity_source_observations')
+          .select('opportunity_id, field, value').in('opportunity_id', pageRows.map((row) => row.opportunity_id))
+          .in('field', ['annual_profit', 'annual_revenue', 'asking_price', 'profit_multiple']).order('id'), 100000);
+        for (const row of pageRows) {
+          row.limit_observations = observations.filter((item) => item.opportunity_id === row.opportunity_id)
+            .map(({ field, value }) => ({ field, value }));
+        }
+      }
       return { asOf: data?.asOf || asOf, businessDate, areas, counts: data?.counts || {} };
     },
 

@@ -138,7 +138,7 @@ test('PostgreSQL automatic Pursue activation, runs, and blocker writer on fresh 
           rules_version, profile_version, completeness_policy_version, current_triage_eligible, should_remove,
           criteria_group, criteria_profile_version)
         values ('${id}', now(), '${id}', 'Blocker ${id}', 95, 'high', 'fp-${id}', 'test', 'test', 'test', 'test',
-          true, false, 'auto', 'uckele-criteria-v1');`);
+          true, false, 'auto', 'uckele-criteria-v2');`);
     }
     const setBlockers = (entries) => psql(container, database, `set role service_role;
       select public.set_deal_hunter_auto_pursue_blockers_v1('${JSON.stringify(entries)}'::jsonb);`);
@@ -191,7 +191,7 @@ test('PostgreSQL automatic Pursue activation, runs, and blocker writer on fresh 
           rules_version, profile_version, completeness_policy_version, current_triage_eligible, should_remove,
           criteria_group, criteria_profile_version)
         values ('${id}', now(), '${id}', 'Lock ${id}', 95, 'high', 'fp-${id}', 'test', 'test', 'test', 'test',
-          true, false, 'auto', 'uckele-criteria-v1');`);
+          true, false, 'auto', 'uckele-criteria-v2');`);
     }
     const nowText = new Date().toISOString();
     const command = (id, extra = {}) => JSON.stringify({ opportunityId: id, action: 'pursue',

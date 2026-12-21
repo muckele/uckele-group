@@ -1413,13 +1413,14 @@ async function installPhase1Fixture(page, { role = 'admin' } = {}) {
       const body = phase1Body(request);
       if (!opportunity || !score || !['pursue', 'watch', 'pass'].includes(body.action)) throw new Error(`Malformed Phase 1 action target or action: ${path}`);
       const expectedKeys = ['action', 'expectedDiscoveryRevision', 'expectedMaterialRevision', 'idempotencyKey',
-        ...(body.action === 'pass' ? ['note', 'reason'] : [])];
+        ...(body.action === 'pass' ? ['note', 'reason'] : []), ...(body.action === 'pursue' ? ['scoreFingerprint'] : [])];
       if (JSON.stringify(Object.keys(body).sort()) !== JSON.stringify(expectedKeys.sort())
         || typeof body.idempotencyKey !== 'string' || !ownerCommandUuidPattern.test(body.idempotencyKey)
         || !Number.isSafeInteger(body.expectedDiscoveryRevision)
         || !Number.isSafeInteger(body.expectedMaterialRevision)
         || body.expectedDiscoveryRevision !== score.freshness.discoveryRevision
-        || body.expectedMaterialRevision !== score.freshness.materialRevision) {
+        || body.expectedMaterialRevision !== score.freshness.materialRevision
+        || (body.action === 'pursue' && body.scoreFingerprint !== score.scoreFingerprint)) {
         throw new Error(`Malformed Phase 1 action payload keys: ${JSON.stringify(body)}`);
       }
       if (body.action === 'pass' && (body.reason !== 'valuation' || body.note !== 'Asking price exceeds the current acquisition valuation.')) {
@@ -2875,7 +2876,8 @@ test('Acquisition Inbox Phase 1 is a stateful, human-controlled default workflow
     expect(payload.body.expectedDiscoveryRevision).toBe(authority.discoveryRevision);
     expect(payload.body.expectedMaterialRevision).toBe(authority.materialRevision);
     expect(Object.keys(payload.body).sort()).toEqual(['action', 'expectedDiscoveryRevision',
-      'expectedMaterialRevision', 'idempotencyKey', ...(action === 'pass' ? ['note', 'reason'] : [])]);
+      'expectedMaterialRevision', 'idempotencyKey', ...(action === 'pass' ? ['note', 'reason'] : []),
+      ...(action === 'pursue' ? ['scoreFingerprint'] : [])]);
   }
   expect(new Set(state.actionPayloads.map((payload) => payload.body.idempotencyKey)).size).toBe(3);
   expect(state.actionPayloads[2].body).toMatchObject({ reason: 'valuation',

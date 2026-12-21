@@ -9,11 +9,14 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { getConfig } from '../config.js';
 import { getStorage } from '../storage/index.js';
+import { foreignPlaceIn, otherUsStateIn } from './acquisitionCriteria.js';
 import { isGenericMailbox } from './cimAutomation.js';
-import { DEAL_CRITERIA_PROFILE_VERSION, evaluateDealCriteria } from './dealCriteriaProfile.js';
+import { DEAL_CRITERIA_PROFILE_VERSION, evaluateDealCriteria, targetStatesIn } from './dealCriteriaProfile.js';
 import { loadBrokerMaterialsAuthority } from './dealHunterBrokerMaterials.js';
 import { ownerBusinessDate } from './dealHunterFreshInboxPolicy.js';
 import { recordAcquisitionOwnerCommand } from './dealHunterTriage.js';
+import { crmStagePastRequest } from './pursuitTracker.js';
+import { createEventLoopSlicer, yieldToEventLoop } from '../utils/eventLoopSlices.js';
 
 export const AUTO_PURSUE_ACTOR = 'automation-auto-pursue';
 export const AUTO_PURSUE_POLICY_VERSION = 'auto-pursue-v1';
@@ -90,14 +93,15 @@ export function autoPursueIdempotencyKey(businessDate, opportunityId) {
 }
 
 /**
- * Warm-up from owner-decision-v1 evidence. Each opportunity counts once, by its latest
- * evidence row, so a retried Pursue cannot inflate the thresholds.
+ * Warm-up from owner-decision-v1 evidence recorded under the current criteria: agreeing with
+ * earlier ones says nothing about these. Each opportunity counts once, by its latest evidence
+ * row, so a retried Pursue cannot inflate the thresholds.
  */
 export function summarizeAutoPursueWarmup(rows = []) {
   const latest = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {
     const id = String(row?.opportunity_id || '');
-    if (!id) continue;
+    if (!id || row.criteria_profile_version !== DEAL_CRITERIA_PROFILE_VERSION) continue;
     const prior = latest.get(id);
     const at = Date.parse(row.created_at);
     const key = [Number.isFinite(at) ? at : Number.NEGATIVE_INFINITY, String(row.decision_event_id || '')];
@@ -261,7 +265,10 @@ async function listCandidateRows(storage, asOf) {
         let cursor = null;
         for (let page = 0; ; page += 1) {
           if (page >= inboxMaximumPages) throw new Error('Acquisition inbox paging did not terminate.');
-          const result = await storage.listDealHunterFreshInbox({ area, cursor, limit: inboxPageLimit, asOf });
+          // A page is one block of SQLite work, so other requests get their turn before each.
+          await yieldToEventLoop();
+          const result = await storage.listDealHunterFreshInbox({ area, cursor, limit: inboxPageLimit, asOf,
+            autoPursueOnly: true });
           const section = (result?.areas || []).find((item) => item.id === area);
           if (!section || !Array.isArray(section.rows)) throw new Error('Acquisition inbox area is malformed.');
           rows.push(...section.rows);
@@ -276,7 +283,8 @@ async function listCandidateRows(storage, asOf) {
         seen.add(id);
         // Auto rows are the candidates. Rows scored under another profile version are kept so the
         // runner can mark them criteria_out_of_date, and any row still carrying a blocker is kept
-        // so the runner can clear it once the cause is gone.
+        // so the runner can clear it once the cause is gone. SQLite reads only these rows
+        // (autoPursueOnly); Postgres returns the whole area, so the rule is applied here too.
         return row.criteria_group === 'auto' || row.criteria_profile_version !== DEAL_CRITERIA_PROFILE_VERSION
           || Boolean(row.auto_pursue_blocker);
       });
@@ -309,15 +317,18 @@ function timestampOf(value) {
  * - a material change (profit, revenue, or asking price) was accepted after the score
  *   was written. A change with no usable time, or a score with no usable scored_at
  *   while a change exists, fails closed;
- * - the inbox row's current source facts now fail a must-have (profit, multiple,
- *   geography, industry, or a gate). A rule is re-read only from a current source
- *   observation (industry, location, profit, multiple, asking price); the score's own
- *   name and state only accompany those, so a missing observation never blocks here.
+ * - the inbox row's current source facts now fail a must-have (profit, multiple, price,
+ *   revenue, geography, industry, or a gate) or move it to a state the owner decides on. A
+ *   rule is re-read only from a current source observation (industry, location, profit,
+ *   multiple, asking price, revenue); the score's own
+ *   name and state only accompany those, so a missing observation never blocks here;
+ * - the score left a limit to the owner, or any source's current number is outside a limit.
  * latest_accepted_observation_at is deliberately not compared: it advances on every
  * accepted import even when no value changed, and the score refresh skips (and does
  * not re-stamp) an unchanged score, so it would block every re-imported deal.
  */
 export function autoPursueCriteriaStale(row = {}) {
+  if (storedJson(row.criteria_result)?.mustHaves?.some?.((entry) => entry.ownerDecides)) return true;
   const changedAt = timestampOf(row.last_material_change_at);
   if (changedAt !== null || Number(row.material_revision) > 0) {
     const scoredAt = timestampOf(row.scored_at);
@@ -325,13 +336,29 @@ export function autoPursueCriteriaStale(row = {}) {
       || changedAt > scoredAt) return true;
   }
   const observed = (value) => value !== null && value !== undefined && String(value).trim() !== '';
-  const current = evaluateDealCriteria({
-    name: observed(row.industry) ? row.name : '', industry: row.industry,
-    location: observed(row.location) ? row.location : '', state: observed(row.location) ? row.state : '',
-    annualProfit: row.annual_profit, profitMultiple: row.profit_multiple, askingPrice: row.asking_price,
-    fitScore: row.fit_score, gates: row.gates,
-  });
-  return current.failed.length > 0;
+  // A current location that names a state outranks the score's own, older state.
+  const location = observed(row.location) ? row.location : '';
+  const namesState = targetStatesIn(location).length > 0 || otherUsStateIn({ location }) !== ''
+    || foreignPlaceIn({ location }) !== '';
+  const breaksCriteria = (facts) => {
+    const current = evaluateDealCriteria({
+      name: observed(row.industry) ? row.name : '', industry: row.industry,
+      location, state: location && !namesState ? row.state : '',
+      annualProfit: facts.annual_profit, profitMultiple: facts.profit_multiple, askingPrice: facts.asking_price,
+      annualRevenue: facts.annual_revenue, fitScore: row.fit_score, gates: row.gates,
+    });
+    return current.failed.length > 0 || current.mustHaves.some((entry) => entry.ownerDecides);
+  };
+  if (breaksCriteria(row)) return true;
+  // The row carries each field's latest value; another source may still state one outside a limit.
+  return (storedJson(row.limit_observations) || []).some(({ field, value }) => (
+    value !== row[field] && breaksCriteria({ ...row, [field]: value })));
+}
+
+/** A JSON column: text from SQLite, already parsed from Postgres. */
+function storedJson(value) {
+  if (typeof value !== 'string') return value || null;
+  try { return JSON.parse(value); } catch { return null; }
 }
 
 /** True when the caller supplied a fingerprint map (possibly empty) from a refresh just run. */
@@ -380,6 +407,8 @@ async function evaluateBlocker({
       || authority.eventAuthorityAvailable === false || authority.suppressionAuthorityAvailable === false) {
       return { blocker: 'authority_unavailable' };
     }
+    // The app decides here, not the owner: a stage already on the CRM record is the owner's newest word.
+    if (crmStagePastRequest(authority.submission?.metadata ?? {})) return { blocker: 'crm_stage_advanced' };
     const options = Array.isArray(authority.recipientOptions) ? authority.recipientOptions : [];
     if (options.length !== 1 || !options[0]?.recipientContactRef || !options[0]?.email) {
       return { blocker: 'recipient_not_single' };
@@ -521,7 +550,9 @@ export async function runAutoPursue({
     }
 
     const evaluated = [];
+    const slicer = createEventLoopSlicer();
     for (const row of candidates) {
+      await slicer.maybeYield();
       // A current-version row outside the auto group is only here to have a leftover blocker
       // cleared. It is not a candidate and is not reported.
       if (row.criteria_profile_version === DEAL_CRITERIA_PROFILE_VERSION && row.criteria_group !== 'auto') {

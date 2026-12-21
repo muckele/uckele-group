@@ -23,10 +23,10 @@ const capex = ['heavy equipment', 'fleet'];
 const concentration = ['customer concentration', 'customer accounts for'];
 
 test('the matcher declares a version and a closed set of suppression reasons', () => {
-  assert.equal(DEAL_SEMANTIC_MATCHER_VERSION, 'deal-semantic-matcher-v1');
+  assert.equal(DEAL_SEMANTIC_MATCHER_VERSION, 'deal-semantic-matcher-v2');
   assert.deepEqual([...dealSemanticSuppressionReasons].sort(), [
     'adverse-context', 'favorable-qualifier', 'future-or-conditional', 'historical-only',
-    'longer-phrase-precedence', 'negated-positive', 'negated-risk',
+    'longer-phrase-precedence', 'negated-positive', 'negated-risk', 'unexplained-share',
   ]);
   // Category gates stay on raw matching; suppressing one would admit a
   // disqualified listing, which is the expensive error.

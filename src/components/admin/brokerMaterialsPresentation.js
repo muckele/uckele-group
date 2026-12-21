@@ -1,8 +1,4 @@
-import { campaignOnHold, heldCampaignPresentation, stoppedCampaignPresentation } from './campaignPresentation.js';
-
-// A broker whose address the inbox search can't take: the app won't email them.
-const UNSEARCHABLE_BROKER = Object.freeze({ kind: 'Next action', title: "The app can't check this broker's mail",
-  detail: "Their address can't be searched in your inbox, so the app couldn't tell when they answer and won't email them. Write to them yourself." });
+import { campaignOnHold, heldCampaignPresentation, stoppedCampaignPresentation, UNSEARCHABLE_BROKER } from './campaignPresentation.js';
 
 function formatDateTime(value) {
   if (!value || !Number.isFinite(Date.parse(value))) return 'Not supplied';

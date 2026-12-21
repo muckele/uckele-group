@@ -80,6 +80,7 @@ const passedArchiveMigrationUrl = new URL(
   import.meta.url,
 );
 const queueCampaignStateMigrationUrl = new URL('../supabase/migrations/20261115120000_queue_campaign_state.sql', import.meta.url);
+const dealCriteriaV2MigrationUrl = new URL('../supabase/migrations/20261216120000_deal_criteria_v2.sql', import.meta.url);
 const cimDetailAuthorityMigrationUrl = new URL(
   '../supabase/migrations/20260831210000_deal_hunter_cim_detail_authority.sql',
   import.meta.url,
@@ -283,8 +284,9 @@ test('Acquisition Inbox queue SQL keeps filtering, ordering, summary, and lightw
 });
 
 test('Acquisition Inbox queue migration and fresh schema keep the same function contract', () => {
-  // The queue-campaign-state migration is the latest definition of the queue readers.
+  // Each reader is compared with the migration that defines it last.
   const migration = fs.readFileSync(queueCampaignStateMigrationUrl, 'utf8');
+  const criteriaMigration = fs.readFileSync(dealCriteriaV2MigrationUrl, 'utf8');
   const schema = fs.readFileSync(schemaUrl, 'utf8');
   const normalize = (sql) => sql.replace(/\s+/g, ' ').trim();
   const definition = (sql) => {
@@ -293,15 +295,17 @@ test('Acquisition Inbox queue migration and fresh schema keep the same function 
     return start >= 0 && end >= start ? sql.slice(start, end + 4) : '';
   };
   assert.equal(normalize(definition(migration)), normalize(definition(schema)));
-  for (const name of ['list_deal_hunter_fresh_inbox_v1', 'deal_hunter_latest_campaign_fields_v1']) {
+  for (const [name, source] of [['list_deal_hunter_fresh_inbox_v1', criteriaMigration],
+    ['deal_hunter_latest_campaign_fields_v1', migration]]) {
     const named = (sql) => {
       const start = sql.indexOf(`create or replace function public.${name}(`);
       const end = sql.indexOf('\n$$;', start);
       return start >= 0 && end >= start ? sql.slice(start, end + 4) : '';
     };
-    assert.notEqual(named(migration), '', `${name} is in the migration`);
-    assert.equal(normalize(named(migration)), normalize(named(schema)), name);
+    assert.notEqual(named(source), '', `${name} is in the migration`);
+    assert.equal(normalize(named(source)), normalize(named(schema)), name);
   }
+  assertServiceRoleOnlyFunction(criteriaMigration, 'deal criteria v2 migration', 'list_deal_hunter_fresh_inbox_v1');
   // The campaign helper is server-role only, like the readers that call it.
   for (const sql of [migration, schema]) {
     assert.match(sql, /revoke all on function public\.deal_hunter_latest_campaign_fields_v1\(text\) from public, anon, authenticated;/);

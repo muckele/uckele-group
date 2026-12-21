@@ -8,8 +8,8 @@ import { EMAIL_SIGNATURE_RENDER_VERSION, signatureHasContent } from './emailSign
 // footer. Changing any template string or version, the sender name, or the stored signature
 // changes the wording digest, which pauses sending until the owner approves the wording again.
 
-export const PURSUE_CIM_INITIAL_TEMPLATE_VERSION = 'pursue-cim-initial-v4';
-export const PURSUE_CIM_FOLLOW_UP_TEMPLATE_VERSION = 'pursue-cim-follow-up-v3';
+export const PURSUE_CIM_INITIAL_TEMPLATE_VERSION = 'pursue-cim-initial-v5';
+export const PURSUE_CIM_FOLLOW_UP_TEMPLATE_VERSION = 'pursue-cim-follow-up-v4';
 // The tag a prepared Pursue email carries with the wording digest it was rendered under. The
 // sender sends a prepared email only while that digest is still the current one, so an email
 // prepared before a signature or wording change is never sent with the old wording.
@@ -20,32 +20,17 @@ const GREETING_FALLBACK = 'Hi there,';
 const INITIAL_SUBJECT_TEMPLATE = 'CIM / NDA request for {business}';
 const FOLLOW_UP_SUBJECT_PREFIX = 'Re: ';
 
-// A string is one paragraph. An array is one paragraph whose lines break, used for the owner's
-// labeled sections ("Acquisition focus:" on its own line, then the section text).
+// A string is one paragraph. An array is one paragraph whose lines break.
 const INITIAL_PARAGRAPHS = [
-  "I'm reaching out regarding {business}. Based on what I've seen so far, it looks like a business I'd like to evaluate further.",
-  [
-    'Acquisition focus:',
-    "I'm actively pursuing the acquisition of a cash-flowing service business in the $350K-$1.25M SDE/EBITDA range. I'm most interested in businesses with recurring or repeat demand, established teams, and opportunities to professionalize operations. I'm based in Southern California and open to strong opportunities nationwide.",
-  ],
-  [
-    'Operating approach:',
-    'I acquire with the intent to be an active owner. I step in initially to learn the business, stabilize operations, and build trust with the team and customers. As the business grows, I focus on strengthening systems, leadership, and accountability, with the goal of building a durable management structure over time.',
-  ],
-  [
-    'Background:',
-    "I'm the co-founder and President of Golden Behavior Connection, an ABA therapy company launched in 2023. I've built the business from the ground up, overseeing day-to-day operations, staffing, compliance, revenue cycle management, and financial performance. In parallel, my prior roles at Tripadvisor, Better Mortgage, and Wayfair sharpened my discipline around sales execution, process improvement, and operating with clear metrics.",
-  ],
-  [
-    'Ability to close:',
-    "I'm aligned with an SBA 7(a) lender, have the required equity prepared, and am positioned to submit an LOI quickly once financials are reviewed. Proof of funds and lender information are available upon request.",
-  ],
-  "If this sounds aligned, I'd welcome the opportunity to review the CIM and discuss next steps.",
+  "I'm interested in {business} and would like to review the CIM. If you need an NDA first, please send it over and I'll sign it right away.",
+  "I'm an owner-operator looking to potentially acquire a service business that I'd run myself. I'm currently founder and engineer at Built and Kept, which builds software and websites for small and medium-sized businesses. I previously co-founded and ran Golden Behavior Connection, an ABA therapy company launched in 2023, where I oversaw operations, staffing, compliance and finances.",
+  "I can provide proof of funds, I'm working with an SBA 7(a) lender, and I'm ready to move forward quickly once I've reviewed the financials.",
+  'Could you send the CIM, or the NDA if that comes first?',
 ];
 
 const FOLLOW_UP_PARAGRAPHS = {
   A: 'Bumping this up. Still interested in {business}, and happy to sign the NDA today.',
-  B: "Any update on {business}? My funding is in place, so I can give you a quick read once I see the CIM.",
+  B: "Any update on {business}? I can send proof of funds, and I can give you a quick read once I see the CIM.",
   C: "If {business} is under LOI or the timing is off, just let me know and I'll stop following up.",
   D: 'If someone else handles buyer inquiries for {business}, could you point me their way?',
   Final: "Last note from me on {business}. If it comes back to market, I'd still like a look.",
@@ -92,8 +77,34 @@ function fill(template, values, escape) {
     .join('');
 }
 
+const strayPunctuation = /^[,;:.!?"“”‘’'()[\]*_|/\\–—-]+|[,;:.!?"“”‘’'()[\]*_|/\\–—-]+$/gu;
+const titleWord = /^(?:mr|mrs|ms|miss|mx|dr|prof|professor|rev)\.?$/i;
+const nameSuffix = /^(?:jr|sr|ii|iii|iv|esq|md|phd|dds|dmd|dvm|rn|jd|cpa|cfp|cfa|mba|m?cbi)$/i;
+// A phone number, an email address, or a word that stands where a name is missing.
+const notAName = /[\d@]|^(?:n\/a|none|null|undefined|unknown|tbd|undisclosed|confidential|not|provided|disclosed|available|listed|private|the|owners?|sellers?|brokers?|agents?|listing|contact|sales|team|info|office)$/i;
+// "No Name", "Not Applicable", "Office of Pat Lee" and "Listed by: Pat Lee" as a whole. "No" alone can be a name.
+const notAPerson = /^\W*(?:no (?:name|brokers?|agents?|contact|listing)\b|not (?:applicable|specified)\b|(?:the )?offices? of\b|(?:listing )?(?:brokers?|agents?) of\b|list(?:ed|ing) by\b)/i;
+
+// "J.P." keeps its periods.
+const tidyName = (word) => (/^(?:\p{L}\.)+$/u.test(word) ? word : word.replace(strayPunctuation, ''));
+
+// The name after "Hi": the first word without stray punctuation ("SMITH, John" reads "SMITH").
+// A title alone is not a name, so it takes the surname ("Dr. Jane Lee" reads "Dr. Lee").
+function greetingName(brokerName) {
+  if (notAPerson.test(oneLine(brokerName))) return '';
+  // "Dr. Jane Lee (Sunbelt)" is Dr. Lee; "(Jane) Lee" is Jane.
+  const [first = '', ...rest] = oneLine(brokerName).replace(/(\S) ?\([^)]*\)?/g, '$1 ').replace(/ [-–—|] /g, ', ').split(' ')
+    .filter((word) => tidyName(word) && !notAName.test(tidyName(word)));
+  const title = first.replace(/[^\p{L}.]/gu, '');
+  if (!titleWord.test(title)) return rest.length === 0 && /^na$/i.test(tidyName(first)) ? '' : tidyName(first);
+  // What follows a comma (or a dash, above) is a credential or a company, not the surname.
+  const surname = rest.join(' ').split(',')[0].split(' ').map(tidyName)
+    .filter((word) => word && !nameSuffix.test(word.replaceAll('.', ''))).at(-1);
+  return surname ? `${title} ${surname}` : '';
+}
+
 function greetingFor(brokerName) {
-  const firstName = oneLine(brokerName).split(' ')[0];
+  const firstName = greetingName(brokerName);
   return firstName ? { template: GREETING_TEMPLATE, values: { firstName } } : { template: GREETING_FALLBACK, values: {} };
 }
 

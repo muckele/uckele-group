@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
+import { scoreChangedError } from '../services/dealHunterReviewState.js';
 import {
   normalizeDealHunterSourceSnapshot,
   normalizeOpportunityFactAuthorityValue,
@@ -31,6 +32,7 @@ import {
 import { consumeCompleteGoogleSheetSourceSnapshotAdmissionInSlices } from '../services/dealHunterSourceSnapshotAdmission.js';
 import { normalizeDealHunterListingIdentity } from '../services/dealHunterListingIdentity.js';
 import { CrmSubmissionSupersededError } from '../services/crmSubmissionSupersession.js';
+import { DEAL_CRITERIA_PROFILE_VERSION } from '../services/dealCriteriaProfile.js';
 import { BROKER_REPLIED_PIPELINE_STAGES } from '../services/pursuitTracker.js';
 import { buildFreshInboxAreas, classifyFreshInboxCandidate } from '../services/dealHunterFreshInboxPolicy.js';
 import { createPursueCimSqliteTransitions } from './pursueCimSqliteTransitions.js';
@@ -85,10 +87,11 @@ function readPursuitBundles(database, opportunityIds = null) {
   const members = database.prepare(`
     SELECT o.opportunity_id, o.canonical_name AS name, o.status AS opportunity_status
     FROM deal_hunter_opportunities o
-    WHERE EXISTS (SELECT 1 FROM deal_hunter_owner_decision_events d
+    WHERE ${opportunityIds === null ? '' : 'o.opportunity_id IN (SELECT value FROM json_each(?)) AND '}EXISTS (
+      SELECT 1 FROM deal_hunter_owner_decision_events d
       WHERE d.opportunity_id = o.opportunity_id AND d.action = 'pursue')
     ORDER BY o.opportunity_id
-  `).all().filter((member) => opportunityIds === null || opportunityIds.includes(member.opportunity_id));
+  `).all(...(opportunityIds === null ? [] : [JSON.stringify(opportunityIds)]));
   const decisions = database.prepare(`
     SELECT id, action, created_at FROM deal_hunter_owner_decision_events WHERE opportunity_id = ?
     ORDER BY julianday(created_at), id`);
@@ -11499,7 +11502,7 @@ ${cimCapacityConsumeTriggerSql}
           }
           assertFreshnessReviewCurrent(opportunity, expectedFreshness);
           const existing = database
-            .prepare('SELECT opportunity_id, deal_key FROM deal_hunter_opportunity_scores WHERE opportunity_id = ?')
+            .prepare('SELECT opportunity_id, deal_key, score_fingerprint FROM deal_hunter_opportunity_scores WHERE opportunity_id = ?')
             .get(opportunityId);
           if (!existing) return false;
           const disposition = database.prepare(`
@@ -11511,6 +11514,8 @@ ${cimCapacityConsumeTriggerSql}
             error.status = 409;
             throw error;
           }
+          if (decision.expectedScoreFingerprint !== undefined
+            && decision.expectedScoreFingerprint !== existing.score_fingerprint) throw scoreChangedError();
           database.prepare(`
             UPDATE deal_hunter_opportunity_scores
             SET ${assignments.join(', ')}, operator_updated_at = @operator_updated_at
@@ -12462,7 +12467,7 @@ ${cimCapacityConsumeTriggerSql}
 
       async listDealHunterFreshInbox({ area = 'inbox', cursor = null, limit = null,
         search = '', confidence = '', priority = '', state = '', sort = 'acquisition-priority',
-        asOf = new Date().toISOString() } = {}) {
+        asOf = new Date().toISOString(), autoPursueOnly = false } = {}) {
         const filters = { search: String(search || '').trim().toLowerCase().slice(0, 160),
           confidence: String(confidence || ''), priority: String(priority || ''),
           state: String(state || '').toUpperCase() };
@@ -12476,6 +12481,13 @@ ${cimCapacityConsumeTriggerSql}
         if (filters.confidence) { clauses.push('scores.confidence = ?'); params.push(filters.confidence); }
         if (filters.priority) { clauses.push('scores.operator_priority = ?'); params.push(filters.priority); }
         if (filters.state) { clauses.push("UPPER(COALESCE(scores.state, '')) = ?"); params.push(filters.state); }
+        // Every page reads and sorts the whole list again. The automatic Pursue runner walks all
+        // pages on each sync, so it asks only for the rows it acts on (see listCandidateRows).
+        if (autoPursueOnly) {
+          clauses.push(`(scores.criteria_group = 'auto' OR scores.criteria_profile_version IS NOT ?
+            OR COALESCE(scores.auto_pursue_blocker, '') <> '')`);
+          params.push(DEAL_CRITERIA_PROFILE_VERSION);
+        }
         const publicationJoin = `FROM deal_hunter_opportunity_source_observations AS date_observation
           JOIN deal_hunter_freshness_evidence AS core ON core.id = date_observation.accepted_evidence_id
           JOIN deal_hunter_freshness_evidence AS publication
@@ -12713,6 +12725,11 @@ ${cimCapacityConsumeTriggerSql}
             (SELECT source.value FROM deal_hunter_opportunity_source_observations AS source
               WHERE source.opportunity_id = scores.opportunity_id AND source.field = 'profit_multiple'
               ORDER BY source.observed_at DESC, source.id LIMIT 1) AS profit_multiple,
+            ${autoPursueOnly ? `(SELECT json_group_array(json_object('field', source.field, 'value', source.value))
+              FROM deal_hunter_opportunity_source_observations AS source
+              WHERE source.opportunity_id = scores.opportunity_id
+                AND source.field IN ('annual_profit', 'annual_revenue', 'asking_price', 'profit_multiple'))
+              AS limit_observations,` : ''}
             COALESCE((SELECT MAX(source.observed_at)
               FROM deal_hunter_opportunity_source_observations AS source
               WHERE source.opportunity_id = scores.opportunity_id), scores.scored_at)

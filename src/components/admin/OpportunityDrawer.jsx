@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink, X } from 'lucide-react';
 import BrokerMaterialsCard, { BrokerMaterialsAttachmentStatus } from './BrokerMaterialsCard.jsx';
 import PursueNextAction from './PursueNextAction.jsx';
-import { campaignHoldLabel, campaignWorkflowLabel, listingCampaign } from './campaignPresentation.js';
+import { campaignHoldLabel, campaignWorkflowLabel, listingCampaign, offersRequestSim } from './campaignPresentation.js';
 import { NearMissConfirmPanel, isNearMiss } from './AcquisitionCriteria.jsx';
 import { earningsPresentation } from '../../utils/earningsPresentation.js';
 import { financialFactFields, financialFactCurrencies, financialFactPeriods, financialFactMetrics,
@@ -347,9 +347,9 @@ export default function OpportunityDrawer({
   // Any campaign, running or finished, leaves Request SIM nothing to start: a finished one is
   // never restarted by a Pursue click. Recovery that needs Request SIM, such as setting a
   // timezone, happens before a campaign exists. The detail's summary covers the moment before
-  // the release report loads.
+  // the release report loads. The exception is a held campaign that only waits for Request SIM.
   const campaign = listingCampaign({ cimRelease, opportunity });
-  const campaignOwnsListing = Boolean(campaign);
+  const campaignOwnsListing = !offersRequestSim(campaign);
   useEffect(() => {
     if (campaignOwnsListing) setSimConfirmOpen(false);
   }, [campaignOwnsListing]);

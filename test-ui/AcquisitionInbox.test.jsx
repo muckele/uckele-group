@@ -1099,6 +1099,48 @@ describe('Acquisition Inbox queue', () => {
     expect(writes.some(({ url }) => /send|cim|backfill|refresh|import/.test(url))).toBe(false);
   });
 
+  test('Request SIM sends the score the owner was shown; on a re-scored deal it says so and shows the new score', async () => {
+    const held = { state: 'active-follow-up', reasonCode: '', hold: ['review-out-of-date'] };
+    const refusal = 'This deal was re-scored since you opened it. Reload and look again.';
+    const writes = [];
+    // Every press finds the deal re-scored once more.
+    const stored = () => queueRow({ campaign: held, scoreFingerprint: `fingerprint-${writes.length}` });
+    vi.stubGlobal('fetch', vi.fn(async (input, options = {}) => {
+      const url = String(input);
+      if (url.endsWith('/action')) {
+        writes.push(JSON.parse(options.body));
+        return jsonResponse({ success: false, code: 'score_changed', error: refusal }, { ok: false, status: 409 });
+      }
+      if (url.endsWith('/triage/opp-1')) return jsonResponse({ success: true, ...detailResponse(stored()) });
+      return jsonResponse(queueResponse({ rows: [stored()], total: 1 }));
+    }));
+
+    renderInbox();
+    const press = async (scope, total) => {
+      const button = scope.getByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(writes).toHaveLength(total));
+      expect(await scope.findByText(refusal)).toBeVisible();
+    };
+    await screen.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
+    await press(screen, 1);
+    await press(screen, 2);
+    fireEvent.click(screen.getByRole('button', { name: /Open Evergreen Fire Protection/ }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Evergreen Fire Protection' }));
+    await drawer.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' });
+    await press(drawer, 3);
+    await press(drawer, 4);
+    expect(writes.map(({ scoreFingerprint }) => scoreFingerprint))
+      .toEqual(['fingerprint-0', 'fingerprint-1', 'fingerprint-2', 'fingerprint-3']);
+    expect(new Set(writes.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(4);
+
+    await waitFor(() => expect(drawer.getByRole('button', { name: 'Watch Evergreen Fire Protection' })).toBeEnabled());
+    fireEvent.click(drawer.getByRole('button', { name: 'Watch Evergreen Fire Protection' }));
+    await waitFor(() => expect(writes).toHaveLength(5));
+    expect(writes[4].scoreFingerprint).toBeUndefined();
+  });
+
   test('a row whose listing has a campaign shows it and offers no Request SIM', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ rows: [
       queueRow({ campaign: { state: 'stopped', reasonCode: 'campaign_stopped' } }),
@@ -1111,6 +1153,22 @@ describe('Acquisition Inbox queue', () => {
     expect(screen.getByRole('button', { name: 'Watch Evergreen Fire Protection' })).toBeVisible();
     expect(screen.getByText(/CIM: Campaign Stopped/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Request SIM Fresh Plumbing' })).toBeVisible();
+  });
+
+  test.each([
+    [undefined, 'CIM: Campaign Active Follow Up', 0],
+    [['review-out-of-date'], 'CIM: Campaign On Hold', 1],
+    [['review-out-of-date', 'priority-not-high'], 'CIM: Campaign On Hold', 0],
+    [['listing-changed'], 'CIM: Campaign On Hold', 0],
+    [['unreadable'], 'CIM: Campaign Not Checked', 0],
+  ])('a row whose campaign has hold %j says what the deal\'s card says, with its button', async (hold, label, buttons) => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ rows: [
+      queueRow({ reviewed: true, changedSinceReview: true, campaign: { state: 'active-follow-up', reasonCode: '', ...(hold ? { hold } : {}) } }),
+    ] }))));
+
+    renderInbox();
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryAllByRole('button', { name: 'Request SIM Evergreen Fire Protection' })).toHaveLength(buttons);
   });
 
   test('an action response updates an inbox row\'s campaign without dropping its other fields', async () => {
@@ -1154,6 +1212,29 @@ describe('Acquisition Inbox queue', () => {
     // The notice belongs to that click; opening a listing clears it.
     fireEvent.click(screen.getByRole('button', { name: /Open Evergreen Fire Protection/ }));
     await waitFor(() => expect(screen.queryByText("This listing's email campaign has already ended.")).toBeNull());
+  });
+
+  test.each([
+    [{ hold: ['listing-changed'], approved: false },
+      "Its emails stay on hold. The listing changed after this campaign started. The deal's card says what you can do."],
+    [{ hold: ['listing-changed'], approved: true },
+      "You approved this deal as it reads now, but its emails stay on hold. The listing changed after this campaign started. The deal's card says what you can do."],
+    [{ hold: ['address-unsearchable'], approved: false },
+      "Its emails stay on hold. The app can't check this broker's mail. The deal's card says what you can do."],
+    [{ hold: ['unreadable'], approved: true },
+      "You approved this deal as it reads now. This campaign can't be checked right now. Nothing is sent without that check."],
+    [{ hold: ['unreadable'], approved: false },
+      "This campaign can't be checked right now. Nothing is sent without that check."],
+  ])('a Request SIM that leaves the campaign held (%j) names the reason the card shows', async (held, text) => {
+    vi.stubGlobal('fetch', vi.fn(async (input) => (String(input).endsWith('/action')
+      ? jsonResponse({ success: true, action: 'pursue', notice: { code: 'campaign_on_hold', ...held },
+        opportunity: queueRow({ campaign: { state: 'active-follow-up', reasonCode: '', hold: held.hold } }) })
+      : jsonResponse(queueResponse({ rows: [queueRow({ campaign: { state: 'active-follow-up', reasonCode: '',
+        hold: ['review-out-of-date'] } })], total: 1 })))));
+
+    renderInbox();
+    fireEvent.click(await screen.findByRole('button', { name: 'Request SIM Evergreen Fire Protection' }));
+    expect(await screen.findByText(text)).toBeVisible();
   });
 
   test('loads the separate canary release report and stops only through its revision-bound route', async () => {
@@ -2884,6 +2965,9 @@ describe('Criteria-grouped Acquisition Inbox', () => {
   const mustHaves = (overrides = {}) => [
     { id: 'profit', outcome: 'pass', observed: 420000, limit: { min: 300000, max: 750000 } },
     { id: 'multiple', outcome: 'pass', observed: 3.2, limit: { max: 4 } },
+    { id: 'price', outcome: 'pass', observed: 1344000, limit: { max: 2000000 } },
+    { id: 'revenue', outcome: 'pass', observed: 1800000, limit: { min: 1000000, max: 5000000 } },
+    { id: 'age', outcome: 'pass', observed: 12, limit: { min: 5 } },
     { id: 'geography', outcome: 'pass', observed: 'Phoenix, AZ | AZ', targetStates: ['AZ', 'CA', 'NV'] },
     { id: 'industry', outcome: 'pass', observed: 'Desert HVAC' },
     { id: 'gates', outcome: 'pass', observed: 0 },
@@ -2985,6 +3069,7 @@ describe('Criteria-grouped Acquisition Inbox', () => {
     ['criteria_out_of_date', 'criteria out of date'],
     ['criteria_stale', 'facts changed since scoring'],
     ['owner_decision_exists', 'you already decided on this deal'],
+    ['crm_stage_advanced', 'its CRM record is already past SIM requested'],
     ['authority_unavailable', 'broker details could not be checked'],
     ['some_future_code', 'not eligible right now'],
   ])('maps blocker %s without leaking the raw code', async (code, reason) => {
@@ -3026,7 +3111,7 @@ describe('Criteria-grouped Acquisition Inbox', () => {
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Request SIM' }));
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0].url).toContain('/triage/near-1/action');
-    expect(writes[0].body).toEqual(expect.objectContaining({ action: 'pursue' }));
+    expect(writes[0].body).toEqual(expect.objectContaining({ action: 'pursue', scoreFingerprint: 'fingerprint-1' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
@@ -3045,7 +3130,19 @@ describe('Criteria-grouped Acquisition Inbox', () => {
     ['profit', { outcome: 'fail', observed: 250000, limit: { min: 275000, max: 600000 } }, 'Profit $250K (min $275K) · 3.2× ✓ · AZ ✓ · HVAC ✓'],
     ['profit', { outcome: 'fail', observed: 900000, limit: { min: 275000, max: 600000 } }, 'Profit $900K (max $600K) · 3.2× ✓ · AZ ✓ · HVAC ✓'],
     ['geography', { outcome: 'fail', observed: 'Austin | TX', targetStates: ['AZ', 'CA'] }, 'Profit $420K ✓ · 3.2× ✓ · Location TX (target: AZ, CA) · HVAC ✓'],
-  ])('renders the failed %s rule from the limits the server sent', async (id, entry, text) => {
+    ['profit', { outcome: 'fail', observed: 1300000, limit: { min: 350000, max: 1250000 } }, 'Profit $1.3M (max $1.25M) · 3.2× ✓ · AZ ✓ · HVAC ✓'],
+    ['price', { outcome: 'fail', observed: 2250000, limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Price $2.25M (max $2M) · AZ ✓ · HVAC ✓'],
+    ['price', { outcome: 'fail', observed: 2001000, limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Price $2.001M (max $2M) · AZ ✓ · HVAC ✓'],
+    ['revenue', { outcome: 'fail', observed: 700000, limit: { min: 1000000, max: 5000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Revenue $700K (min $1M) · AZ ✓ · HVAC ✓'],
+    ['revenue', { outcome: 'unknown', observed: null, limit: { min: 1000000, max: 5000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Revenue not disclosed · AZ ✓ · HVAC ✓'],
+    ['age', { outcome: 'fail', observed: 2, limit: { min: 5 } }, 'Profit $420K ✓ · 3.2× ✓ · 2 years in business (min 5) · AZ ✓ · HVAC ✓'],
+    ['age', { outcome: 'fail', observed: null, limit: { min: 5 } }, 'Profit $420K ✓ · 3.2× ✓ · Under 5 years in business · AZ ✓ · HVAC ✓'],
+    ['geography', { outcome: 'pass', observed: 'Austin | TX', ownerDecides: true }, 'Profit $420K ✓ · 3.2× ✓ · TX (outside your target states) · HVAC ✓'],
+    ['price', { outcome: 'pass', observed: 1500000, ownerDecides: true, note: 'Asking price lists two amounts' }, 'Profit $420K ✓ · 3.2× ✓ · Asking price lists two amounts · AZ ✓ · HVAC ✓'],
+    ['price', { outcome: 'unknown', observed: null, ownerDecides: true, note: 'Asking price lists two amounts', limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Asking price lists two amounts · AZ ✓ · HVAC ✓'],
+    ['profit', { outcome: 'pass', observed: 420000, ownerDecides: true, note: 'Sources disagree on annual profit' }, 'Sources disagree on annual profit · 3.2× ✓ · AZ ✓ · HVAC ✓'],
+    ['price', { outcome: 'fail', observed: 2400000, ownerDecides: true, note: 'Asking price lists two amounts', limit: { max: 2000000 } }, 'Profit $420K ✓ · 3.2× ✓ · Price $2.4M (max $2M) · Asking price lists two amounts · AZ ✓ · HVAC ✓'],
+  ])('renders the %s rule from the limits the server sent', async (id, entry, text) => {
     const row = criteriaRow({ opportunityId: 'rule', name: 'Rule Air', criteriaGroup: 'review',
       criteriaResult: { mustHaves: mustHaves({ [id]: entry }), failed: [id], unknown: [] } });
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(queueResponse({ view: 'inbox', rows: [row],

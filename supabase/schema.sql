@@ -9401,7 +9401,7 @@ create or replace function public.list_deal_hunter_fresh_inbox_v1(
           case when recently_listed then 1 else 2 end else 6 end as discovery_group,
       case when fit_score < 75 then null
         when latest_owner_action in ('watch', 'pursue') then null
-        when criteria_profile_version is distinct from 'uckele-criteria-v1' then 'your-review'
+        when criteria_profile_version is distinct from 'uckele-criteria-v2' then 'your-review'
         when criteria_group = 'auto' then
           case when nullif(auto_pursue_blocker, '') is not null then 'your-review'
             else 'auto-pursue' end

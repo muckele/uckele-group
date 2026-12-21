@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { mock } from 'node:test';
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ug-auto-pursue-'));
+test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 process.env.ADMIN_SESSION_SECRET = 'auto-pursue-secret';
 process.env.SECURE_DOCUMENTS_TOKEN_SECRET = 'auto-pursue-document-secret';
 process.env.SQLITE_PATH = path.join(tempDir, 'default.sqlite');
@@ -24,6 +25,7 @@ const {
   AUTO_PURSUE_CONFIRMATIONS, autoPursueCriteriaStale, autoPursueIdempotencyKey, getAutoPursueStatus, getAutoPursueWarmup,
   ownerBusinessDateBounds, runAutoPursue: runAutoPursueRaw, setAutoPursueMode, summarizeAutoPursueWarmup,
 } = await import('../server/services/autoPursue.js');
+const { setEventLoopSliceMs } = await import('../server/utils/eventLoopSlices.js');
 
 const owner = 'owner@uckele.test';
 const RawDatabase = (await import('better-sqlite3')).default;
@@ -37,7 +39,7 @@ function freshStorage() {
 
 async function seedAuto(storage, opportunityId, {
   email = `pat.${opportunityId}@brokerfirm.test`, fitScore = 93, criteriaGroup = 'auto',
-  criteriaProfileVersion = 'uckele-criteria-v1', brokerEmail = true,
+  criteriaProfileVersion = 'uckele-criteria-v2', brokerEmail = true,
 } = {}) {
   const at = '2026-10-30T09:00:00.000Z';
   await storage.upsertDealHunterOpportunity({
@@ -73,14 +75,14 @@ async function seedAuto(storage, opportunityId, {
   return opportunityId;
 }
 
-async function seedWarmup(storage, { auto = 30, autoChanged = 0, other = 0 } = {}) {
+async function seedWarmup(storage, { auto = 30, autoChanged = 0, other = 0, version = 'uckele-criteria-v2' } = {}) {
   let index = 0;
   const add = async (criteriaGroup, action, unchanged) => {
     index += 1;
     await storage.insertAutoPursueDecisionEvidence({
       decision_event_id: `warmup-event-${index}`, opportunity_id: `warmup-opp-${index}`, action,
       policy_version: 'owner-decision-v1', criteria_group: criteriaGroup,
-      criteria_profile_version: 'uckele-criteria-v1', recipient_unchanged: unchanged,
+      criteria_profile_version: version, recipient_unchanged: unchanged,
       created_at: new Date(Date.UTC(2026, 9, 1, 0, 0, index)).toISOString(),
     });
   };
@@ -217,6 +219,44 @@ test('a cleared cause clears the blocker even though the row had left the auto-p
   assert.ok(inbox.areas[0].rows.some((row) => row.opportunity_id === 'opp-clears'));
   await runAutoPursue({ storage });
   assert.equal((await scoreRow(storage, 'opp-clears')).auto_pursue_blocker ?? null, null);
+});
+
+test('the candidate read skips listings it cannot act on and lets other work run between pages', async () => {
+  const storage = freshStorage();
+  for (let index = 0; index < 130; index += 1) await seedAuto(storage, `review-${index}`, { criteriaGroup: 'review' });
+  for (let index = 0; index < 101; index += 1) await seedAuto(storage, `old-${index}`, { criteriaProfileVersion: 'uckele-criteria-v1' });
+  await seedAuto(storage, 'auto-1');
+  await seedAuto(storage, 'left-auto');
+  await storage.setDealHunterAutoPursueBlockers([{ opportunityId: 'left-auto', blocker: 'suppressed', checkedAt: '2026-10-30T09:00:00.000Z' }]);
+  await seedAuto(storage, 'left-auto', { criteriaGroup: 'review' });
+
+  let turns = 0;
+  let running = true;
+  const tick = () => { turns += 1; if (running) setImmediate(tick); };
+  const turnAtPage = [];
+  let rowsRead = 0;
+  const counting = new Proxy(storage, { get(target, key) {
+    const value = target[key];
+    if (key !== 'listDealHunterFreshInbox') return typeof value === 'function' ? value.bind(target) : value;
+    return async (input) => {
+      turnAtPage.push(turns);
+      const result = await target.listDealHunterFreshInbox(input);
+      rowsRead += result.areas[0].rows.length;
+      return result;
+    };
+  } });
+  const restoreSlice = setEventLoopSliceMs(0);
+  try {
+    setImmediate(tick);
+    const result = await runAutoPursueRaw({ storage: counting });
+    assert.equal(result.mode, 'off');
+    assert.deepEqual(result.wouldPursue, ['auto-1']);
+    assert.equal(result.skipped.filter((item) => item.reason === 'criteria_out_of_date').length, 101);
+  } finally { running = false; restoreSlice(); }
+  assert.equal((await scoreRow(storage, 'left-auto')).auto_pursue_blocker, null);
+  assert.equal(rowsRead, 103, 'the 130 ordinary review listings are not read');
+  assert.equal(new Set(turnAtPage).size, turnAtPage.length, `pages shared an event-loop turn: ${turnAtPage}`);
+  storage.close();
 });
 
 test('blockers are written only when they change', async () => {
@@ -450,13 +490,26 @@ test('a criteria group is stale when facts changed after scoring or current fact
   assert.equal(autoPursueCriteriaStale({ ...base, scored_at: null }), false, 'no change, no scored_at');
   // Current facts that now fail a must-have make the stored auto group stale.
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '400000' }), false, 'profit still in range');
-  assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '900000' }), true, 'profit out of range');
+  assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '1300000' }), true, 'profit out of range');
+  assert.equal(autoPursueCriteriaStale({ ...base, asking_price: '2000001' }), true, 'price above the maximum');
+  assert.equal(autoPursueCriteriaStale({ ...base, annual_revenue: '900000' }), true, 'revenue out of range');
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '400000', asking_price: '2400000' }), true,
     'multiple out of range');
   assert.equal(autoPursueCriteriaStale({ ...base, name: 'Corner Bakery', industry: 'Bakery' }), true,
     'industry no longer a target');
   assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Austin, TX' }), true,
+    'a state the owner decides on is never automatic');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'AZ', location: 'Austin, TX' }), true,
+    'a current location outranks the older state');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Nevada, MO' }), true, 'Nevada, Missouri');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'NY', location: 'Hudson Falls, Washington, NY, USA' }), false,
+    'Washington County, New York');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: '', location: 'Toronto, ON' }), true,
     'location no longer a target');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'CA', location: 'Toronto, ON' }), true,
+    'a foreign location outranks the older state');
+  assert.equal(autoPursueCriteriaStale({ ...base, state: 'CA', location: 'Tijuana, Baja California, Mexico' }), true,
+    'Baja California is not California');
   assert.equal(autoPursueCriteriaStale({ ...base, annual_profit: '  ' }), false, 'blank profit is unknown');
   // Without a current source observation the score's own name and state never block.
   assert.equal(autoPursueCriteriaStale({ ...base, name: 'Criteria auto' }), false, 'no industry observation');
@@ -466,6 +519,35 @@ test('a criteria group is stale when facts changed after scoring or current fact
   assert.equal(autoPursueCriteriaStale({ ...base, location: 'Greater Phoenix' }), false,
     'location observation with a target state');
   assert.equal(autoPursueCriteriaStale({ ...base, gates: [{ ruleId: 'franchise' }] }), true, 'a gate now applies');
+});
+
+test('a limit the owner must settle, or one source outside a limit, makes a stored auto group stale', () => {
+  const base = { name: 'HVAC Services', state: 'AZ', fit_score: 93, gates: [], annual_profit: '500000', asking_price: '1600000' };
+  const passing = { mustHaves: [{ id: 'price', outcome: 'pass' }], failed: [], unknown: [] };
+  const question = { ...passing, mustHaves: [{ id: 'price', outcome: 'pass', ownerDecides: true, note: 'Asking price lists two amounts' }] };
+  assert.equal(autoPursueCriteriaStale({ ...base, criteria_result: passing }), false);
+  assert.equal(autoPursueCriteriaStale({ ...base, criteria_result: question }), true);
+  assert.equal(autoPursueCriteriaStale({ ...base, criteria_result: JSON.stringify(question) }), true, 'SQLite text');
+  const observed = (...values) => ({ ...base, limit_observations: values.map(([field, value]) => ({ field, value })) });
+  assert.equal(autoPursueCriteriaStale(observed(['asking_price', '1600000'], ['asking_price', '1700000'])), false);
+  assert.equal(autoPursueCriteriaStale(observed(['asking_price', '1600000'], ['asking_price', '2000001'])), true);
+  assert.equal(autoPursueCriteriaStale(observed(['annual_revenue', '2100000'], ['annual_revenue', '900000'])), true);
+  assert.equal(autoPursueCriteriaStale(observed(['annual_profit', '500000'], ['annual_profit', '390000'])), true, '1.6M over 390K is 4.1x');
+  assert.equal(autoPursueCriteriaStale({ ...observed(), limit_observations: JSON.stringify([{ field: 'profit_multiple', value: '4.5' }]) }), true);
+});
+
+test('the runner sees every source\'s current numbers, not only the latest', async () => {
+  const storage = await readyStorage('canary');
+  await seedAuto(storage, 'opp-two-prices');
+  for (const [sourceId, value, at] of [['sheet-0', '1600000', '2026-10-30T09:00:00.000Z'], ['sheet-1', '2500000', '2026-10-29T09:00:00.000Z']]) {
+    await storage.upsertDealHunterOpportunitySourceObservation({ id: `two-prices-${sourceId}`, opportunity_id: 'opp-two-prices',
+      source_id: sourceId, source_name: sourceId, source_record_id: `row-${sourceId}`, field: 'asking_price', value,
+      observed_at: at, created_at: at, updated_at: at });
+  }
+  const result = await runAutoPursue({ storage });
+  assert.equal(reasonFor(result, 'opp-two-prices'), 'criteria_stale');
+  assert.equal(result.commands, 0);
+  storage.close();
 });
 
 test('the runner blocks a stale criteria group as criteria_stale and still pursues a fresh one', async () => {
@@ -486,7 +568,7 @@ test('the runner blocks a stale criteria group as criteria_stale and still pursu
   await storage.upsertDealHunterOpportunitySourceObservation({
     id: 'opp-stale-profit-annual_profit', opportunity_id: 'opp-stale-profit', source_id: 'sheet-0',
     source_name: 'Synthetic Sheet', source_record_id: 'row-opp-stale-profit', field: 'annual_profit',
-    value: '900000', observed_at: '2026-10-31T09:00:00.000Z', created_at: '2026-10-31T09:00:00.000Z',
+    value: '1300000', observed_at: '2026-10-31T09:00:00.000Z', created_at: '2026-10-31T09:00:00.000Z',
     updated_at: '2026-10-31T09:00:00.000Z',
   });
   const result = await runAutoPursue({ storage });
@@ -736,7 +818,7 @@ test('the runner records nothing in canary when warm-up has since fallen below t
   for (let index = 0; index < 5; index += 1) {
     await storage.insertAutoPursueDecisionEvidence({ decision_event_id: `fell-${index}`,
       opportunity_id: `fell-opp-${index}`, action: 'pursue', policy_version: 'owner-decision-v1',
-      criteria_group: 'auto', criteria_profile_version: 'uckele-criteria-v1', recipient_unchanged: false,
+      criteria_group: 'auto', criteria_profile_version: 'uckele-criteria-v2', recipient_unchanged: false,
       created_at: new Date(Date.UTC(2026, 9, 2, 0, 0, index)).toISOString() });
   }
   const result = await runAutoPursue({ storage });
@@ -749,6 +831,7 @@ test('warm-up thresholds', async () => {
   const rows = [];
   const add = (opportunityId, criteriaGroup, action, unchanged, createdAt = '2026-10-01T00:00:00.000Z') => {
     rows.push({ decision_event_id: `e-${rows.length}`, opportunity_id: opportunityId, action,
+      criteria_profile_version: 'uckele-criteria-v2',
       criteria_group: criteriaGroup, recipient_unchanged: unchanged ? 1 : 0, created_at: createdAt });
   };
   for (let i = 0; i < 14; i += 1) add(`r-${i}`, 'review', 'pass', true);
@@ -772,13 +855,14 @@ test('warm-up thresholds', async () => {
   for (let i = 0; i < 5; i += 1) ready.push({ ...rows[0], decision_event_id: `p-${i}`, opportunity_id: `p-${i}` });
   for (let i = 0; i < 20; i += 1) {
     ready.push({ decision_event_id: `q-${i}`, opportunity_id: `q-${i}`, action: 'pursue', criteria_group: 'auto',
-      recipient_unchanged: 1, created_at: '2026-10-01T00:00:00.000Z' });
+      criteria_profile_version: 'uckele-criteria-v2', recipient_unchanged: 1, created_at: '2026-10-01T00:00:00.000Z' });
   }
   assert.deepEqual(summarizeAutoPursueWarmup(ready),
     { totalDecisions: 25, autoDecisions: 20, autoUnchangedRate: 1, ready: true });
   // An auto Pass counts against the rate.
   const withPass = [...ready, { decision_event_id: 'pass-auto', opportunity_id: 'pass-auto', action: 'pass',
-    criteria_group: 'auto', recipient_unchanged: 1, created_at: '2026-10-01T00:00:00.000Z' }];
+    criteria_profile_version: 'uckele-criteria-v2', criteria_group: 'auto', recipient_unchanged: 1,
+    created_at: '2026-10-01T00:00:00.000Z' }];
   assert.equal(summarizeAutoPursueWarmup(withPass).autoUnchangedRate, 20 / 21);
   assert.equal(summarizeAutoPursueWarmup(withPass).ready, true);
 });
@@ -793,7 +877,7 @@ test('warm-up counts each opportunity once by its latest evidence row', async ()
       recipient_unchanged: 1, created_at: '2026-10-03T00:00:00.000Z' },
     { decision_event_id: 'd', opportunity_id: 'o2', action: 'pursue', criteria_group: 'auto',
       recipient_unchanged: 0, created_at: '2026-10-03T00:00:00.000Z' },
-  ];
+  ].map((row) => ({ ...row, criteria_profile_version: 'uckele-criteria-v2' }));
   assert.deepEqual(summarizeAutoPursueWarmup(rows),
     { totalDecisions: 2, autoDecisions: 2, autoUnchangedRate: 0.5, ready: false });
   const storage = freshStorage();
@@ -806,6 +890,37 @@ test('warm-up counts each opportunity once by its latest evidence row', async ()
     return rows;
   } };
   assert.equal((await getAutoPursueWarmup({ storage: fake })).totalDecisions, 2);
+});
+
+test('decisions made under earlier criteria do not count toward warm-up', async () => {
+  for (const version of ['uckele-criteria-v1', null]) {
+    const storage = freshStorage();
+    await seedWarmup(storage, { auto: 30, other: 10, version });
+    assert.deepEqual(await getAutoPursueWarmup({ storage }),
+      { totalDecisions: 0, autoDecisions: 0, autoUnchangedRate: 0, ready: false }, String(version));
+    const refused = await setAutoPursueMode({ mode: 'canary', confirmation: AUTO_PURSUE_CONFIRMATIONS.canary,
+      actor: owner, reason: 'test', storage });
+    assert.equal(refused.code, 'warmup_not_ready');
+    storage.close();
+  }
+  // An older decision on the same deal is not a reason to leave out the current one, or the reverse.
+  const row = (id, version, createdAt) => ({ decision_event_id: id, opportunity_id: 'o1', action: 'pursue', criteria_group: 'auto',
+    criteria_profile_version: version, recipient_unchanged: 1, created_at: createdAt });
+  assert.equal(summarizeAutoPursueWarmup([row('a', 'uckele-criteria-v2', '2026-12-18T00:00:00.000Z'),
+    row('b', 'uckele-criteria-v1', '2026-12-19T00:00:00.000Z')]).totalDecisions, 1);
+});
+
+test('Supabase adapter: warm-up rows carry the criteria version the summary filters on', async () => {
+  const { createSupabaseStorage } = await import('../server/storage/supabase.js');
+  const row = (index, version) => ({ decision_event_id: `e-${index}`, opportunity_id: `o-${index}`, action: 'pursue',
+    policy_version: 'owner-decision-v1', criteria_group: 'auto', criteria_profile_version: version,
+    recipient_unchanged: true, created_at: '2026-12-18T00:00:00+00:00' });
+  const rows = [...Array.from({ length: 30 }, (_, index) => row(index, 'uckele-criteria-v1')), row(30, 'uckele-criteria-v2')];
+  const query = new Proxy({}, { get: (_target, key) => (key === 'then'
+    ? (resolve) => resolve({ data: rows, error: null }) : () => query) });
+  const storage = createSupabaseStorage({ storage: { supabaseUrl: '', supabaseServiceRoleKey: '' } }, { client: { from: () => query } });
+  assert.deepEqual(await getAutoPursueWarmup({ storage }),
+    { totalDecisions: 1, autoDecisions: 1, autoUnchangedRate: 1, ready: false });
 });
 
 test('wrong confirmation is rejected', async () => {
@@ -1176,4 +1291,31 @@ test('blocker is not rewritten when unchanged', async () => {
   assert.deepEqual(writes[0].map((entry) => [entry.opportunityId, entry.blocker]).sort(), [
     ['opp-rewrite-old', 'criteria_out_of_date'], ['opp-rewrite-stale', 'criteria_stale'],
   ]);
+});
+
+test('Supabase adapter: the runner\'s inbox rows carry every source\'s limit numbers', async () => {
+  const { createSupabaseStorage } = await import('../server/storage/supabase.js');
+  const queries = [];
+  const client = {
+    rpc: async () => ({ data: { asOf: '2026-12-19T15:30:00.000Z', areas: [{ id: 'auto-pursue', total: 2, revision: 'r1',
+      rows: [{ opportunity_id: 'opp-a', name: 'A' }, { opportunity_id: 'opp-b', name: 'B' }] }] }, error: null }),
+    from(table) {
+      const steps = [];
+      const query = new Proxy({}, { get: (_target, key) => (key === 'then'
+        ? (resolve) => { queries.push({ table, steps }); resolve({ error: null, data: [
+          { opportunity_id: 'opp-a', field: 'asking_price', value: '1600000' },
+          { opportunity_id: 'opp-a', field: 'asking_price', value: '2500000' }] }); }
+        : (...args) => { steps.push([key, ...args]); return query; }) });
+      return query;
+    },
+  };
+  const storage = createSupabaseStorage({ storage: { supabaseUrl: '', supabaseServiceRoleKey: '' } }, { client });
+  const read = async (extra) => (await storage.listDealHunterFreshInbox({ area: 'auto-pursue', limit: 100, ...extra })).areas[0].rows;
+  assert.equal((await read({}))[0].limit_observations, undefined);
+  assert.equal(queries.length, 0, 'the inbox page itself needs no extra query');
+  const rows = await read({ autoPursueOnly: true });
+  assert.deepEqual(rows.map((row) => row.limit_observations), [
+    [{ field: 'asking_price', value: '1600000' }, { field: 'asking_price', value: '2500000' }], []]);
+  assert.equal(queries[0].table, 'deal_hunter_opportunity_source_observations');
+  assert.deepEqual(queries[0].steps.filter(([step]) => step === 'in').map(([, column]) => column), ['opportunity_id', 'field']);
 });

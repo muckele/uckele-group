@@ -181,11 +181,18 @@ function machineScoreRow(deal, result) {
   const criteria = evaluateDealCriteria({
     name: deal.name,
     industry: deal.industry,
+    description: deal.scoringDescription ?? deal.description,
     location: deal.location,
     state: deal.state,
     annualProfit: deal.annualProfit,
     profitMultiple: deal.profitMultiple,
     askingPrice: deal.askingPrice,
+    annualRevenue: deal.annualRevenue,
+    yearsEstablished: deal.yearsEstablished,
+    scoringYearsEstablished: deal.scoringYearsEstablished,
+    fiveYearsFlag: deal.fiveYearsFlag,
+    limitQuestions: deal.limitQuestions,
+    scoringAmounts: deal.scoringAmounts,
     fitScore: result.fitScore,
     gates: result.gates,
   });
