@@ -84,6 +84,7 @@ const pdf = (name = 'sim.pdf') => new File(['%PDF-1.4'], name, { type: 'applicat
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('Pursued deals tab', () => {
@@ -240,6 +241,76 @@ describe('Pursued deals tab', () => {
     });
   });
 
+  test.each([
+    ['broker', "Saved. The app won't email this broker again, about this deal or any other.", 'status'],
+    ['unmatched', "Saved. The app doesn't know this deal's broker, so it can't stop emails about their other deals. Press Stop SIM requests on those.", 'status'],
+    ['deal', "Saved. Emails about this deal have stopped. The broker's other deals aren't affected.", 'status'],
+    ['failed', "Saved, but the emails haven't stopped yet. Press Stop SIM requests.", 'alert'],
+    [null, '', 'status'],
+  ])('a stage move that stops emails (%s) says so', async (emailsStopped, text, role) => {
+    const fetchMock = stubFetch({
+      [`GET ${LIST}`]: () => jsonResponse(page([dealRow()])),
+      'POST /api/admin/deal-hunter/pursuing/opp-1/stage': () => jsonResponse({ success: true, emailsStopped,
+        row: dealRow({ stage: 'passed', stageLabel: 'Passed', latestEventId: 'evt-2' }) }),
+    });
+    renderTab();
+    fireEvent.change(await screen.findByRole('combobox', { name: /^Move to…/ }), { target: { value: 'passed' } });
+    await waitFor(() => expect(postsTo(fetchMock, '/stage')).toHaveLength(1));
+    if (text) expect(await screen.findByRole(role)).toHaveTextContent(text);
+    else {
+      await waitFor(() => expect(screen.getByRole('combobox', { name: /^Move to…/ })).toBeEnabled());
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    }
+  });
+
+  test('moving a deal to Broker replied asks first, and Cancel writes nothing', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const fetchMock = stubFetch({
+      [`GET ${LIST}`]: () => jsonResponse(page([dealRow()])),
+      'POST /api/admin/deal-hunter/pursuing/opp-1/stage': () => jsonResponse({ success: true, emailsStopped: 'broker',
+        row: dealRow({ stage: 'broker-replied', stageLabel: 'Broker replied', latestEventId: 'evt-2' }) }),
+    });
+    renderTab();
+    const select = await screen.findByRole('combobox', { name: /^Move to…/ });
+    const requests = fetchMock.mock.calls.length;
+
+    fireEvent.change(select, { target: { value: 'broker-replied' } });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledWith('Move Acme Plumbing to Broker replied? The app will never email this broker again, about any deal. Moving the deal back doesn\'t undo that.');
+    expect(fetchMock.mock.calls).toHaveLength(requests);
+    expect(select).toHaveValue('');
+    expect(select).toBeEnabled();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    confirm.mockReturnValue(true);
+    fireEvent.change(select, { target: { value: 'broker-replied' } });
+    await waitFor(() => expect(postsTo(fetchMock, '/stage')).toHaveLength(1));
+    expect(JSON.parse(postsTo(fetchMock, '/stage')[0][1].body)).toMatchObject({ stage: 'broker-replied' });
+    expect(await screen.findByRole('status')).toHaveTextContent('The app won\'t email this broker again');
+  });
+
+  test('the question about a deal without a campaign promises only what the app can keep', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    stubFetch({ [`GET ${LIST}`]: () => jsonResponse(page([dealRow({ crmSubmissionId: null })])) });
+    renderTab();
+    fireEvent.change(await screen.findByRole('combobox', { name: /^Move to…/ }), { target: { value: 'broker-replied' } });
+    expect(confirm).toHaveBeenCalledWith('Move Acme Plumbing to Broker replied? If the app knows this deal\'s broker, it will never email them again, about any deal. Moving the deal back doesn\'t undo that.');
+  });
+
+  test.each(['nda-sent', 'cim-received', 'financial-review', 'loi-candidate', 'passed'])(
+    'moving a deal to %s asks nothing', async (stage) => {
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      const fetchMock = stubFetch({
+        [`GET ${LIST}`]: () => jsonResponse(page([dealRow()])),
+        'POST /api/admin/deal-hunter/pursuing/opp-1/stage': () => jsonResponse({ success: true,
+          row: dealRow({ stage, latestEventId: 'evt-2' }) }),
+      });
+      renderTab();
+      fireEvent.change(await screen.findByRole('combobox', { name: /^Move to…/ }), { target: { value: stage } });
+      await waitFor(() => expect(postsTo(fetchMock, '/stage')).toHaveLength(1));
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
   test('a bounce shows its band with Mark handled, which acknowledges the reply', async () => {
     const bounced = dealRow({
       needsAction: { reason: 'bounce', at: '2026-11-03T15:00:00.000Z', replyId: 'bounce-1', classification: 'bounce' },
@@ -326,6 +397,15 @@ describe('Pursued deals tab', () => {
     expect(screen.queryByRole('group', { name: /Reply type for/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open in Gmail' })).not.toBeInTheDocument();
     expect(screen.queryByText('Gmail thread not available yet.')).not.toBeInTheDocument();
+  });
+
+  test('a deal whose campaign is held reads On hold, not its last email status', async () => {
+    stubFetch({
+      [`GET ${LIST}`]: () => jsonResponse(page([dealRow({ release: release({ onHold: true }) })], { needsAction: 0 })),
+    });
+    renderTab();
+    expect(await screen.findByText('On hold')).toBeVisible();
+    expect(screen.queryByText(/active follow up/i)).not.toBeInTheDocument();
   });
 
   test('Stop SIM requests posts the release campaign id, row version and terminal revision to cim-release/stop', async () => {

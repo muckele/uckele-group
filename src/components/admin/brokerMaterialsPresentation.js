@@ -1,4 +1,9 @@
-import { stoppedCampaignPresentation } from './campaignPresentation.js';
+import { campaignOnHold, heldCampaignPresentation, stoppedCampaignPresentation } from './campaignPresentation.js';
+
+// A broker whose address the inbox search can't take: the app won't email them.
+const UNSEARCHABLE_BROKER = Object.freeze({ kind: 'Next action', title: "The app can't check this broker's mail",
+  detail: "Their address can't be searched in your inbox, so the app couldn't tell when they answer and won't email them. Write to them yourself." });
+
 function formatDateTime(value) {
   if (!value || !Number.isFinite(Date.parse(value))) return 'Not supplied';
   return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
@@ -37,6 +42,15 @@ export function pursueNextActionPresentation({ brokerMaterials = {}, cimRelease 
   const existingRequest = brokerMaterials.existingRequest;
   const lifecycle = existingRequest ? brokerMaterialsLifecyclePresentation(existingRequest) : null;
 
+  // Why a running campaign sends nothing comes before anything else about the deal. The first is a
+  // campaign to an address the inbox search can't take (started before such addresses were
+  // refused): the sender holds it for good, whatever else it waits for.
+  if (['initial-pending', 'active-follow-up'].includes(cimRelease?.campaign?.state)
+    && cimRelease.recipientAuthority?.searchable === false
+    && !['expired', 'provider_pending', 'provider_ambiguous'].includes(cimRelease.status?.code)) {
+    return UNSEARCHABLE_BROKER;
+  }
+  if (campaignOnHold(cimRelease)) return heldCampaignPresentation(cimRelease);
   if (opportunity.dismissed) {
     return { kind: 'Waiting reason', title: 'Restore this opportunity for review',
       detail: 'The current Pass disposition blocks a materials handoff.' };
@@ -98,9 +112,23 @@ export function pursueNextActionPresentation({ brokerMaterials = {}, cimRelease 
       return { kind: 'Next action', title: 'Review the unanswered opportunity',
         detail: 'The bounded four-week email campaign expired without a reply or CIM. Decide whether a phone call is appropriate; no further email is scheduled.' };
     }
+    if (cimRelease.lateSince) {
+      return { kind: 'Waiting reason', title: 'The next email is late',
+        detail: `It was due ${formatDateTime(cimRelease.lateSince)} and hasn't gone out yet. The app keeps trying. Operations, Email sending shows what its last runs did.` };
+    }
+
     return { kind: 'Waiting reason',
       title: 'Review the durable CIM campaign status',
       detail: 'The campaign owns this opportunity. Use its persisted status and stop controls; do not start a duplicate manual request.' };
+  }
+  if (cimRelease?.enrollment?.state === 'action-required'
+    && cimRelease.enrollment.reasonCode === 'broker_already_replied') {
+    return { kind: 'Next action', title: 'This broker has already emailed you',
+      detail: "The app won't email them, so no campaign was started for this listing. Write to them yourself." };
+  }
+  if (cimRelease?.enrollment?.state === 'action-required'
+    && cimRelease.enrollment.reasonCode === 'broker_address_unsearchable') {
+    return UNSEARCHABLE_BROKER;
   }
   if (!cimRelease && pursueCimReleaseAvailable) {
     return { kind: 'Waiting reason', title: 'Wait for durable CIM status',

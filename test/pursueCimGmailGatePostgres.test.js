@@ -21,6 +21,7 @@ import { reconcileUnrecordedPursueSends, sweepExpiredPursueCampaigns } from '../
 import { syncPursueGmailCapabilities } from '../server/services/pursueGmailCapabilities.js';
 import { createSupabaseStorage } from '../server/storage/supabase.js';
 import { sha256, stableCanonicalJson } from '../server/utils/security.js';
+import { columnExpression } from './fixtures/postgresServiceRoleClient.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const integrationEnabled = process.env.DEAL_HUNTER_POSTGRES_INTEGRATION === '1';
@@ -69,29 +70,37 @@ function serviceRoleClient(container, database) {
         return { data: null, error };
       }
     },
-    // A small PostgREST stand-in: select with eq/in/is/not-is-null/lte filters, order, limit
-    // and single-row reads, run as service_role.
+    // A small PostgREST stand-in: select with eq/in/is/not-is-null/lte/ilike/contains filters,
+    // order, limit, range and single-row reads, run as service_role.
     from(table) {
       const where = [];
       const orders = [];
       let columns = '*';
       let limit = null;
+      let offset = 0;
       let single = '';
       const value = (item) => (item === null ? 'null' : `$v$${String(item)}$v$`);
       const column = (name) => {
+        if (name.includes('->')) return columnExpression(name)[1];
         if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`unsupported column ${name}`);
         return `t.${name}`;
       };
       const read = async () => {
         const filter = where.length ? `where ${where.join(' and ')}` : '';
         const order = orders.length ? `order by ${orders.join(', ')}` : '';
+        const selected = columns === '*' ? null : columns.split(',').map((name) => name.trim());
+        // `alias:col->key->>key` reads one value out of a jsonb column, under its alias.
+        const nested = (selected ?? []).filter((name) => name.includes('->')).map(columnExpression);
         const rows = JSON.parse(sql(`select coalesce(jsonb_agg(to_jsonb(q) - '__ord'
-          order by q.__ord), '[]'::jsonb)::text from (select t.*, row_number() over
+          order by q.__ord), '[]'::jsonb)::text from (select ${
+  [...nested.map(([alias, expression]) => `${expression} as "nested:${alias}"`), 't.*'].join(', ')}, row_number() over
           (${order}) as __ord from public.${table} t ${filter}
-          ${order} ${limit === null ? '' : `limit ${limit}`}) q;`));
-        const wanted = columns === '*' ? null : columns.split(',').map((name) => name.trim());
-        const projected = wanted ? rows.map((row) => Object.fromEntries(wanted
-          .map((name) => [name, row[name]]))) : rows;
+          ${order} ${limit === null ? '' : `limit ${limit}`} offset ${offset}) q;`));
+        const projected = selected ? rows.map((row) => Object.fromEntries(selected.map((name) => {
+          if (!name.includes('->')) return [name, row[name]];
+          const [alias] = columnExpression(name);
+          return [alias, row[`nested:${alias}`]];
+        }))) : rows;
         if (!single) return { data: projected, error: null };
         if (single === 'single' && projected.length !== 1) {
           return { data: null, error: new Error('expected one row') };
@@ -116,6 +125,14 @@ function serviceRoleClient(container, database) {
           return builder;
         },
         lte(name, item) { where.push(`${column(name)} <= ${value(item)}`); return builder; },
+        // A LIKE pattern with backslash escapes, as the broker lookup sends it.
+        ilike(name, pattern) { where.push(`${column(name)}::text ilike ${value(pattern)}`); return builder; },
+        // Like PostgREST on a jsonb column: only JSON text works.
+        contains(name, json) {
+          if (typeof json !== 'string') throw new Error('contains on a jsonb column takes JSON text');
+          where.push(`${column(name)} @> ${value(json)}::jsonb`);
+          return builder;
+        },
         // insert ... on conflict (onConflict) do update, returning the row (select().single()).
         upsert(payload, { onConflict }) {
           const names = Object.keys(payload).map((name) => column(name).slice(2));
@@ -142,6 +159,7 @@ function serviceRoleClient(container, database) {
           return builder;
         },
         limit(count) { limit = Number(count); return builder; },
+        range(from, to) { offset = Number(from); limit = Number(to) - Number(from) + 1; return builder; },
         maybeSingle() { single = 'maybe'; return builder; },
         single() { single = 'single'; return builder; },
         then(resolve, reject) { return read().then(resolve, reject); },
@@ -151,7 +169,8 @@ function serviceRoleClient(container, database) {
   };
 }
 
-function seedCampaign(container, database, suffix, recipientFingerprint, { followUp, basis }) {
+function seedCampaign(container, database, suffix, recipientFingerprint,
+  { followUp, basis, broker = BROKER }) {
   const opportunityId = `opp-gmail-${suffix}`;
   const submissionId = uuidFor(`submission-${suffix}`);
   const ids = { opportunityId, campaignId: `campaign-${suffix}`, touchId: `touch-${suffix}`,
@@ -185,14 +204,14 @@ function seedCampaign(container, database, suffix, recipientFingerprint, { follo
       recipient_fingerprint, recipient_address, sender_policy_version, reply_policy_version,
       reply_alias_token_digest, rfc_thread_key, state, terminal_revision, batching_policy_version,
       created_at, updated_at, row_version, gmail_thread_id)
-      values ('${ids.conversationId}', 'recipient-authority', '${recipientFingerprint}', '${BROKER}',
+      values ('${ids.conversationId}', 'recipient-authority', '${recipientFingerprint}', '${broker}',
         'deal-hunter-cim-autopilot-v1', 'deal-hunter-cim-autopilot-v1', '${sha256(`alias-${suffix}`)}',
         'thread-${suffix}', 'open', 0, 'batching-off-v1', '${seededAt}', '${seededAt}', 1,
         ${followUp ? `'gmail-thread-${suffix}'` : 'null'});
     insert into public.contact_submissions (id, created_at, updated_at, status, delivery_provider,
       delivery_status, crm_status, source, ip_hash, name, email, message, deal_hunter_opportunity_id)
       values ('${submissionId}', '${seededAt}', '${seededAt}', 'open', 'none', 'not-attempted',
-        'active', 'synthetic', 'synthetic-ip', 'Synthetic broker', '${BROKER}', 'Synthetic owner',
+        'active', 'synthetic', 'synthetic-ip', 'Synthetic broker', '${broker}', 'Synthetic owner',
         '${opportunityId}');
     update public.deal_hunter_opportunities set primary_submission_id = '${submissionId}'
       where opportunity_id = '${opportunityId}';
@@ -224,7 +243,7 @@ function seedCampaign(container, database, suffix, recipientFingerprint, { follo
       source_name, source_record_id, field, value, observed_at, accepted_at, accepted_run_id,
       created_at, updated_at)
       values ('source-row-${suffix}', '${opportunityId}', 'sheet-0', 'Synthetic Sheet',
-        'source-record-${suffix}', 'broker_email', '${BROKER}', '${seededAt}', '${seededAt}',
+        'source-record-${suffix}', 'broker_email', '${broker}', '${seededAt}', '${seededAt}',
         'source-run', '${seededAt}', '${seededAt}');
   `);
   return ids;
@@ -942,16 +961,19 @@ test('PostgreSQL reply poller: gmail-thread evidence, ours, owner, bounce, auto-
   const { container, storage } = await startPostgres(t, 'uckele-reply-poller', database);
   const scalar = (sql) => psql(container, database, sql);
   const marker = 'PG-BODY-MARKER-51c2';
+  // Each listing has its own broker, except 'elsewhere': a second listing of the broker of 'reply'.
+  const brokerOf = (suffix) => (suffix === 'ours' ? BROKER
+    : `broker-${suffix === 'elsewhere' ? 'reply' : suffix}@example.test`);
   const recipientFingerprint = (suffix) => sha256(stableCanonicalJson({
-    opportunityId: `opp-gmail-${suffix}`, emailHash: sha256(BROKER),
+    opportunityId: `opp-gmail-poll-${suffix}`, emailHash: sha256(brokerOf(suffix)),
     provenanceFingerprint: fill('9'), contactAuthorityRevision: fill('b') }));
   const seeded = {};
-  for (const suffix of ['reply', 'owner', 'bounce', 'auto', 'stop', 'held']) {
+  for (const suffix of ['reply', 'owner', 'bounce', 'auto', 'stop', 'held', 'elsewhere']) {
     seeded[suffix] = seedCampaign(container, database, `poll-${suffix}`,
-      recipientFingerprint(`poll-${suffix}`), { followUp: true, basis: 'rule' });
+      recipientFingerprint(suffix), { followUp: true, basis: 'rule', broker: brokerOf(suffix) });
   }
   // A conversation whose prepared transmission is in the thread: our own message is ignored.
-  const ours = seedCampaign(container, database, 'poll-ours', recipientFingerprint('poll-ours'),
+  const ours = seedCampaign(container, database, 'poll-ours', recipientFingerprint('ours'),
     { followUp: false, basis: 'rule' });
   const t0 = Date.parse('2026-09-29T15:30:00.000Z');
   const at = (minutes) => new Date(t0 + minutes * 60_000).toISOString();
@@ -999,26 +1021,34 @@ test('PostgreSQL reply poller: gmail-thread evidence, ours, owner, bounce, auto-
   const mailbox = createFakeCimProvider({ senderAddress: SENDER, now });
   const inject = (suffix, headers, body) => mailbox.injectReply(`gmail-thread-poll-${suffix}`, {
     internalDate: now().toISOString(), bodyPrefix: `${body} ${marker}`,
-    headers: { from: `Jordan Lee <${BROKER}>`, contentType: 'text/plain', ...headers } });
+    headers: { from: `Jordan Lee <${brokerOf(suffix)}>`, contentType: 'text/plain', ...headers } });
   inject('ours', { from: SENDER, messageId: `<${prepared.transmission.id}@uckele.example.test>` },
     'Our own initial email');
   inject('reply', { from: 'Assistant <assistant@brokerage.test>' }, 'NDA attached.');
   inject('owner', { from: SENDER, messageId: '<CAowner@mail.gmail.com>' }, 'Calling you now.');
   inject('bounce', { from: 'MAILER-DAEMON@googlemail.com',
     contentType: 'multipart/report; report-type=delivery-status' }, 'Delivery failed.');
-  inject('auto', { autoSubmitted: 'auto-replied' }, 'Out of office.');
+  inject('auto', { subject: 'Automatic reply: Acme Plumbing', autoSubmitted: 'auto-replied' }, 'Out of office.');
   const poll = () => runPursueCimReplyPoll({ storage, mailProvider: mailbox, now });
 
   const first = await poll();
   assert.deepEqual(first, { processed: 5, responded: 1, ownerReplied: 1, bounced: 1,
-    autoReplies: 1, stopped: 0, pending: 0, failed: 0, checkpointExpired: false,
-    checkpointAdvanced: true });
+    autoReplies: 1, stopped: 0, stoppedElsewhere: 1, pending: 0, failed: 0, brokersUnchecked: 0,
+    checkpointExpired: false, checkpointAdvanced: true });
   const campaign = (ids) => scalar(`select state || ':' || coalesce(reason_code, '-')
     from public.deal_hunter_cim_campaigns where id = '${ids.campaignId}';`);
   const touch = (ids) => scalar(`select state || ':' || coalesce(terminal_reason, '-')
     from public.deal_hunter_cim_campaign_touches where id = '${ids.touchId}';`);
   assert.equal(campaign(seeded.reply), 'responded:reply_received');
   assert.equal(touch(seeded.reply), 'cancelled-before-provider:reply_received');
+  // The broker's other listing stops too, through the same terminal event RPC.
+  assert.equal(campaign(seeded.elsewhere), 'stopped:broker_replied_elsewhere');
+  assert.equal(touch(seeded.elsewhere), 'cancelled-before-provider:broker_replied_elsewhere');
+  const [answered] = await storage.listPursueBrokerContacts({ recipientAddress: brokerOf('reply').toUpperCase() });
+  assert.deepEqual([answered.address, answered.conversations.length, answered.openCampaigns, answered.sends,
+    answered.answers.map((answer) => answer.classification), answered.responded],
+  [brokerOf('reply'), 2, [], [], ['reply'], true]);
+  assert.equal((await storage.listPursueBrokerContacts()).length, 7);
   assert.equal(campaign(seeded.owner), 'stopped:owner_replied');
   assert.equal(touch(seeded.owner), 'cancelled-before-provider:owner_replied');
   assert.equal(campaign(seeded.bounce), 'action-required:recipient_bounced');
@@ -1079,7 +1109,7 @@ test('PostgreSQL reply poller: gmail-thread evidence, ours, owner, bounce, auto-
   const stop = await poll();
   assert.equal(stop.stopped, 1, JSON.stringify(stop));
   assert.equal(campaign(seeded.stop), 'responded:reply_received');
-  const suppression = await storage.getActiveEmailSuppression(BROKER);
+  const suppression = await storage.getActiveEmailSuppression(brokerOf('stop'));
   assert.equal(suppression.reason, 'explicit-opt-out');
   assert.equal(suppression.source, 'gmail-reply');
   assert.equal(scalar(`select count(*) from public.deal_hunter_gmail_reply_messages t

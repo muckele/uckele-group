@@ -285,6 +285,7 @@ function ManualCommunicationForm({ cimRequestOptions, onCancel, onSubmit, pendin
   }
 
   const options = cimRequestOptions.map(cimRequestOption).filter((option) => option.id);
+  const emailReceived = draft.direction === 'inbound' && draft.channel === 'email';
 
   return (
     <form className="mt-5 rounded-2xl border border-moss/20 bg-moss/5 p-4 sm:p-5" onSubmit={handleSubmit}>
@@ -298,7 +299,10 @@ function ManualCommunicationForm({ cimRequestOptions, onCancel, onSubmit, pendin
         <label className="text-sm font-semibold text-ink">Channel<select className="form-control mt-2" disabled={pending} onChange={(event) => setDraft((current) => ({ ...current, channel: event.target.value }))} value={draft.channel}>{channels.map((channel) => <option key={channel} value={channel}>{formatLabel(channel)}</option>)}</select></label>
         <label className="text-sm font-semibold text-ink">Occurred at<input className="form-control mt-2" disabled={pending} onChange={(event) => setDraft((current) => ({ ...current, occurredAt: event.target.value }))} required type="datetime-local" value={draft.occurredAt} /></label>
         <label className="text-sm font-semibold text-ink">CIM request<select className="form-control mt-2" disabled={pending} onChange={(event) => setDraft((current) => ({ ...current, cimRequestId: event.target.value }))} value={draft.cimRequestId}><option value="">No CIM request</option>{options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
-        <label className="text-sm font-semibold text-ink">From<input className="form-control mt-2" disabled={pending} maxLength={communicationFieldLimits.address} onChange={(event) => setDraft((current) => ({ ...current, fromAddress: event.target.value }))} placeholder="person@example.com or contact name" value={draft.fromAddress} /></label>
+        <div>
+          <label className="text-sm font-semibold text-ink">From<input aria-describedby={emailReceived ? 'manual-from-hint' : undefined} className="form-control mt-2" disabled={pending} maxLength={communicationFieldLimits.address} onChange={(event) => setDraft((current) => ({ ...current, fromAddress: event.target.value }))} placeholder={emailReceived ? 'person@example.com' : 'person@example.com or contact name'} value={draft.fromAddress} /></label>
+          {emailReceived ? <p className="mt-1 text-xs text-ink/64" id="manual-from-hint">The sender&apos;s email address. Leave it empty if this record&apos;s broker sent the email.</p> : null}
+        </div>
         <label className="text-sm font-semibold text-ink">To<input className="form-control mt-2" disabled={pending} maxLength={communicationFieldLimits.recipients} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} placeholder="Comma-separated recipients" value={draft.to} /></label>
         <label className="text-sm font-semibold text-ink">Update CRM status (optional)<select className="form-control mt-2" disabled={pending || workflowUpdatesDisabled} onChange={(event) => setDraft((current) => ({ ...current, status: event.target.value }))} value={draft.status}><option value="">No status update</option>{crmStatuses.map((status) => <option key={status} value={status}>{formatLabel(status)}</option>)}</select></label>
         <label className="text-sm font-semibold text-ink">Update follow-up state (optional)<select className="form-control mt-2" disabled={pending || workflowUpdatesDisabled} onChange={(event) => setDraft((current) => ({ ...current, followUpState: event.target.value }))} value={draft.followUpState}><option value="">No follow-up update</option>{followUpStates.map((state) => <option key={state} value={state}>{formatLabel(state)}</option>)}</select></label>

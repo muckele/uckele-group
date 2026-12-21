@@ -182,7 +182,7 @@ test('DST: a follow-up straddling the November fallback is sent at 08:00 local w
   fixture.clock.set('2030-11-04T15:30:00.000Z'); // 07:30 PST (08:30 had DST continued)
   assert.equal((await fixture.run()).sentFollowUps, 0);
   assert.equal(fixture.mailProvider.attempts.length, 1);
-  fixture.clock.set('2030-11-04T16:00:30.000Z'); // 08:00:30 PST
+  fixture.clock.set('2030-11-04T16:00:05.000Z'); // 08:00:05 PST (each clock read adds a second)
   assert.equal((await fixture.run()).sentFollowUps, 1);
   const sentAt = fixture.mailProvider.sent[1].sentAt;
   assert.equal(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles',

@@ -243,6 +243,16 @@ describe('Email sending card', () => {
     expect(fetchMock.mock.calls.filter(([url]) => url === statusUrl).length).toBeGreaterThanOrEqual(2);
   });
 
+  test('the contact rule dialog says one email a day per broker, and that any reply ends it', async () => {
+    stubFetch(status({ contactRule: control({ revision: 4 }) }));
+    render(<EmailSendingCard />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn on contact rule' }));
+    const dialog = screen.getByRole('dialog', { name: 'Turn on the contact rule?' });
+    expect(dialog).toHaveTextContent('Each broker gets at most one email a day, across all their listings.');
+    expect(dialog).toHaveTextContent('Any reply stops all emails to that broker for good (an out-of-office doesn\'t count).');
+    expect(dialog).not.toHaveTextContent('once about that listing');
+  });
+
   test('a failed Live sending sync shows the server message and a Try again derived from the reloaded status', async () => {
     let attempts = 0;
     const outOfSync = status({ liveSending: control({ enabled: true, revision: 2, capabilitiesInSync: false }),
@@ -431,6 +441,51 @@ describe('Email sending card', () => {
     expect(await screen.findByText(/2 initial emails · 3 follow-ups · 1 expired/)).toBeVisible();
     expect(screen.getByText(/4 messages checked · 1 replies · 1 stopped/)).toBeVisible();
     expect(screen.getByText(/pursue_reply_poller_failed/)).toBeVisible();
+  });
+
+  test.each([[0, null], [1, /· 1 automatic reply \(emails continue\)/], [2, /· 2 automatic replies \(emails continue\)/]])(
+    'the last reply check names %i automatic replies only when there are some', async (autoReplies, text) => {
+      stubFetch(status({ lastRuns: { sender: null,
+        replyPoller: { status: 'completed', updatedAt: '2026-11-03T15:10:00.000Z', completedAt: '2026-11-03T15:10:00.000Z',
+          counts: { processed: 2, responded: 0, stopped: 0, autoReplies }, stoppedFor: null,
+          notReadyReasons: [], error: null } } }));
+      render(<EmailSendingCard />);
+
+      expect(await screen.findByText(/2 messages checked/)).toBeVisible();
+      if (text) expect(screen.getByText(text)).toBeVisible();
+      else expect(screen.queryByText(/automatic repl/)).not.toBeInTheDocument();
+    });
+
+  test('counts brokers stopped elsewhere, and says plainly when the inbox could not be checked', async () => {
+    stubFetch(status({ lastRuns: {
+      sender: { status: 'completed', updatedAt: '2026-11-03T15:15:00.000Z', completedAt: '2026-11-03T15:15:00.000Z',
+        counts: { sentInitial: 0, sentFollowUps: 0, expired: 0 }, stoppedFor: 'broker_mail_check_failed',
+        notReadyReasons: [], error: null },
+      replyPoller: { status: 'completed', updatedAt: '2026-11-03T15:10:00.000Z', completedAt: '2026-11-03T15:10:00.000Z',
+        counts: { processed: 2, responded: 1, stopped: 0, stoppedElsewhere: 3 }, stoppedFor: null,
+        notReadyReasons: [], error: null },
+    } }));
+    render(<EmailSendingCard />);
+
+    expect(await screen.findByText(/Couldn't check your inbox, so nothing was sent\./)).toBeVisible();
+    expect(screen.queryByText(/broker_mail_check_failed/)).not.toBeInTheDocument();
+    expect(screen.getByText(/2 messages checked · 1 replies · 0 stopped · 3 stopped on other listings/)).toBeVisible();
+  });
+
+  test('says how many brokers it couldn\'t check, so they weren\'t emailed', async () => {
+    stubFetch(status({ lastRuns: {
+      sender: { status: 'completed', updatedAt: '2026-11-03T15:15:00.000Z', completedAt: '2026-11-03T15:15:00.000Z',
+        counts: { sentInitial: 1, sentFollowUps: 0, expired: 0, brokersUnchecked: 2 }, stoppedFor: null,
+        notReadyReasons: [], error: null },
+      replyPoller: { status: 'completed', updatedAt: '2026-11-03T15:10:00.000Z', completedAt: '2026-11-03T15:10:00.000Z',
+        counts: { processed: 0, responded: 0, stopped: 0, brokersUnchecked: 1 }, stoppedFor: null,
+        notReadyReasons: [], error: null },
+    } }));
+    render(<EmailSendingCard />);
+
+    expect(await screen.findByText(/1 initial email · 0 follow-ups · 0 expired · Couldn't check your inbox for 2 brokers, so they weren't emailed\./))
+      .toBeVisible();
+    expect(screen.getByText(/0 stopped on other listings · Couldn't check your inbox for 1 broker\./)).toBeVisible();
   });
 
   test('shows the result of the Gmail connect redirect as a sentence', async () => {

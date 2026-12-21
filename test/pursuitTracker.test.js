@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PURSUIT_STAGES } from '../server/storage/pursuitTrackerStorageContract.js';
-import { buildGmailThreadUrl, foldPursuitStage, STAGE_LABELS, stageAfterReplyType } from '../server/services/pursuitTracker.js';
+import {
+  BROKER_REPLIED_PIPELINE_STAGES, buildGmailThreadUrl, foldPursuitStage, ownerClosedDeal, STAGE_LABELS, stageAfterReplyType,
+} from '../server/services/pursuitTracker.js';
 
 const T0 = '2026-11-01T09:00:00.000Z';
 const at = (time) => `2026-11-02T${time}:00.000Z`;
@@ -463,4 +465,53 @@ test('gmail link: authuser is encoded, #all is used, bad ids give null', () => {
   for (const threadId of [null, '', 'a/b', 'x'.repeat(65), '<script>']) assert.equal(buildGmailThreadUrl({ threadId, address: 'o@u.test' }), null);
   for (const address of [null, undefined, '', '  ']) assert.equal(buildGmailThreadUrl({ threadId: 'abc', address }), null);
   assert.equal(buildGmailThreadUrl(), null);
+});
+
+// --- A deal the owner closed, by the tracker's own mapping and order --------------------------
+
+test('a CRM stage past "SIM requested" closes the deal exactly when the tracker shows it so', () => {
+  const DILIGENCE = ['not-started', 'cim-requested', 'nda-sent', 'cim-received', 'financial-review', 'lender-review',
+    'loi-candidate', 'passed', 'unknown'];
+  const PIPELINE = ['new-fit', 'cim-requested', 'broker-replied', 'docs-received', 'diligence', 'loi-candidate',
+    'passed', 'unknown'];
+  const closed = [];
+  for (const [name, stages] of [['diligence', DILIGENCE], ['pipeline', PIPELINE]]) {
+    for (const stage of stages) {
+      const bundle = makeBundle({ campaign: { crmSubmissionId: 'crm-1' },
+        crm: crm({ [`${name}Stage`]: stage, [`${name}UpdatedAt`]: at('10:00') }) });
+      const shown = foldPursuitStage(bundle);
+      assert.deepEqual(ownerClosedDeal(bundle), shown.stage === 'cim-requested' ? null
+        : { id: 'crm-stage:crm-1', stage: shown.stage, at: at('10:00') }, `${name} ${stage}`);
+      if (shown.stage !== 'cim-requested') closed.push(stage);
+    }
+  }
+  assert.deepEqual(closed, ['nda-sent', 'cim-received', 'financial-review', 'lender-review', 'loi-candidate', 'passed',
+    'broker-replied', 'docs-received', 'diligence', 'loi-candidate', 'passed']);
+  assert.deepEqual(BROKER_REPLIED_PIPELINE_STAGES, ['broker-replied']);
+});
+
+test('a CRM stage from before the pursue closes nothing; one from that instant on, or undated, does', () => {
+  const closes = (diligenceUpdatedAt) => ownerClosedDeal(makeBundle({
+    crm: crm({ diligenceStage: 'passed', diligenceUpdatedAt }) }))?.stage ?? null;
+  assert.equal(closes('2026-11-01T08:59:59.999Z'), null);
+  assert.equal(closes(T0), 'passed');
+  assert.equal(closes(at('10:00')), 'passed');
+  assert.equal(closes(null), 'passed');
+});
+
+test("the owner's latest word decides whether a deal is closed, across the tracker and the CRM record", () => {
+  const passedAt = (time) => crm({ diligenceStage: 'passed', diligenceUpdatedAt: at(time) });
+  const back = ownerEvent('back', at('11:00'), { previousEventId: 'genesis' });
+  assert.equal(ownerClosedDeal(makeBundle({ crm: passedAt('10:00'), events: [back] })), null);
+  assert.deepEqual(ownerClosedDeal(makeBundle({ campaign: { crmSubmissionId: 'crm-1' }, crm: passedAt('12:00'),
+    events: [back] })), { id: 'crm-stage:crm-1', stage: 'passed', at: at('12:00') });
+  const moved = ownerEvent('moved', at('12:00'), { previousEventId: 'back', stage: 'nda-sent' });
+  assert.deepEqual(ownerClosedDeal(makeBundle({ events: [moved, back] })),
+    { id: 'tracker-event:moved', stage: 'nda-sent', at: at('12:00') });
+  // What the broker sent is not the owner's word, and a new pursue is.
+  assert.equal(ownerClosedDeal(makeBundle({ replies: [reply('R1', at('10:00'))],
+    documents: [document('doc-1', at('10:00'))] })), null);
+  assert.equal(ownerClosedDeal(makeBundle({ events: [moved, back], crm: passedAt('13:00'),
+    decisions: [{ id: 'd1', action: 'pursue', createdAt: T0 }, { id: 'd2', action: 'pursue', createdAt: at('14:00') }] })), null);
+  assert.equal(ownerClosedDeal(makeBundle({ decisions: [] })), null);
 });

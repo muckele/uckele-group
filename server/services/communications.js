@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getConfig, getInboundContentConfig } from '../config.js';
+import { emailAddressesIn, normalizeBrokerAddress } from '../storage/gmailSendStorageContract.js';
 import { getStorage } from '../storage/index.js';
 import { fetchWithTimeout } from '../utils/http.js';
 import { commitCrmActivityMutation } from './activity.js';
@@ -61,7 +62,6 @@ const ingestionClaimLeaseMs = 5 * 60 * 1000;
 const maxListPage = 10_000;
 const maxReferencesCount = 20;
 const maxReferencesLength = 2_000;
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const manualWorkflowWarnings = {
   pending: 'Communication logged. The optional CRM workflow update is pending confirmation.',
@@ -94,9 +94,7 @@ function normalizeIso(value, fallback = '') {
 }
 
 function extractEmail(value) {
-  const candidate = compactText(value, 320);
-  const address = candidate.match(/<?([^<>\s]+@[^<>\s]+)>?/)?.[1]?.toLowerCase() || '';
-  return emailPattern.test(address) ? address : '';
+  return emailAddressesIn(compactText(value, 320))[0] || '';
 }
 
 export function normalizeCommunicationAddresses(value, { max = maxAddressCount } = {}) {
@@ -480,6 +478,7 @@ export async function createManualCommunication({ submissionId = '', input = {},
 
   const normalized = normalizeCommunicationRecord({
     ...input,
+    from_address: manualParticipants.from,
     body_text: rawBody,
     // Manual entries are plain text. Never treat caller-supplied HTML as an
     // already-sanitized body merely because the JSON API included that field.
@@ -503,6 +502,15 @@ export async function createManualCommunication({ submissionId = '', input = {},
     } : null),
   }, { strict: true });
   if (normalized.error) return { ok: false, status: 400, error: normalized.error };
+  // Who wrote an inbound email decides which broker the app stops emailing. Left empty it is the
+  // record's broker, saved now so that editing the record later changes nothing about it.
+  if (normalized.direction === 'inbound' && normalized.channel === 'email' && !normalized.from_address) {
+    if (manualParticipants.from) {
+      return { ok: false, status: 400,
+        error: "Enter the sender's email address, or leave From empty if this record's broker sent it." };
+    }
+    normalized.from_address = extractEmail(submission.broker_email) || null;
+  }
 
   if (normalized.cim_request_id) {
     const request = await storage.getDealHunterCimRequestById?.(normalized.cim_request_id);
@@ -772,9 +780,25 @@ function inboundCommunicationFromWebhook(event, assignment) {
   });
 }
 
-async function markCimResponded(storage, request, communication) {
+/** Whether a message came from the owner's own connected Gmail address. Unknown counts as no. */
+export async function fromOwnMailbox(storage, fromAddress) {
+  const connection = await Promise.resolve(storage.getGmailConnection?.()).catch(() => null);
+  return Boolean(connection?.email_address && fromAddress)
+    && normalizeBrokerAddress(fromAddress) === normalizeBrokerAddress(connection.email_address);
+}
+
+/**
+ * Ends a CIM request's follow-ups once a message arrives for it. One from the owner's own mailbox
+ * ends them too, but is marked, so it never counts as the broker's answer (brokerOtherAnswers); the
+ * next message from anyone else does.
+ */
+async function markCimResponded(storage, request, communication, sender = communication.from_address) {
   if (!request) return null;
-  if (request.status === 'responded' || request.request_state === 'responded') return request;
+  const { respondedFromOwnMailbox, ...requestMetadata } = request.metadata || {};
+  const responded = request.status === 'responded' || request.request_state === 'responded';
+  if (responded && !respondedFromOwnMailbox) return request;
+  const own = await fromOwnMailbox(storage, sender);
+  if (responded && own) return request;
   const occurredAt = communication.occurred_at || new Date().toISOString();
   const updated = {
     ...request,
@@ -786,7 +810,8 @@ async function markCimResponded(storage, request, communication) {
     next_follow_up_at: null,
     last_activity_at: occurredAt,
     metadata: {
-      ...(request.metadata || {}),
+      ...requestMetadata,
+      ...(own ? { respondedFromOwnMailbox: true } : {}),
       responseCommunicationId: communication.id,
       ...(communication.metadata?.responseEmailEventId
         ? { responseEmailEventId: communication.metadata.responseEmailEventId }
@@ -801,7 +826,8 @@ async function markCimResponded(storage, request, communication) {
     activity: {
       submissionId: request.submission_id,
       eventType: 'cim.response-received',
-      summary: 'Broker response received for the CIM request.',
+      summary: own ? 'Your own message arrived for the CIM request, so its follow-ups stopped.'
+        : 'Broker response received for the CIM request.',
       actor: communication.from_address || 'broker',
       role: 'contact',
       createdAt: occurredAt,
@@ -1017,7 +1043,7 @@ export async function ingestResendReceivedEmail({ event, storage = getStorage(),
 
   // The signed reply alias is enough to stop outreach safely. Message content
   // retrieval may retry later, but follow-ups must not continue meanwhile.
-  await markCimResponded(storage, assignment.request, communication);
+  await markCimResponded(storage, assignment.request, communication, metadata.fromEmail || '');
 
   // Resend is at-least-once. Once the content has been durably stored, replaying
   // the webhook must not fetch it again or duplicate CRM activity.
@@ -1168,7 +1194,7 @@ export async function applyEmailLifecycleToCommunication(event, { storage = getS
   if (state === 'replied') {
     if (communication.cim_request_id) {
       const request = await storage.getDealHunterCimRequestById?.(communication.cim_request_id);
-      if (request && request.request_state !== 'responded') {
+      if (request) {
         const eventMetadata = objectValue(event.metadata);
         await markCimResponded(storage, request, {
           ...communication,
@@ -1178,7 +1204,7 @@ export async function applyEmailLifecycleToCommunication(event, { storage = getS
             ...(communication.metadata || {}),
             responseEmailEventId: event.id || '',
           },
-        });
+        }, eventMetadata.fromEmail || '');
       }
     }
     // A reply is outreach state, not delivery state. Preserve the last actual

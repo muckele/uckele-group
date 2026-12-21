@@ -2586,7 +2586,7 @@ export function createApp({
     }),
   );
 
-  // The tracker's owner writes (spec §6.2): tracker events only, never a campaign (§6.3). Admin only.
+  // The tracker's owner writes (spec §6.2). What the owner says there also stops emails. Admin only.
   for (const [action, kind] of [['reply-type', 'reply-type'], ['stage', 'stage-move'], ['acknowledge', 'acknowledge']]) {
     app.post(
       `/api/admin/deal-hunter/pursuing/:opportunityId/${action}`,

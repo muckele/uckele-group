@@ -92,6 +92,35 @@ test('manual communication logging stores safe first-class content and durable s
   assert.equal(JSON.stringify(activity).includes(body), false, 'message body must stay out of generic activity metadata');
 });
 
+test('an inbound email needs its sender\'s address, or none at all for the record\'s broker', async (t) => {
+  const storage = testStorage(t);
+  const submission = await lead(storage);
+  await storage.updateSubmission(submission.id, { broker_email: 'Robin <Robin@Broker.test>' });
+  const log = (fromAddress, input = {}) => createManualCommunication({ submissionId: submission.id, storage,
+    input: { direction: 'inbound', channel: 'email', occurredAt: '2026-08-05T19:30:00.000Z', body: 'Under LOI',
+      fromAddress, ...input } });
+
+  for (const typed of ['Pat Seller', 'robin@broker', 'robin at broker.test']) {
+    const refused = await log(typed);
+    assert.deepEqual([refused.ok, refused.status, refused.error],
+      [false, 400, "Enter the sender's email address, or leave From empty if this record's broker sent it."], typed);
+  }
+  assert.equal((await listCrmCommunications({ submissionId: submission.id, storage })).total, 0);
+
+  const senders = async (...args) => {
+    const logged = await log(...args);
+    assert.equal(logged.ok, true, logged.error);
+    return [logged.communication.from_address, logged.communication.metadata.manualParticipants.from];
+  };
+  assert.deepEqual(await senders(''), ['robin@broker.test', '']);
+  assert.deepEqual(await senders('Robin@Broker.test;'), ['robin@broker.test', 'Robin@Broker.test;']);
+  assert.deepEqual(await senders('pat@seller.test, robin@broker.test'),
+    ['pat@seller.test', 'pat@seller.test, robin@broker.test']);
+  // A name is fine for a call, and for an email the owner sent.
+  assert.deepEqual(await senders('Robin Broker', { channel: 'phone' }), [null, 'Robin Broker']);
+  assert.deepEqual(await senders('Robin Broker', { direction: 'outbound', toAddresses: ['robin@broker.test'] }), [null, 'Robin Broker']);
+});
+
 test('manual communication remains a durable success and reloadable warning when its optional workflow CAS conflicts', async (t) => {
   const storage = testStorage(t);
   const submission = await lead(storage);
