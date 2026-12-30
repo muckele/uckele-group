@@ -239,6 +239,16 @@ export function sanitizeViewerDealHunterReview(review = {}) {
     dailyEmailJob,
   };
 
+  // A source's url is the configured feed address, which is enough to open the sheet itself.
+  for (const list of ['sources', 'disabledSources']) {
+    if (!Array.isArray(review[list])) continue;
+    sanitized[list] = review[list].map((source) => {
+      if (!source || typeof source !== 'object') return source;
+      const { url: _url, ...safeSource } = source;
+      return safeSource;
+    });
+  }
+
   for (const bucket of dealHunterReviewBuckets) {
     if (!Array.isArray(review[bucket])) continue;
     sanitized[bucket] = review[bucket].map((deal) => {
@@ -1405,6 +1415,29 @@ export function createApp({
       response.setHeader('Content-Type', 'text/csv; charset=utf-8');
       response.setHeader('Content-Disposition', 'attachment; filename="uckele-group-submissions.csv"');
       response.send(csv);
+    }),
+  );
+
+  app.get(
+    '/api/admin/deal-hunter/daily-deal-sheet',
+    asyncRoute(async (request, response) => {
+      if (!await requireAdmin(request)) {
+        response.status(401).json({ success: false, error: 'Unauthorized.' });
+        return;
+      }
+
+      const { dailyDealSheetUrl } = getConfig().dealHunter;
+
+      if (!dailyDealSheetUrl) {
+        response.status(503).json({
+          success: false,
+          error: 'The daily deal sheet is not set up. Set DEAL_HUNTER_DAILY_DEAL_SHEET_URL to its Google Sheets link on the server.',
+        });
+        return;
+      }
+
+      response.setHeader('Referrer-Policy', 'no-referrer');
+      response.redirect(302, dailyDealSheetUrl);
     }),
   );
 

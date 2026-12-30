@@ -51,6 +51,7 @@ Configure:
 
 - `DEAL_HUNTER_EMAIL_RECIPIENT`
 - `DEAL_HUNTER_SHEET_CSV_URL` or `DEAL_HUNTER_SHEET_CSV_URLS`
+- `DEAL_HUNTER_DAILY_DEAL_SHEET_URL`, the Google Sheets link that the signed-in administrator's **Daily Deal Update** button opens. Set it as a server secret and never commit it. Until it is set, the button answers that the sheet is not set up
 - `DEAL_HUNTER_DEAL_OS_EXPORT_MAX_PAYLOAD_BYTES` (default 8 MiB)
 - `DEAL_HUNTER_DEAL_OS_EXPORT_MAX_RECORDS` (default and maximum 1,000)
 - `DEAL_HUNTER_DEAL_OS_EXPORT_MAX_AGE_HOURS` (default 72 hours)

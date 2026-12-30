@@ -10,7 +10,7 @@
     "dev": "npm run dev:server & npm run dev:client & wait",
     "dev:client": "vite",
     "dev:server": "node --watch server/index.js",
-    "build": "vite build && node scripts/prerender-seo.js",
+    "build": "vite build && node scripts/prerender-seo.js && node scripts/check-built-site.js",
     "backup:create": "node scripts/backup.js create",
     "backup:verify": "node scripts/backup.js verify",
     "backup:restore": "node scripts/backup.js restore",

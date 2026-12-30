@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { HelmetProvider } from 'react-helmet-async';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import DashboardPage from '../src/pages/DashboardPage.jsx';
@@ -28,6 +28,7 @@ function jsonResponse(body, { ok = true, status = 200 } = {}) {
 }
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
   window.history.replaceState({}, '', '/');
 });
@@ -66,5 +67,30 @@ describe('Dashboard authentication bootstrap', () => {
     expect(await screen.findByText('Network unavailable')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Retry session check' })).toBeTruthy();
     await waitFor(() => expect(screen.queryByText('Loading admin CRM')).toBeNull());
+  });
+});
+
+describe('Daily Deal Update button', () => {
+  function signInAs(role) {
+    vi.stubGlobal('fetch', vi.fn(async (input) => (String(input) === '/api/admin/session'
+      ? jsonResponse({ authenticated: true, username: 'signed-in-user', role, authMode: 'hybrid' })
+      : jsonResponse({ success: false, error: 'Unavailable in this test.' }, { ok: false, status: 404 }))));
+  }
+
+  test('opens the sheet through the admin server route, so no sheet link is on the page', async () => {
+    signInAs('admin');
+    renderDashboard();
+
+    const button = await screen.findByRole('link', { name: 'Daily Deal Update' });
+    expect(button.getAttribute('href')).toBe('/api/admin/deal-hunter/daily-deal-sheet');
+    expect(document.documentElement.innerHTML).not.toContain('docs.google.com');
+  });
+
+  test('is not offered to a read-only viewer', async () => {
+    signInAs('viewer');
+    renderDashboard();
+
+    expect(await screen.findByText(/Read-only access is enabled/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Daily Deal Update' })).toBeNull();
   });
 });

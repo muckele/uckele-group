@@ -931,6 +931,21 @@ test('viewer Deal Hunter review sanitizer removes provider identities without ch
   assert.deepEqual(review, originalReview);
 });
 
+test('viewer Deal Hunter review sanitizer removes sheet feed addresses from sources', () => {
+  const feedUrl = 'https://docs.google.com/spreadsheets/d/private-feed-sentinel/gviz/tq?tqx=out:csv';
+  const review = {
+    sources: [{ id: 'sheet-0', name: 'Example sheet', fetched: true, rowCount: 3, url: feedUrl }],
+    disabledSources: [{ id: 'deal-os-export', name: 'Example export', url: feedUrl }],
+  };
+  const originalReview = structuredClone(review);
+
+  const sanitized = appModule.sanitizeViewerDealHunterReview(review);
+
+  assert.deepEqual(sanitized.sources, [{ id: 'sheet-0', name: 'Example sheet', fetched: true, rowCount: 3 }]);
+  assert.deepEqual(sanitized.disabledSources, [{ id: 'deal-os-export', name: 'Example export' }]);
+  assert.deepEqual(review, originalReview);
+});
+
 test('Deal Hunter review hides explicit configured delivery addresses from administrator and viewer browsers', async () => {
   const sentinels = {
     admin: 'browser-private-admin@example.invalid',

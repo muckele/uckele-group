@@ -36,6 +36,21 @@ function listFromEnv(value) {
     .filter(Boolean);
 }
 
+// A Google Sheet page link, or '' when the setting is empty or is anything else.
+export function googleSheetUrlFromEnv(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    const isGoogleSheet = url.protocol === 'https:'
+      && url.host === 'docs.google.com'
+      && /^(?:\/a\/[^/]+)?\/spreadsheets\/(?:u\/\d+\/)?d\/[^/]+/.test(url.pathname)
+      && !url.username
+      && !url.password;
+    return isGoogleSheet ? url.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
 function numberListFromEnv(value, fallback = []) {
   const values = listFromEnv(value)
     .map((item) => Number(item))
@@ -534,6 +549,9 @@ export function getConfig() {
         name: (process.env.DEAL_HUNTER_SENDER_NAME || '').trim(),
       },
       sheetCsvUrls: listFromEnv(process.env.DEAL_HUNTER_SHEET_CSV_URLS || process.env.DEAL_HUNTER_SHEET_CSV_URL),
+      // Opened by the admin's Daily Deal Update button. Read here only, and never sent in a page
+      // or an API body.
+      dailyDealSheetUrl: googleSheetUrlFromEnv(process.env.DEAL_HUNTER_DAILY_DEAL_SHEET_URL),
       // Airtable is retired from Deal Hunter. Keep the public configuration
       // field pinned off so an obsolete deployment variable cannot silently
       // reintroduce it into source collection or Stage 2 source policy.
