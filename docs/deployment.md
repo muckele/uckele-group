@@ -35,6 +35,7 @@ fly secrets set \
   EMAIL_BRAND_COMPANY_NAME="Uckele Group" \
   DEAL_HUNTER_EMAIL_RECIPIENT='<configured internal address>' \
   DEAL_HUNTER_SHEET_CSV_URL="https://docs.google.com/spreadsheets/d/.../gviz/tq?tqx=out:csv&gid=..." \
+  DEAL_HUNTER_DAILY_DEAL_SHEET_URL='<Google Sheets link of the daily deal sheet>' \
   ADMIN_AUTH_MODE=magic-link \
   ADMIN_EMAIL='<configured administrator address>' \
   ADMIN_SESSION_SECRET=... \

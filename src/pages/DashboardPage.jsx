@@ -116,8 +116,6 @@ const diligenceChecklistItems = [
   { id: 'management_depth', label: 'Management depth' },
   { id: 'sba_fit', label: 'SBA fit' },
 ];
-const dailyDealUpdateUrl =
-  'https://docs.google.com/spreadsheets/d/1d2mC6oKDY7DFQiaNQnF947Ro5CBwjIcAw_fwya7bpBc/edit?usp=sharing';
 const adminSections = [
   { id: 'overview', label: 'Overview', href: '/admin', icon: Activity },
   { id: 'crm', label: 'CRM Records', href: '/admin/crm', icon: Inbox },
@@ -1418,7 +1416,8 @@ export default function DashboardPage() {
     && !isCrmDetailView
     && ['overview', 'crm', 'command-center', 'deal-hunter', 'follow-ups'].includes(activeSection);
   const showExportAction = !isReadOnly && !isCrmDetailView && ['overview', 'crm'].includes(activeSection);
-  const showDailyUpdateAction = !isCrmDetailView
+  // The sheet is for administrators, so read-only viewers don't get the button.
+  const showDailyUpdateAction = !isReadOnly && !isCrmDetailView
     && (['overview', 'command-center'].includes(activeSection) || (activeSection === 'deal-hunter' && showDealHunterOperations));
 
   async function checkSession() {
@@ -3640,7 +3639,7 @@ export default function DashboardPage() {
                 {showDailyUpdateAction ? (
                   <a
                     className={`${secondaryActionButtonClass} admin-action-button`}
-                    href={dailyDealUpdateUrl}
+                    href="/api/admin/deal-hunter/daily-deal-sheet"
                     rel="noreferrer"
                     target="_blank"
                   >

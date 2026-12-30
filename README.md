@@ -62,7 +62,7 @@ Local data is stored under `data/` by default and is excluded from Git.
 | Command | Purpose |
 | --- | --- |
 | `npm run dev` | Run the API and Vite development servers |
-| `npm run build` | Build the site and generate static SEO entry documents |
+| `npm run build` | Build the site and generate static SEO entry documents, then fail if a Google Sheets link got into it |
 | `npm start` | Run the Express production server against `dist/` |
 | `npm run lint` | Run ESLint, including React hooks and accessibility rules |
 | `npm test` | Run backend unit and integration tests |
